@@ -117,11 +117,13 @@ The stored credential is the token JSON the flow returns (access, refresh, accou
 
 Turns run on the Codex Responses backend (`chatgpt.com/backend-api/codex`), and the model picker lists the subscription's live catalog. The adapter sends `originator: rhema`, not another client's name.
 
-### Mistral API and Vibe subscriptions
+### Mistral API
 
-The add dialog offers **Mistral API** for a pay-as-you-go or plan API key from `console.mistral.ai`, and **Mistral Vibe** for a Vibe subscription. Vibe's row runs the console's browser sign-in with PKCE: it opens `codestral/cli/authenticate`, polls until the browser finishes, and exchanges the completion token for an API key scoped to the signed-in workspace. Either way the stored credential is an ordinary `MISTRAL_API_KEY`-shaped key, and turns run on `api.mistral.ai/v1`: the Responses API (`POST /v1/responses`, documented beside chat completions) by default, or the older chat-completions dialect the instance's `api: chat` pins back in.
+The add dialog offers **Mistral API** for a pay-as-you-go or plan API key from `console.mistral.ai`. The stored credential is an ordinary `MISTRAL_API_KEY`-shaped key, and turns run on `api.mistral.ai/v1`: the Responses API (`POST /v1/responses`, documented beside chat completions) by default, or the older chat-completions dialect the instance's `api: chat` pins back in.
 
-`MISTRAL_API_KEY` serves the API row for scripted setups and outranks the stored key. `MISTRAL_VIBE_API_KEY` is the Vibe row's environment tier. A stored instance may name a base URL for a dedicated Mistral deployment; the picker lists the account's chat models with their context windows, vision capability, and published per-MTok prices.
+`MISTRAL_API_KEY` serves the API row for scripted setups and outranks the stored key. A stored instance may name a base URL for a dedicated Mistral deployment; the picker lists the account's chat models with their context windows, vision capability, and published per-MTok prices.
+
+A stored `mistral-vibe` instance still resolves its own key, and `MISTRAL_VIBE_API_KEY` still serves it, but the app no longer offers the Vibe sign-in.
 
 ### Saved sessions
 

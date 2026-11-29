@@ -48,7 +48,7 @@ pub enum ProviderChoice {
     /// Mistral's hosted API, by API key.
     #[value(name = "mistral")]
     Mistral,
-    /// A Mistral Vibe subscription, by the browser sign-in's API key.
+    /// A Mistral Vibe subscription, by a stored API key.
     #[value(name = "mistral-vibe")]
     MistralVibe,
 }

@@ -1261,9 +1261,6 @@ fn dispatch(
                 Some(crate::screens::LoginProvider::ChatGpt) => {
                     Box::new(rhema_provider_chatgpt::ChatGptLogin::new())
                 }
-                Some(crate::screens::LoginProvider::MistralVibe) => {
-                    Box::new(rhema_provider_mistral::MistralVibeLogin::new())
-                }
                 _ => return,
             };
             let (cancel, cancelled) = tokio::sync::watch::channel(false);

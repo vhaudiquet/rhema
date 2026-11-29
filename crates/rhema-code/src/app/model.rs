@@ -103,9 +103,7 @@ impl App {
             },
             // The flow path never validates a typed key: its credential
             // arrives from the flow task, already wrapped in the backend.
-            crate::screens::LoginProvider::Copilot
-            | crate::screens::LoginProvider::ChatGpt
-            | crate::screens::LoginProvider::MistralVibe => {
+            crate::screens::LoginProvider::Copilot | crate::screens::LoginProvider::ChatGpt => {
                 return Vec::new();
             }
             crate::screens::LoginProvider::Google => Backend::Google { api_key: input },
@@ -187,10 +185,6 @@ impl App {
                     Some(crate::screens::LoginProvider::ChatGpt) => {
                         Backend::ChatGpt { credential: token }
                     }
-                    Some(crate::screens::LoginProvider::MistralVibe) => Backend::MistralVibe {
-                        api_key: token,
-                        base_url: None,
-                    },
                     _ => return Vec::new(),
                 };
                 if !matches!(self.screen, Screen::Onboarding(_)) {

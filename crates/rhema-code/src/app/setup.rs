@@ -141,8 +141,10 @@ pub enum Backend {
         /// The instance's base URL, when it stored one.
         base_url: Option<String>,
     },
-    /// A Mistral Vibe subscription, by the API key its browser sign-in
-    /// mints. The same wire as [`Self::Mistral`], a different plan.
+    /// A Mistral Vibe subscription, by a stored API key. The sign-in
+    /// is no longer offered; the variant stays so a stored instance
+    /// keeps running until the adapter is removed. The same wire as
+    /// [`Self::Mistral`], a different plan.
     MistralVibe {
         /// The resolved key (`env` first, stored second).
         api_key: String,

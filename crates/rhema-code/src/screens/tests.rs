@@ -754,25 +754,6 @@ fn the_copilot_row_starts_the_flow_and_esc_closes_the_dialog() {
 }
 
 #[test]
-fn the_mistral_vibe_row_starts_the_browser_flow() {
-    let mut settings = settings_screen();
-    settings.dialog = Some(AddInstanceDialog::new(&settings.stored));
-    choose_provider_row(&mut settings, LoginProvider::MistralVibe);
-    settings.handle_key(key(KeyCode::Enter));
-    assert_eq!(
-        settings.dialog.as_ref().unwrap().stage,
-        DialogStage::NameInstance
-    );
-    // The flow path asks for a name, then hands straight to the browser
-    // sign-in: there is no key to type.
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Enter)),
-        SettingsAction::StartFlow
-    );
-    assert_eq!(settings.dialog.as_ref().unwrap().stage, DialogStage::Flow);
-}
-
-#[test]
 fn the_flow_buttons_map_to_open_and_copy() {
     let mut settings = settings_screen();
     settings.dialog = Some(AddInstanceDialog::new(&settings.stored));
@@ -834,6 +815,13 @@ fn the_dialog_error_renders_inline_and_allows_retry() {
 }
 
 #[test]
+fn the_provider_list_offers_only_the_mistral_api_login() {
+    let names: Vec<_> = PROVIDERS.iter().map(|entry| entry.name).collect();
+    assert!(names.contains(&"Mistral API"));
+    assert!(!names.contains(&"Mistral Vibe"));
+}
+
+#[test]
 fn the_dialog_groups_providers_under_their_categories() {
     let mut settings = settings_screen();
     settings.dialog = Some(AddInstanceDialog::new(&settings.stored));
@@ -856,7 +844,6 @@ fn the_dialog_groups_providers_under_their_categories() {
         vec![
             LoginProvider::ChatGpt,
             LoginProvider::Copilot,
-            LoginProvider::MistralVibe,
             LoginProvider::OpenCodeGo,
             LoginProvider::Zai
         ]
@@ -864,8 +851,9 @@ fn the_dialog_groups_providers_under_their_categories() {
     // The group already names the plan, so the rows do not repeat it.
     let providers = settings.dialog.as_ref().unwrap().visible_providers();
     assert_eq!(providers[0].name, "ChatGPT");
-    assert_eq!(providers[2].name, "Mistral Vibe");
-    assert_eq!(providers[4].name, "GLM Coding Plan");
+    assert_eq!(providers[1].name, "GitHub Copilot");
+    assert_eq!(providers[2].name, "OpenCode Go");
+    assert_eq!(providers[3].name, "GLM Coding Plan");
     // The categories wrap at both ends.
     settings.handle_key(key(KeyCode::Up));
     assert_eq!(

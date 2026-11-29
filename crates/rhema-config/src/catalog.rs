@@ -98,8 +98,8 @@ pub const PROVIDERS: &[ProviderInfo] = &[
     ProviderInfo {
         name: "mistral-vibe",
         env_keys: &["MISTRAL_VIBE_API_KEY"],
-        login: true,
-        missing_key_help: "missing credential: sign in with Mistral Vibe (or set MISTRAL_VIBE_API_KEY)",
+        login: false,
+        missing_key_help: "missing credential: set MISTRAL_VIBE_API_KEY",
         default_model: "mistral-large-4-0",
     },
     ProviderInfo {

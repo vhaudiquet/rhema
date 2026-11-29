@@ -18,6 +18,16 @@ fn default_model_answers_the_registry_and_reads_unknowns_as_google() {
 }
 
 #[test]
+fn mistral_vibe_has_no_login_flow() {
+    let info = PROVIDERS
+        .iter()
+        .find(|info| info.name == "mistral-vibe")
+        .expect("the Vibe row stays for stored instances");
+    assert!(!info.login, "the Vibe sign-in is no longer offered");
+    assert!(!info.missing_key_help.contains("sign in"));
+}
+
+#[test]
 fn zai_keys_read_the_two_env_names_with_zai_api_key_first() {
     let env = |name: &str| match name {
         "ZAI_API_KEY" => Some("zai-from-env".into()),
