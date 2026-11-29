@@ -115,9 +115,6 @@ pub enum SandboxChoice {
     Ecrou,
     /// A remote box over ssh, nothing installed on the far end.
     Ssh,
-    /// A daemon speaking the sandbox protocol over HTTPS
-    /// (`rhema-sandboxd`).
-    Http,
 }
 
 impl SandboxChoice {
@@ -131,7 +128,6 @@ impl SandboxChoice {
             Some("lxd") => Some(Self::Lxd),
             Some("ecrou") => Some(Self::Ecrou),
             Some("ssh") => Some(Self::Ssh),
-            Some("http") => Some(Self::Http),
             _ => None,
         }
     }
@@ -145,7 +141,6 @@ impl SandboxChoice {
             Self::Lxd => "lxd",
             Self::Ecrou => "ecrou",
             Self::Ssh => "ssh",
-            Self::Http => "http",
         }
     }
 }
@@ -563,7 +558,6 @@ mod tests {
             ("docker", SandboxChoice::Docker),
             ("lxd", SandboxChoice::Lxd),
             ("ssh", SandboxChoice::Ssh),
-            ("http", SandboxChoice::Http),
             ("ecrou", SandboxChoice::Ecrou),
         ] {
             assert_eq!(SandboxChoice::from_stored(Some(name)), Some(expected));

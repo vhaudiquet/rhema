@@ -195,14 +195,8 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     let sandboxed = match choice {
         crate::args::SandboxChoice::Local => None,
         non_local => Some(
-            crate::sandbox::assemble(
-                non_local,
-                &effective,
-                &workspace,
-                secrets.as_deref(),
-                base_system.as_deref(),
-            )
-            .await?,
+            crate::sandbox::assemble(non_local, &effective, &workspace, base_system.as_deref())
+                .await?,
         ),
     };
     if let Some(assembled) = &sandboxed {

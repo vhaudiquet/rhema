@@ -209,13 +209,6 @@ pub(crate) fn wire(
     if let Some(sandboxed) = sandboxed
         && sandboxed.shared().is_none()
     {
-        if sandboxed.choice == crate::args::SandboxChoice::Http {
-            notice(
-                session_key,
-                "search and decide are off: the http sandbox has no route to the host endpoint",
-            );
-            return None;
-        }
         let Some(sandbox) = sandboxed.sandbox.clone() else {
             notice(
                 session_key,

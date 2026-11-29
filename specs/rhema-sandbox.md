@@ -29,8 +29,10 @@ where `bash` runs.
 - Deployment-selected backends in the cloud frontends: a Durable Object
   or a Vercel container may run `bash` on its platform's sandbox *or* on
   any machine speaking the protocol.
-- The `rhema-code` execution choice: `local | docker | lxd | ecrou | ssh | http`,
-  stored in config, remembered per workspace, pickable in the TUI.
+- The `rhema-code` execution choice: `local | docker | lxd | ecrou | ssh`,
+  stored in config, remembered per workspace, pickable in the TUI. (The
+  HTTP client stays in the family for the cloud frontends; the terminal
+  frontend never offered it from its picker and no longer links it.)
 
 **Out of scope, v1:** live output streaming (SSE), the trait contract
 already blesses completion-buffered delivery; the TLS/mTLS posture of
@@ -237,14 +239,14 @@ streaming shape exists (§8).
 ## 5. `rhema-code`: choosing where `bash` runs
 
 The choice is the `ProviderChoice` pattern applied to machines: a
-`SandboxChoice` (`local | docker | lxd | ecrou | ssh | http`) with
+`SandboxChoice` (`local | docker | lxd | ecrou | ssh`) with
 `from_stored`/`stored_name`; a `sandbox` section in `rhema-config`
 (`kind`, `url`, token reference); per-workspace memory beside the
 remembered profile (`last_sandbox_in`/`note_sandbox_in`); a TUI picker
 cloned from `ProfileScreen`; and availability probing like
 `startup_profile`, the offered list depends on the machine (a docker
 socket present, `lxc` answering, `ecrou probe` green, `ssh`
-configured, a `sandboxd` reachable).
+configured).
 `RHEMA_SANDBOX` overrides the stored kind, the env-wins convention
 `RHEMA_PROVIDER` set. The TUI's `/sandbox` completes the session
 profile's configured instances (`sandbox_instances`, the same rows
@@ -259,8 +261,9 @@ Assembly has two paths, and the split is the one the cloud already drew:
   local process executor. No choice made, no new code runs.
 - **every other kind** builds an `Arc<dyn Sandbox>`, seeds it, and wraps
   it in `ShellSandbox` for `HostAgentConfig.tools`. The workspace
-  becomes the sandbox-side path (`/workspace` for http and copied
-  containers; the named directory for ssh and mounts); skill *sources*
+  becomes the sandbox-side path (the named directory for the mount and
+  ssh postures, the protocol family's own root for the cloud
+  frontends); skill *sources*
   are read host-side as today, skill *bodies* are written into the
   sandbox through `seed_workspace`; the base SYSTEM.md follows the
   skills.
@@ -271,7 +274,7 @@ sessions`, verified, not workspace-relative), the clipboard, the TUI
 itself. That is the whole migration for `rhema-code`: no state moves;
 only the tool's executor and the prompt's workspace string change.
 
-The v1 set is `local | docker | lxd | ecrou | ssh | http`, lxd
+The v1 set `rhema-code` ships is `local | docker | lxd | ecrou | ssh`, lxd
 landed as one driver and a launch flag, containers and `--vm`
 instances alike (§9): `rhema-sandbox-lxd` execs through `lxc exec`,
 mounts a `disk` device 1:1 for the container posture, and rides
@@ -301,9 +304,9 @@ The choice UI is an instance list, not a kind list: the host's own
 `local` row, then the named instances the config stores, a user's
 name over a kind and that kind's one target, then the add row. The
 add dialog offers the ready kinds only (docker, lxd, ecrou), ssh
-and http out of the picker, not absent from the contract, just honest about
-their standing (ssh's working tree has no carry story yet, §8; http
-presumes a daemon to reach), and asks nothing else: no target is
+out of the picker, not absent from the contract, just honest about its
+standing (its working tree has no carry story yet, §8), and asks
+nothing else: no target is
 collected, because the concrete name is the workspace's to set,
 derived at assembly time and stable across sessions. Pinning a
 target, an existing container, an LXD VM, a host, is config.yaml's

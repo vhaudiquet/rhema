@@ -503,6 +503,15 @@ pub(crate) fn settings_page(
             (lines, footer("enter switch · c color · d remove"), row_hits)
         }
         SettingsSection::Sandbox => {
+            // The page's one disclosure comes before the rows, so
+            // nobody picks a backend without reading it.
+            for line in wrap_line(
+                &Line::from(Span::raw("Sandbox backends are experimental.").fg(theme.warn)),
+                width,
+            ) {
+                lines.push(line);
+            }
+            lines.push(Line::default());
             let mut row_hits = Vec::new();
             for (index, row) in settings.sandbox_rows().iter().enumerate() {
                 let selected = index == settings.row;
@@ -544,7 +553,7 @@ pub(crate) fn settings_page(
             (
                 lines,
                 footer(
-                    "enter runs bash here · d removes the instance · docker and lxd can be added",
+                    "enter runs bash here · d removes the instance · docker, lxd, ecrou can be added",
                 ),
                 row_hits,
             )

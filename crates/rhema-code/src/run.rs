@@ -566,14 +566,8 @@ async fn run_tui(args: Args) -> anyhow::Result<()> {
     let sandboxed = match startup_sandbox(&config, &effective, &workspace, &sandbox_offered) {
         crate::args::SandboxChoice::Local => None,
         non_local => {
-            match crate::sandbox::assemble(
-                non_local,
-                &effective,
-                &workspace,
-                Some(&*secrets),
-                agent_base.as_deref(),
-            )
-            .await
+            match crate::sandbox::assemble(non_local, &effective, &workspace, agent_base.as_deref())
+                .await
             {
                 Ok(assembled) => Some(assembled),
                 Err(err) => {
@@ -1278,17 +1272,14 @@ fn dispatch(
         }
         Effect::AssembleSandbox(choice) => {
             // The assembly reads the profile, the workspace, and the
-            // base system as they stood at the pick; the secret store Arc
-            // crosses because the task outlives the borrow.
+            // base system as they stood at the pick.
             let profile = app.effective();
             let workspace = app.options.workspace.clone();
-            let secrets = app.secrets.clone();
             let base_system = app.options.base_system.clone();
             crate::turn::spawn_sandbox_assemble(
                 choice,
                 profile,
                 workspace,
-                secrets,
                 base_system,
                 tx.clone(),
             );

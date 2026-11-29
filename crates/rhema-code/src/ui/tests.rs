@@ -258,6 +258,27 @@ fn the_appearance_labels_keep_a_gap_before_their_values() {
     assert!(!text.contains("BackgroundNative"), "{text}");
 }
 
+/// The Sandbox page marks itself experimental before its rows. The
+/// backend choice is not a settled feature.
+#[test]
+fn the_sandbox_page_marks_itself_experimental() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Sandbox;
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal
+        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .unwrap();
+    let text: String = (0..40)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    assert!(text.contains("Sandbox backends are experimental"), "{text}");
+}
+
 /// The provider removal confirm: titled, the question names the
 /// instance, the answer is y over n, all over the dimmed page.
 #[test]

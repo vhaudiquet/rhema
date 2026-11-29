@@ -397,7 +397,7 @@ pub(crate) fn render_add_sandbox_dialog(
         .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme.border))
         .style(Style::default().bg(theme.sunken).fg(theme.text))
-        .title(" add a sandbox instance ");
+        .title(" add a sandbox instance · experimental ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -416,7 +416,6 @@ pub(crate) fn render_add_sandbox_dialog(
                     "a microVM per command, named after this workspace"
                 }
                 crate::args::SandboxChoice::Ssh => "a remote box, by user@host",
-                crate::args::SandboxChoice::Http => "a rhema-sandboxd, by url",
                 crate::args::SandboxChoice::Local => "this host",
             };
             Line::from(vec![

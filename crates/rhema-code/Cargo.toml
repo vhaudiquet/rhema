@@ -48,7 +48,7 @@ rhema-transcript = { path = "../rhema-transcript", version = "0.5.1" }
 # The `rhema acp` subcommand: the Agent Client Protocol server
 rhema-acp = { path = "../rhema-acp", version = "0.5.1" }
 # Where bash runs: the sandbox seam and its backends, docker, lxd,
-# ecrou, ssh, http, behind the stored choice; the seam itself brings
+# ecrou, ssh, behind the stored choice; the seam itself brings
 # `FsRoot` (feature `spawn`)
 rhema-sandbox = { path = "../rhema-sandbox", version = "0.5.1", features = [
     "spawn",
@@ -56,7 +56,6 @@ rhema-sandbox = { path = "../rhema-sandbox", version = "0.5.1", features = [
 rhema-sandbox-ecrou = { path = "../rhema-sandbox-ecrou", version = "0.5.1" }
 rhema-sandbox-lxd = { path = "../rhema-sandbox-lxd", version = "0.5.1" }
 rhema-sandbox-docker = { path = "../rhema-sandbox-docker", version = "0.5.1" }
-rhema-sandbox-http = { path = "../rhema-sandbox-http", version = "0.5.1" }
 rhema-sandbox-ssh = { path = "../rhema-sandbox-ssh", version = "0.5.1" }
 # The shared model card every adapter's catalog normalizes into
 rhema-provider = { path = "../rhema-provider", version = "0.5.1" }

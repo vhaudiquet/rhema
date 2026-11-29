@@ -28,7 +28,9 @@ fn the_choice_resolves_from_the_layered_kind() {
     // would return with RHEMA_SANDBOX set: it wins over the stored
     // kind.
     assert_eq!(choice_from_kind(Some("docker")), SandboxChoice::Docker);
-    assert_eq!(choice_from_kind(Some("http")), SandboxChoice::Http);
+    // The retired http spelling reads as unset, like any other name
+    // this build has no backend for.
+    assert_eq!(choice_from_kind(Some("http")), SandboxChoice::Local);
     // An explicit local, nothing set, and an unparseable spelling
     // all read as the fast path, the zero-flag invocation never
     // breaks because of a typo'd config.
@@ -482,10 +484,9 @@ async fn no_system_file_seeds_no_system_md() {
 }
 
 #[test]
-fn the_http_session_derives_the_container_name() {
-    // The http session is the container derivation: bare basenames
-    // would collide on one daemon (two `repo` workspaces sharing a
-    // root directory).
+fn the_derived_name_separates_workspaces_with_the_same_basename() {
+    // The derivation carries the path hash: bare basenames would
+    // collide (two `repo` workspaces sharing one instance name).
     let name = derived_container_name(Path::new("/home/me/proj"));
     assert!(name.starts_with("rhema-sandbox-proj-"), "{name}");
     assert_ne!(name, derived_container_name(Path::new("/home/me/other")));
@@ -527,11 +528,10 @@ fn the_path_hash_is_pinned() {
 }
 
 /// A profile whose `sandbox` section carries exactly these fields.
-fn sandbox_profile(host: Option<&str>, url: Option<&str>) -> Profile {
+fn sandbox_profile(host: Option<&str>) -> Profile {
     Profile {
         sandbox: Some(rhema_config::SandboxSettings {
             host: host.map(str::to_owned),
-            url: url.map(str::to_owned),
             ..rhema_config::SandboxSettings::default()
         }),
         ..Profile::default()
@@ -546,7 +546,6 @@ fn local_is_offered_on_a_machine_that_offers_nothing_else() {
     assert!(!none.offers(SandboxChoice::Lxd));
     assert!(!none.offers(SandboxChoice::Ecrou));
     assert!(!none.offers(SandboxChoice::Ssh));
-    assert!(!none.offers(SandboxChoice::Http));
     assert_eq!(none.offered(), vec![SandboxChoice::Local]);
 }
 
@@ -557,7 +556,6 @@ fn the_offered_list_keeps_the_canonical_order() {
         lxd: true,
         ecrou: true,
         ssh: true,
-        http: true,
     };
     assert_eq!(
         all.offered(),
@@ -567,14 +565,13 @@ fn the_offered_list_keeps_the_canonical_order() {
             SandboxChoice::Lxd,
             SandboxChoice::Ecrou,
             SandboxChoice::Ssh,
-            SandboxChoice::Http,
         ]
     );
 }
 
 #[test]
 fn ssh_needs_both_the_binary_and_a_host() {
-    let host = sandbox_profile(Some("deploy@box"), None);
+    let host = sandbox_profile(Some("deploy@box"));
     assert!(
         SandboxAvailability::from_parts(true, false, false, true, &host).offers(SandboxChoice::Ssh)
     );
@@ -584,7 +581,7 @@ fn ssh_needs_both_the_binary_and_a_host() {
             .offers(SandboxChoice::Ssh)
     );
     // A binary with nothing configured is not either.
-    let bare = sandbox_profile(None, None);
+    let bare = sandbox_profile(None);
     assert!(
         !SandboxAvailability::from_parts(true, false, false, true, &bare)
             .offers(SandboxChoice::Ssh)
@@ -592,26 +589,10 @@ fn ssh_needs_both_the_binary_and_a_host() {
 }
 
 #[test]
-fn http_is_offered_on_a_stored_url_alone() {
-    // No probe runs: a daemon that is down must still be
-    // selectable, and the turn reports the failure in-band.
-    let url = sandbox_profile(None, Some("http://box:7331"));
-    assert!(
-        SandboxAvailability::from_parts(false, false, false, false, &url)
-            .offers(SandboxChoice::Http)
-    );
-    let bare = sandbox_profile(None, None);
-    assert!(
-        !SandboxAvailability::from_parts(false, false, false, false, &bare)
-            .offers(SandboxChoice::Http)
-    );
-}
-
-#[test]
 fn the_instance_map_outranks_the_section_fact_for_a_target() {
     // No instance stored: the section's single-instance fact is
     // the fallback.
-    let mut profile = sandbox_profile(None, None);
+    let mut profile = sandbox_profile(None);
     profile.sandbox = Some(rhema_config::SandboxSettings {
         container: Some("section-dev".to_owned()),
         ..rhema_config::SandboxSettings::default()
@@ -648,7 +629,7 @@ fn the_instance_map_outranks_the_section_fact_for_a_target() {
 
 #[test]
 fn docker_passes_its_machine_fact_through_untouched() {
-    let bare = sandbox_profile(None, None);
+    let bare = sandbox_profile(None);
     assert!(
         SandboxAvailability::from_parts(true, false, false, false, &bare)
             .offers(SandboxChoice::Docker)
@@ -665,15 +646,15 @@ fn the_assembly_applies_tools_before_and_workspace_after_the_wire_order() {
     // copies strings onto the config, so the plain local shell
     // stands in for an assembled one.
     let assembled = Sandboxed {
-        choice: SandboxChoice::Http,
-        target: "http://box:7331".to_owned(),
-        tools: Arc::new(ShellTools::new("/workspace")),
-        workspace: "/workspace".to_owned(),
+        choice: SandboxChoice::Ssh,
+        target: "deploy@box".to_owned(),
+        tools: Arc::new(ShellTools::new("/srv/ws")),
+        workspace: "/srv/ws".to_owned(),
         skills: vec![Skill {
             name: "review".into(),
             description: "trigger".into(),
             license: None,
-            path: PathBuf::from("/workspace/.rhema/skills/review/SKILL.md"),
+            path: PathBuf::from("/srv/ws/.rhema/skills/review/SKILL.md"),
             tier: rhema_prompt::SkillTier::Workspace,
             body: "---\ndescription: trigger\n---\nthe review rules".into(),
         }],
@@ -696,7 +677,7 @@ fn the_assembly_applies_tools_before_and_workspace_after_the_wire_order() {
     assembled.apply_tools(&mut config);
     assert_eq!(
         config.tools.as_ref().map(|t| t.workspace()),
-        Some(Path::new("/workspace"))
+        Some(Path::new("/srv/ws"))
     );
     assert_eq!(config.skills.as_ref().map(Vec::len), Some(1));
     assert_eq!(
@@ -705,7 +686,7 @@ fn the_assembly_applies_tools_before_and_workspace_after_the_wire_order() {
         "workspace waits for the wire"
     );
     assembled.apply_workspace(&mut config);
-    assert_eq!(config.workspace, Path::new("/workspace"));
+    assert_eq!(config.workspace, Path::new("/srv/ws"));
 }
 
 #[test]

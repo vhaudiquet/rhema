@@ -3822,19 +3822,12 @@ fn sandbox_kind_profile(kind: &str) -> rhema_config::Profile {
 }
 
 /// What this machine offers, spelled per test.
-fn offered(
-    docker: bool,
-    lxd: bool,
-    ecrou: bool,
-    ssh: bool,
-    http: bool,
-) -> crate::sandbox::SandboxAvailability {
+fn offered(docker: bool, lxd: bool, ecrou: bool, ssh: bool) -> crate::sandbox::SandboxAvailability {
     crate::sandbox::SandboxAvailability {
         docker,
         lxd,
         ecrou,
         ssh,
-        http,
     }
 }
 
@@ -3856,22 +3849,22 @@ fn startup_sandbox_prefers_the_stored_kind_while_it_is_offered() {
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(true, true, false, true, true)
+            &offered(true, true, false, true)
         ),
         SandboxChoice::Docker
     );
     // The env-wins tier is injected the way the resolve tests inject
     // it: as the layered value `sandbox_kind` would have returned
     // with RHEMA_SANDBOX set (env over a stored local).
-    let layered = sandbox_kind_profile("http");
+    let layered = sandbox_kind_profile("ssh");
     assert_eq!(
         startup_sandbox(
             &config,
             &layered,
             Path::new("/proj"),
-            &offered(true, true, false, true, true)
+            &offered(true, true, false, true)
         ),
-        SandboxChoice::Http
+        SandboxChoice::Ssh
     );
     // A spelling nothing answers to reads as unset: local.
     let typo = sandbox_kind_profile("dockre");
@@ -3880,7 +3873,7 @@ fn startup_sandbox_prefers_the_stored_kind_while_it_is_offered() {
             &config,
             &typo,
             Path::new("/proj"),
-            &offered(true, true, false, true, true)
+            &offered(true, true, false, true)
         ),
         SandboxChoice::Local
     );
@@ -3903,7 +3896,7 @@ fn startup_sandbox_falls_through_an_unoffered_stored_kind_to_the_remembered_one(
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(false, true, false, true, false)
+            &offered(false, true, false, true)
         ),
         SandboxChoice::Ssh
     );
@@ -3914,7 +3907,7 @@ fn startup_sandbox_falls_through_an_unoffered_stored_kind_to_the_remembered_one(
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(false, true, false, false, false)
+            &offered(false, true, false, false)
         ),
         SandboxChoice::Local
     );
@@ -3923,16 +3916,16 @@ fn startup_sandbox_falls_through_an_unoffered_stored_kind_to_the_remembered_one(
 #[test]
 fn startup_sandbox_reads_the_workspace_memory_only_when_offered() {
     let mut config = Config::default();
-    config.note_sandbox_in(Path::new("/proj"), "http");
+    config.note_sandbox_in(Path::new("/proj"), "ssh");
     let profile = rhema_config::Profile::default();
     assert_eq!(
         startup_sandbox(
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(false, true, false, false, true)
+            &offered(false, true, false, true)
         ),
-        SandboxChoice::Http
+        SandboxChoice::Ssh
     );
     // A memory of a kind no machine answers to, and an unparseable
     // one besides, both fall through to local.
@@ -3941,7 +3934,7 @@ fn startup_sandbox_reads_the_workspace_memory_only_when_offered() {
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(false, true, false, false, false)
+            &offered(false, true, false, false)
         ),
         SandboxChoice::Local
     );
@@ -3951,7 +3944,7 @@ fn startup_sandbox_reads_the_workspace_memory_only_when_offered() {
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(true, true, false, true, true)
+            &offered(true, true, false, true)
         ),
         SandboxChoice::Local
     );
@@ -3961,7 +3954,7 @@ fn startup_sandbox_reads_the_workspace_memory_only_when_offered() {
             &config,
             &profile,
             Path::new("/other"),
-            &offered(true, true, false, true, true)
+            &offered(true, true, false, true)
         ),
         SandboxChoice::Local
     );
@@ -3975,7 +3968,7 @@ fn zero_config_starts_local_even_on_a_machine_that_offers_everything() {
             &config,
             &rhema_config::Profile::default(),
             Path::new("/proj"),
-            &offered(true, true, false, true, true)
+            &offered(true, true, false, true)
         ),
         SandboxChoice::Local
     );
@@ -4005,7 +3998,7 @@ fn startup_sandbox_reads_the_real_env_through_sandbox_kind() {
             &config,
             &profile,
             Path::new("/proj"),
-            &offered(true, true, false, false, false)
+            &offered(true, true, false, false)
         ),
         SandboxChoice::Docker
     );
@@ -4032,7 +4025,7 @@ fn choosing_a_sandbox_stores_the_kind_notes_the_workspace_and_rebuilds() {
         remote: None,
         remote_session: Default::default(),
     });
-    h.app.sandbox_offered = offered(true, true, false, false, false);
+    h.app.sandbox_offered = offered(true, true, false, false);
     let effects = h.app.choose_sandbox(SandboxChoice::Local);
     assert!(effects.is_empty(), "local rebuilds inline: {effects:?}");
     assert!(h.app.sandboxed.is_none());
@@ -4053,7 +4046,7 @@ fn choosing_a_sandbox_stores_the_kind_notes_the_workspace_and_rebuilds() {
 #[test]
 fn choosing_a_non_local_sandbox_assembles_through_an_effect() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.sandbox_offered = offered(true, true, false, false, false);
+    h.app.sandbox_offered = offered(true, true, false, false);
     let effects = h.app.choose_sandbox(SandboxChoice::Docker);
     assert_eq!(
         effects,
@@ -4108,13 +4101,13 @@ fn choosing_a_non_local_sandbox_assembles_through_an_effect() {
 #[test]
 fn a_failed_assembly_reports_in_band_and_keeps_the_running_tools() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.sandbox_offered = offered(false, true, false, false, true);
+    h.app.sandbox_offered = offered(false, true, false, true);
     assert_eq!(
-        h.app.choose_sandbox(SandboxChoice::Http),
-        vec![Effect::AssembleSandbox(SandboxChoice::Http)]
+        h.app.choose_sandbox(SandboxChoice::Ssh),
+        vec![Effect::AssembleSandbox(SandboxChoice::Ssh)]
     );
     h.app.on_event(crate::events::UiEvent::SandboxAssembled {
-        choice: SandboxChoice::Http,
+        choice: SandboxChoice::Ssh,
         result: Err("connection refused".to_owned()),
     });
     assert_eq!(h.app.assembling, None);
@@ -4131,7 +4124,7 @@ fn a_failed_assembly_reports_in_band_and_keeps_the_running_tools() {
             _ => None,
         })
         .unwrap_or_default();
-    assert!(notice.contains("http"), "{notice}");
+    assert!(notice.contains("ssh"), "{notice}");
     assert!(notice.contains("connection refused"), "{notice}");
     assert!(h.app.agent.is_some());
 }
@@ -4159,7 +4152,7 @@ fn an_unknown_sandbox_spelling_is_declined_in_band() {
 #[test]
 fn slash_sandbox_with_an_instance_name_runs_bash_in_it() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.sandbox_offered = offered(true, true, false, true, false);
+    h.app.sandbox_offered = offered(true, true, false, true);
     h.app.config.set_for_profile(Some("personal"), |profile| {
         profile.place_sandbox_instance(
             "dev",
@@ -4193,7 +4186,7 @@ fn slash_sandbox_with_an_instance_name_runs_bash_in_it() {
 #[test]
 fn slash_sandbox_with_a_kind_still_selects_the_kind() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.sandbox_offered = offered(true, true, false, false, false);
+    h.app.sandbox_offered = offered(true, true, false, false);
     let effects = crate::commands::dispatch(&mut h.app, "/sandbox docker");
     assert_eq!(
         effects,
@@ -4229,7 +4222,7 @@ fn a_profile_switch_moves_bash_to_the_new_profiles_sandbox() {
         .profiles
         .insert("work".to_owned(), keyed_profile("openrouter", "o"));
     h.app.sandbox_machines.docker = true;
-    h.app.sandbox_offered = offered(true, true, false, false, false);
+    h.app.sandbox_offered = offered(true, true, false, false);
     // The session runs on the current profile's docker instance.
     h.app.sandboxed = Some(crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
@@ -4266,7 +4259,7 @@ fn a_profile_switch_moves_bash_to_the_new_profiles_sandbox() {
 fn a_profile_switch_assembles_the_profile_moving_in() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app.sandbox_machines.docker = true;
-    h.app.sandbox_offered = offered(true, true, false, false, false);
+    h.app.sandbox_offered = offered(true, true, false, false);
     // The session runs local; work stores its own docker instance.
     let mut work = keyed_profile("openrouter", "o");
     work.sandbox = Some(rhema_config::SandboxSettings {
@@ -4303,7 +4296,7 @@ fn a_profile_switch_assembles_the_profile_moving_in() {
 fn a_switch_keeps_a_sandbox_the_new_profile_resolves_to() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app.sandbox_machines.docker = true;
-    h.app.sandbox_offered = offered(true, true, false, false, false);
+    h.app.sandbox_offered = offered(true, true, false, false);
     h.app.sandboxed = Some(crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
         target: "work-box".to_owned(),
@@ -4353,7 +4346,7 @@ fn the_offered_set_rederives_for_the_profile_moving_in() {
     // The ssh binary answers on this machine; personal names no
     // host, so ssh is not offered to it.
     h.app.sandbox_machines.ssh = true;
-    h.app.sandbox_offered = offered(false, false, false, false, false);
+    h.app.sandbox_offered = offered(false, false, false, false);
     assert!(!h.app.sandbox_offered.ssh);
     let mut work = keyed_profile("openrouter", "o");
     work.sandbox = Some(rhema_config::SandboxSettings {
@@ -4413,7 +4406,7 @@ fn the_sandbox_badge_names_the_kind_or_the_instance() {
 fn profile_sandbox_reads_the_profile_alone() {
     // No stored kind reads local, even where the workspace
     // remembers another profile's docker: a switch never inherits.
-    let everything = offered(true, true, false, true, true);
+    let everything = offered(true, true, false, true);
     assert_eq!(
         profile_sandbox(&rhema_config::Profile::default(), &everything),
         SandboxChoice::Local
@@ -4423,7 +4416,7 @@ fn profile_sandbox_reads_the_profile_alone() {
     assert_eq!(profile_sandbox(&stored, &everything), SandboxChoice::Ssh);
     // ...and an unoffered kind falls to local, never to a memory.
     assert_eq!(
-        profile_sandbox(&stored, &offered(false, false, false, false, false)),
+        profile_sandbox(&stored, &offered(false, false, false, false)),
         SandboxChoice::Local
     );
 }
@@ -4431,7 +4424,7 @@ fn profile_sandbox_reads_the_profile_alone() {
 #[test]
 fn slash_sandbox_opens_the_settings_sandbox_page() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.sandbox_offered = offered(true, true, false, true, false);
+    h.app.sandbox_offered = offered(true, true, false, true);
     crate::commands::dispatch(&mut h.app, "/sandbox");
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
@@ -4452,7 +4445,7 @@ fn slash_sandbox_opens_the_settings_sandbox_page() {
 #[test]
 fn enter_on_a_sandbox_instance_row_runs_it() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.sandbox_offered = offered(true, true, false, true, false);
+    h.app.sandbox_offered = offered(true, true, false, true);
     h.app.config.set_for_profile(Some("personal"), |profile| {
         profile.place_sandbox_instance(
             "dev",

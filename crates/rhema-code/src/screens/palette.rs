@@ -52,8 +52,8 @@ pub struct PaletteProfile {
 pub struct PaletteSandbox {
     /// The instance's name, the value completion inserts.
     pub name: String,
-    /// The kind the instance runs: `docker`, `lxd`, `ssh`, `http`,
-    /// `ecrou`, stored as configured.
+    /// The kind the instance runs: `docker`, `lxd`, `ssh`, `ecrou`,
+    /// stored as configured.
     pub kind: String,
     /// What the kind names its instance by, when configured.
     pub target: Option<String>,

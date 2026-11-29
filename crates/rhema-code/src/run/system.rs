@@ -238,8 +238,7 @@ pub(crate) fn system_show_at_with_mcp(
         .map(|effective| effective.model.clone())
         .unwrap_or_default();
     // The preview has no assembly to name the sandbox-side path, so
-    // the host path stands in, the mount postures share it, and the
-    // http kind differs only in its constant prefix.
+    // the host path stands in; every backend left shares it.
     let (environment, user, _) = prompt_sections(
         &workspace,
         &workspace.display().to_string(),

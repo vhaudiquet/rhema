@@ -4385,7 +4385,6 @@ dependencies = [
  "rhema-sandbox",
  "rhema-sandbox-docker",
  "rhema-sandbox-ecrou",
- "rhema-sandbox-http",
  "rhema-sandbox-lxd",
  "rhema-sandbox-ssh",
  "rhema-session-store",

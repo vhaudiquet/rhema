@@ -290,20 +290,13 @@ pub fn spawn_sandbox_assemble(
     choice: crate::args::SandboxChoice,
     profile: rhema_config::Profile,
     workspace: PathBuf,
-    secrets: Option<Arc<dyn rhema_config::secrets::SecretStore>>,
     base_system: Option<String>,
     events: UnboundedSender<UiEvent>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let result = crate::sandbox::assemble(
-            choice,
-            &profile,
-            &workspace,
-            secrets.as_deref(),
-            base_system.as_deref(),
-        )
-        .await
-        .map_err(|err| err.to_string());
+        let result = crate::sandbox::assemble(choice, &profile, &workspace, base_system.as_deref())
+            .await
+            .map_err(|err| err.to_string());
         let _ = events.send(UiEvent::SandboxAssembled { choice, result });
     })
 }

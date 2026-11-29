@@ -13,13 +13,12 @@ use rhema_provider::ModelCard;
 
 /// What this machine offers, spelled per test.
 #[allow(dead_code)]
-fn offered(docker: bool, ssh: bool, http: bool) -> SandboxAvailability {
+fn offered(docker: bool, ssh: bool) -> SandboxAvailability {
     SandboxAvailability {
         docker,
         lxd: false,
         ecrou: false,
         ssh,
-        http,
     }
 }
 
@@ -54,7 +53,7 @@ fn the_sandbox_page_lists_local_then_the_instances_then_add() {
     // default view is only local, the ready kinds arriving as
     // instances are stored.
     let settings = sandbox_screen(
-        offered(false, true, false),
+        offered(false, true),
         None,
         SandboxChoice::Local,
         rhema_config::Profile::default(),
@@ -75,12 +74,7 @@ fn the_sandbox_page_lists_local_then_the_instances_then_add() {
         active: Some("build".to_owned()),
         ..rhema_config::SandboxSettings::default()
     });
-    let settings = sandbox_screen(
-        offered(false, true, false),
-        None,
-        SandboxChoice::Local,
-        stored,
-    );
+    let settings = sandbox_screen(offered(false, true), None, SandboxChoice::Local, stored);
     assert_eq!(
         settings
             .sandbox_rows()
@@ -93,7 +87,7 @@ fn the_sandbox_page_lists_local_then_the_instances_then_add() {
     // The rows plus the add row are the arrows' range: four downs
     // from the top wrap back to it.
     let mut stepped = sandbox_screen(
-        offered(false, true, false),
+        offered(false, true),
         None,
         SandboxChoice::Local,
         rhema_config::Profile::default(),
@@ -123,7 +117,7 @@ fn the_sandbox_rows_carry_the_instance_facts_and_the_marks() {
         ..rhema_config::SandboxSettings::default()
     });
     let settings = sandbox_screen(
-        offered(true, false, false),
+        offered(true, false),
         Some(SandboxChoice::Docker),
         SandboxChoice::Docker,
         stored,
@@ -158,12 +152,7 @@ fn the_sandbox_rows_carry_the_instance_facts_and_the_marks() {
 fn sandbox_enter_runs_local_instances_and_opens_the_add() {
     let mut stored = rhema_config::Profile::default();
     stored.place_sandbox_instance("dev", instance("docker", "rhema-dev"));
-    let mut settings = sandbox_screen(
-        offered(false, true, false),
-        None,
-        SandboxChoice::Local,
-        stored,
-    );
+    let mut settings = sandbox_screen(offered(false, true), None, SandboxChoice::Local, stored);
     // Enter on the host's own row selects local.
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
@@ -199,12 +188,7 @@ fn sandbox_enter_runs_local_instances_and_opens_the_add() {
 fn sandbox_d_reports_the_removal_and_local_and_add_stay_inert() {
     let mut stored = rhema_config::Profile::default();
     stored.place_sandbox_instance("dev", instance("docker", "rhema-dev"));
-    let mut settings = sandbox_screen(
-        offered(false, true, false),
-        None,
-        SandboxChoice::Local,
-        stored,
-    );
+    let mut settings = sandbox_screen(offered(false, true), None, SandboxChoice::Local, stored);
     // The host's own row has nothing to remove.
     assert_eq!(
         settings.handle_key(key(KeyCode::Char('d'))),

@@ -22,8 +22,8 @@ const ECROU_PROBE_BUDGET: Duration = Duration::from_secs(5);
 /// The machine half of the availability probe: the profile-independent
 /// facts. Probed once at startup and carried by the app, because a
 /// profile switch must re-derive the offered set for the profile
-/// moving in, `ssh` and `http` answer on the section's facts, not the
-/// machine's alone, without paying for the CLI probes again.
+/// moving in, `ssh` answers on the section's facts, not the machine's
+/// alone, without paying for the CLI probes again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SandboxMachines {
     /// `docker info` answered within the budget.
@@ -52,8 +52,8 @@ impl SandboxMachines {
     }
 
     /// The offered set for `profile` from these facts: `local` always,
-    /// the machine answers as they stand, and `ssh`/`http` only when
-    /// the profile's own `sandbox` section names a host or a URL.
+    /// the machine answers as they stand, and `ssh` only when the
+    /// profile's own `sandbox` section names a host.
     pub fn offered_for(self, profile: &Profile) -> SandboxAvailability {
         SandboxAvailability::from_parts(self.docker, self.lxd, self.ecrou, self.ssh, profile)
     }
@@ -74,17 +74,12 @@ pub struct SandboxAvailability {
     pub ecrou: bool,
     /// The `ssh` binary exists and the profile names a host.
     pub ssh: bool,
-    /// The profile names a sandbox URL. Never network-probed: a daemon
-    /// that is down must still be selectable, and the turn reports the
-    /// failure in-band.
-    pub http: bool,
 }
 
 impl SandboxAvailability {
     /// The offered set from injected machine facts, the testable seam
-    /// the probe path goes through. `ssh` is offered only when the binary
-    /// exists AND the profile names a host; `http` only when a URL is
-    /// set (`RHEMA_SANDBOX_URL` included).
+    /// the probe path goes through. `ssh` is offered only when the
+    /// binary exists AND the profile names a host.
     pub(crate) fn from_parts(
         docker_answers: bool,
         lxd_answers: bool,
@@ -97,7 +92,6 @@ impl SandboxAvailability {
             lxd: lxd_answers,
             ecrou: ecrou_answers,
             ssh: ssh_present && profile.sandbox_host().is_some(),
-            http: profile.sandbox_url().is_some(),
         }
     }
 
@@ -110,7 +104,6 @@ impl SandboxAvailability {
             SandboxChoice::Lxd => self.lxd,
             SandboxChoice::Ecrou => self.ecrou,
             SandboxChoice::Ssh => self.ssh,
-            SandboxChoice::Http => self.http,
         }
     }
 
@@ -123,7 +116,6 @@ impl SandboxAvailability {
             SandboxChoice::Lxd,
             SandboxChoice::Ecrou,
             SandboxChoice::Ssh,
-            SandboxChoice::Http,
         ]
         .into_iter()
         .filter(|choice| self.offers(*choice))

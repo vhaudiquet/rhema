@@ -248,8 +248,8 @@ pub struct App {
     /// What this machine offers the session's current profile: the
     /// picker's rows and the select path's availability gate. Derived
     /// from the machine facts at startup and re-derived at every
-    /// profile switch, ssh and http answer on the profile's own
-    /// section, not the machine's alone.
+    /// profile switch, ssh answers on the profile's own section, not
+    /// the machine's alone.
     pub sandbox_offered: crate::sandbox::SandboxAvailability,
     /// The sandbox assembly in flight, if any: the picker's choice is
     /// being stood up off the UI thread. Turns and further switches

@@ -27,14 +27,12 @@ use anyhow::Context;
 use rhema_bash::ShellTools;
 use rhema_bash::runtime::{Feature, KIT_VERSION, Kit, Needs, Shell};
 use rhema_config::Profile;
-use rhema_config::secrets::SecretStore;
 use rhema_host_agent::HostAgentConfig;
 use rhema_prompt::Skill;
 use rhema_sandbox::kit::SharedRoot;
 use rhema_sandbox::{FsRoot, InstanceLock, OutputOnly, Sandbox, ShellSandbox, seed_workspace};
 use rhema_sandbox_docker::DockerSandbox;
 use rhema_sandbox_ecrou::{DEFAULT_IMAGE, EcrouSandbox};
-use rhema_sandbox_http::HttpSandbox;
 use rhema_sandbox_lxd::LxdSandbox;
 use rhema_sandbox_ssh::SshSandbox;
 
@@ -76,7 +74,7 @@ pub struct Sandboxed {
     /// once the result lands on the app.
     pub choice: SandboxChoice,
     /// What the choice resolved to and bound to: the container, the LXD
-    /// instance, the ssh host, the http URL, or the ecrou image. A
+    /// instance, the ssh host, or the ecrou image. A
     /// profile switch compares this against its own resolution to keep
     /// a session that would land in the very same place from paying for
     /// a re-assembly.
@@ -84,9 +82,8 @@ pub struct Sandboxed {
     /// The shell whose commands run in the sandbox; the subagents'
     /// inner shell inherits its executor.
     pub tools: Arc<ShellTools>,
-    /// The workspace path as the sandbox side sees it: `/workspace`
-    /// over http, the workspace's own path for the mount and ssh
-    /// postures.
+    /// The workspace path as the sandbox side sees it: the workspace's
+    /// own path for the mount and ssh postures.
     pub workspace: String,
     /// The discovered skills; every `Skill::path` resolves inside the
     /// sandbox's filesystem, [`Self::workspace`] itself for the seeded
@@ -501,14 +498,13 @@ fn shell_quote(value: &str) -> String {
 /// local path renders (and the user's SYSTEM.md, when one exists), then
 /// wrapped in the built-in `bash`'s executor seam.
 ///
-/// Startup failures are loud and name their key: a missing ssh host or
-/// http url is a configuration error, not a silent fall-back to local,
-/// only an unparseable *kind* falls back, at [`resolve_choice`].
+/// Startup failures are loud and name their key: a missing ssh host is
+/// a configuration error, not a silent fall-back to local, only an
+/// unparseable *kind* falls back, at [`resolve_choice`].
 pub async fn assemble(
     choice: SandboxChoice,
     profile: &Profile,
     workspace: &Path,
-    secrets: Option<&dyn SecretStore>,
     base_system: Option<&str>,
 ) -> anyhow::Result<Sandboxed> {
     let host_workspace = workspace.to_string_lossy().into_owned();
@@ -692,31 +688,9 @@ pub async fn assemble(
             let sandbox = SshSandbox::new(host).with_workspace(host_workspace.clone());
             Arc::new(sandbox)
         }
-        SandboxChoice::Http => {
-            let url = sandbox_target(profile, "http").ok_or_else(|| {
-                anyhow::anyhow!(
-                    "the http sandbox needs a url: name an http instance or set \
-                     RHEMA_SANDBOX_URL or the profile's `sandbox.url`"
-                )
-            })?;
-            // One session per workspace, stable across runs: the
-            // daemon multiplexes one root directory per session name.
-            // The container derivation carries the path hash, a bare
-            // basename would collide (`repo` twice on one daemon
-            // would share a root).
-            let session = derived_container_name(workspace);
-            // No token configured means no header value: a tokenless
-            // daemon answers.
-            let token = profile.sandbox_token(secrets).unwrap_or_default();
-            target = url.clone();
-            Arc::new(HttpSandbox::new(url, &session, &token))
-        }
     };
-    let workspace_string = match choice {
-        SandboxChoice::Http => "/workspace".to_owned(),
-        // The mount and ssh postures see the workspace at its own path.
-        _ => host_workspace,
-    };
+    // The mount and ssh postures see the workspace at its own path.
+    let workspace_string = host_workspace;
     let home = rhema_config::Home::discover().ok();
     let agents = home.as_ref().map(|home| home.agents_skills());
     let global = home.as_ref().map(|home| home.skills());
@@ -848,12 +822,9 @@ impl Sandboxed {
     /// to run the listing in.
     pub(crate) fn spawn_jobs_handle(&self, tag: &str) -> Option<crate::jobs::JobsHandle> {
         // Ecrou's one-shot machines lose the daemon between commands;
-        // polling one would only burn a boot per tick. SSH and HTTP
-        // keep a daemon, so their listing is the missing event stream.
-        if !matches!(
-            self.choice,
-            crate::args::SandboxChoice::Ssh | crate::args::SandboxChoice::Http
-        ) {
+        // polling one would only burn a boot per tick. SSH keeps a
+        // daemon, so its listing is the missing event stream.
+        if self.choice != crate::args::SandboxChoice::Ssh {
             return None;
         }
         let remote = self.remote.as_ref()?;
@@ -1053,7 +1024,6 @@ pub(crate) fn sandbox_target(profile: &Profile, kind: &str) -> Option<String> {
             "lxd" => profile.sandbox_instance(),
             "ecrou" => profile.sandbox_image(),
             "ssh" => profile.sandbox_host(),
-            "http" => profile.sandbox_url(),
             _ => None,
         })
 }

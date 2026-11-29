@@ -39,13 +39,12 @@ pub enum SandboxDialogAction {
 }
 
 /// The kinds the Sandbox page lists, in the spec's canonical order.
-/// The ready set only: `local` and `docker`. ssh and http are not
-/// ready features, ssh has no carry story for the working tree yet,
-/// http presumes a `sandboxd` to reach, so they stay out of sight
-/// here and remain config-file citizens: store their section in
-/// `config.yaml` and `/sandbox <kind>` runs them when offered.
-/// The kinds the add dialog offers: the page's kinds minus `local`,
-/// the local instance exists by doing nothing.
+/// The ready set only: `docker`, `lxd`, `ecrou`. ssh is not a ready
+/// feature, it has no carry story for the working tree yet, so it
+/// stays out of sight here and remains a config-file citizen: store
+/// its section in `config.yaml` and `/sandbox ssh` runs it when
+/// offered. The kinds the add dialog offers: the page's kinds minus
+/// `local`, the local instance exists by doing nothing.
 pub const SANDBOX_ADD_KINDS: &[crate::args::SandboxChoice] = &[
     crate::args::SandboxChoice::Docker,
     crate::args::SandboxChoice::Lxd,
