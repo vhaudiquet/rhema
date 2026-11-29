@@ -65,6 +65,11 @@ pub struct WireCapabilities {
     /// Whether the model answers chat completions.
     #[serde(default)]
     pub completion_chat: Option<bool>,
+    /// Whether the model reasons before it answers. The plain
+    /// `/models` page publishes this; a `false` model rejects any
+    /// `reasoning_effort` the request carries.
+    #[serde(default)]
+    pub reasoning: Option<bool>,
     /// Whether the model accepts images.
     #[serde(default)]
     pub vision: Option<bool>,
@@ -137,31 +142,50 @@ pub fn normalize_models(page: WireModelsPage) -> Vec<ModelCard> {
         .collect()
 }
 
-/// The reasoning-effort levels each model accepts, keyed by every name
-/// a request can use, the id and each alias. Only the entries whose
-/// catalog `parameters.reasoning` is present and non-empty appear: a
-/// model the catalog does not describe stays out, and its requests fly
-/// as written rather than clamped to a guess.
-pub fn reasoning_levels(page: WireModelsPage) -> HashMap<String, Vec<String>> {
-    let mut levels: HashMap<String, Vec<String>> = HashMap::new();
+/// What a catalog entry says about reasoning: whether the model
+/// reasons at all, and which `reasoning_effort` levels it accepts.
+/// `supported` comes from `capabilities.reasoning`, which the plain
+/// `/models` page publishes. `levels` comes from
+/// `parameters.reasoning`, which only the Vibe catalog publishes.
+/// Either field may be absent, and an absent field is unknown, never
+/// a default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReasoningTuning {
+    /// `Some(false)` when the catalog marks the model as
+    /// non-reasoning; `None` when the page does not say.
+    pub supported: Option<bool>,
+    /// The accepted levels, empty when the page does not enumerate
+    /// them.
+    pub levels: Vec<String>,
+}
+
+/// The reasoning tuning each model declares, keyed by every name a
+/// request can use, the id and each alias. A model appears when the
+/// catalog says either that it reasons or which levels it accepts. A
+/// model the page does not describe stays out, and its requests fly as
+/// written rather than clamped to a guess.
+pub fn reasoning_tuning(page: WireModelsPage) -> HashMap<String, ReasoningTuning> {
+    let mut tuning: HashMap<String, ReasoningTuning> = HashMap::new();
     for model in page.into_models() {
-        let Some(reasoning) = model
+        let supported = model
+            .capabilities
+            .as_ref()
+            .and_then(|capabilities| capabilities.reasoning);
+        let levels = model
             .parameters
             .as_ref()
-            .and_then(|parameters| parameters.reasoning.as_ref())
-            .filter(|reasoning| !reasoning.is_empty())
-        else {
+            .and_then(|parameters| parameters.reasoning.clone())
+            .unwrap_or_default();
+        if supported.is_none() && levels.is_empty() {
             continue;
-        };
-        levels
-            .entry(model.id.clone())
-            .or_default()
-            .clone_from(reasoning);
+        }
+        let entry = ReasoningTuning { supported, levels };
+        tuning.insert(model.id.clone(), entry.clone());
         for alias in model.aliases.unwrap_or_default() {
-            levels.entry(alias).or_default().clone_from(reasoning);
+            tuning.insert(alias, entry.clone());
         }
     }
-    levels
+    tuning
 }
 
 // --- Billing: the plan's Vibe Code budget -> an account allowance ---
@@ -217,18 +241,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reasoning_levels_key_ids_and_aliases_and_skip_undescribed_models() {
-        let levels = reasoning_levels(
+    fn reasoning_tuning_keys_ids_and_aliases_and_skips_undescribed_models() {
+        let tuning = reasoning_tuning(
             serde_json::from_value(serde_json::json!([
                 {
                     "id": "zai-glm-5-3",
                     "aliases": ["glm-5-3"],
-                    "capabilities": {"completion_chat": true},
+                    "capabilities": {"completion_chat": true, "reasoning": true},
                     "parameters": {"reasoning": ["low", "high", "max"]}
                 },
                 {
                     "id": "mistral-large-4-0",
-                    "capabilities": {"completion_chat": true}
+                    "capabilities": {"completion_chat": true, "reasoning": true}
+                },
+                {
+                    "id": "no-thinking-model",
+                    "capabilities": {"completion_chat": true, "reasoning": false}
                 },
                 {
                     "id": "blank-model",
@@ -239,10 +267,31 @@ mod tests {
             .expect("the listing parses"),
         );
         let glm = vec!["low".to_owned(), "high".to_owned(), "max".to_owned()];
-        assert_eq!(levels.get("zai-glm-5-3"), Some(&glm));
-        assert_eq!(levels.get("glm-5-3"), Some(&glm));
-        assert!(!levels.contains_key("mistral-large-4-0"));
-        assert!(!levels.contains_key("blank-model"));
+        assert_eq!(
+            tuning.get("zai-glm-5-3"),
+            Some(&ReasoningTuning {
+                supported: Some(true),
+                levels: glm.clone()
+            })
+        );
+        assert_eq!(tuning.get("glm-5-3").map(|t| &t.levels), Some(&glm));
+        // A capability the page states without levels still tells the
+        // clamp whether an effort can be sent.
+        assert_eq!(
+            tuning.get("mistral-large-4-0"),
+            Some(&ReasoningTuning {
+                supported: Some(true),
+                levels: Vec::new()
+            })
+        );
+        assert_eq!(
+            tuning.get("no-thinking-model"),
+            Some(&ReasoningTuning {
+                supported: Some(false),
+                levels: Vec::new()
+            })
+        );
+        assert!(!tuning.contains_key("blank-model"));
     }
 
     #[test]

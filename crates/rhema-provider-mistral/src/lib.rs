@@ -45,6 +45,6 @@ pub use login::{DEFAULT_AUTH_API_BASE_URL, MistralVibeLogin};
 pub use pricing::model_pricing;
 pub use provider::{DEFAULT_BASE_URL, MistralProvider, USER_AGENT};
 pub use wire::{
-    WireBudget, WireCapabilities, WireModel, WireModelsPage, allowance, normalize_models,
-    reasoning_levels,
+    ReasoningTuning, WireBudget, WireCapabilities, WireModel, WireModelsPage, allowance,
+    normalize_models, reasoning_tuning,
 };

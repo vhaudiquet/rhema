@@ -339,6 +339,125 @@ data: [DONE]
 }
 
 #[tokio::test]
+async fn a_model_the_plain_catalog_calls_non_reasoning_gets_no_effort() {
+    let server = MockServer::start().await;
+    // The plain `/models` page carries no level list; it says whether
+    // the model reasons at all. Small does not, so the profile's
+    // default `medium` must not reach the wire.
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "id": "mistral-small-2603",
+                "capabilities": {"completion_chat": true, "reasoning": false}
+            }
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(sse(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}
+
+data: [DONE]
+
+",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = MistralProvider::new("api-key").with_base_url(server.uri());
+    let mut req = request();
+    req.params.model = "mistral-small-2603".into();
+    req.params.thinking = rhema_core::request::ThinkingEffort::Medium;
+    let mut sink = Collector::new();
+    provider
+        .complete(req, &mut sink)
+        .await
+        .expect("the chat route answered");
+
+    server.verify().await;
+    let requests = server
+        .received_requests()
+        .await
+        .expect("request recording is on");
+    let chat = requests
+        .iter()
+        .find(|request| request.url.path() == "/chat/completions")
+        .expect("the chat request was recorded");
+    let body: serde_json::Value = serde_json::from_slice(&chat.body).expect("json body");
+    assert!(
+        body.get("reasoning_effort").is_none(),
+        "a non-reasoning model must not carry an effort: {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_reasoning_model_without_levels_gets_high_and_a_low_gets_none() {
+    let server = MockServer::start().await;
+    // The plain page says the model reasons but not which levels it
+    // takes. `high` is the level every reasoning-capable Mistral model
+    // accepts, so the profile's `medium` lands there; `low` is left
+    // off rather than guessed.
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "id": "mistral-small-2603",
+                "capabilities": {"completion_chat": true, "reasoning": true}
+            }
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(sse(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}
+
+data: [DONE]
+
+",
+        ))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = MistralProvider::new("api-key").with_base_url(server.uri());
+    for thinking in [
+        rhema_core::request::ThinkingEffort::Medium,
+        rhema_core::request::ThinkingEffort::Low,
+    ] {
+        let mut req = request();
+        req.params.model = "mistral-small-2603".into();
+        req.params.thinking = thinking;
+        let mut sink = Collector::new();
+        provider
+            .complete(req, &mut sink)
+            .await
+            .expect("the chat route answered");
+    }
+
+    server.verify().await;
+    let requests = server
+        .received_requests()
+        .await
+        .expect("request recording is on");
+    let posts: Vec<serde_json::Value> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/chat/completions")
+        .map(|request| serde_json::from_slice(&request.body).expect("json body"))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["reasoning_effort"], "high", "{}", posts[0]);
+    assert!(
+        posts[1].get("reasoning_effort").is_none(),
+        "a low must not reach a model whose levels are unknown: {}",
+        posts[1]
+    );
+}
+
+#[tokio::test]
 async fn the_budget_reads_the_vibe_plan_s_allowance() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

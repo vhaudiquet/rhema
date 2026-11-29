@@ -25,7 +25,9 @@ use rhema_provider_openai_compatible::wire::no_cache_control;
 use rhema_provider_openai_compatible::{Api, Dialect, reasoning_effort_value};
 
 use crate::wire;
-use crate::wire::{WireBudget, WireModelsPage, normalize_models, reasoning_levels};
+use crate::wire::{
+    ReasoningTuning, WireBudget, WireModelsPage, normalize_models, reasoning_tuning,
+};
 
 /// The production Mistral API base, version segment included.
 pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
@@ -85,11 +87,11 @@ pub struct MistralProvider {
     /// keeps it.
     api: Api,
     catalog: CatalogRoute,
-    /// The reasoning-effort levels each model accepts, fetched once on
-    /// the first request that needs clamping. A failed fetch caches an
-    /// empty map rather than retrying every turn: the catalog answers
-    /// for the session or requests fly as written.
-    reasoning: tokio::sync::OnceCell<HashMap<String, Vec<String>>>,
+    /// What each model says about reasoning, fetched once on the first
+    /// request that needs clamping. A failed fetch caches an empty map
+    /// rather than retrying every turn: the catalog answers for the
+    /// session or requests fly as written.
+    reasoning: tokio::sync::OnceCell<HashMap<String, ReasoningTuning>>,
 }
 
 impl std::fmt::Debug for MistralProvider {
@@ -227,12 +229,14 @@ impl MistralProvider {
         Ok(page)
     }
 
-    /// The reasoning-effort levels each model accepts, fetched once per
-    /// provider from the same catalog the model listing reads. A page
-    /// that fails or publishes no levels yields an empty map: requests
-    /// then fly with the effort as chosen and the API's own rejection
-    /// is the diagnosis the user sees.
-    async fn reasoning_levels(&self) -> &HashMap<String, Vec<String>> {
+    /// The reasoning tuning each model declares, fetched once per
+    /// provider from the same catalog the model listing reads. A plain
+    /// `/models` page names whether each model reasons at all; the Vibe
+    /// catalog also lists the levels each model accepts. A page that
+    /// fails or describes no model yields an empty map: requests then
+    /// fly with the effort as chosen and the API's own rejection is
+    /// the diagnosis the user sees.
+    async fn reasoning_tuning(&self) -> &HashMap<String, ReasoningTuning> {
         self.reasoning
             .get_or_init(|| async {
                 let page = match self.catalog {
@@ -247,7 +251,7 @@ impl MistralProvider {
                         }
                     }
                 };
-                page.map(reasoning_levels).unwrap_or_default()
+                page.map(reasoning_tuning).unwrap_or_default()
             })
             .await
     }
@@ -292,15 +296,45 @@ impl MistralProvider {
     }
 }
 
-/// Clamps an effort to the levels the model accepts. Mistral answers a
-/// `reasoning_effort` the model does not list with a 400/401, and the
-/// catalog tells each model's exhaustive set, so an unroutable level
-/// moves to the nearest one the model speaks: `medium` becomes `high`
-/// on models that jump, a `low` a reasoning-only-when-asked model
-/// cannot honor becomes no parameter at all (its own default is no
-/// thinking), and an exact fit flies as chosen. An empty set is no
-/// catalog knowledge: the choice stands as made.
-fn clamped_effort(thinking: ThinkingEffort, allowed: &[String]) -> ThinkingEffort {
+/// Clamps an effort to what the catalog says the model accepts.
+/// Mistral answers a `reasoning_effort` the model does not support with
+/// a 400/401, and the catalog says either that the model does not
+/// reason at all or which levels it speaks. A non-reasoning model gets
+/// no parameter; an unroutable level moves to the nearest one the
+/// model speaks: `medium` becomes `high` on models that jump, a `low`
+/// a reasoning-only-when-asked model cannot honor becomes no parameter
+/// at all (its own default is no thinking), and an exact fit flies as
+/// chosen. A model the catalog does not describe keeps the choice as
+/// made.
+///
+/// The plain `/models` page names the capability without the levels.
+/// Every reasoning-capable Mistral model accepts `high`, so a `medium`
+/// or `high` request lands there rather than on a level the model may
+/// reject. A `low` request is left off, the same as on a model whose
+/// level list has no `low`.
+fn clamped_effort(thinking: ThinkingEffort, tuning: Option<&ReasoningTuning>) -> ThinkingEffort {
+    let Some(tuning) = tuning else {
+        return thinking;
+    };
+    // An enumerated level list is the model's own answer and wins over
+    // the capability flag.
+    if !tuning.levels.is_empty() {
+        return nearest_allowed_effort(thinking, &tuning.levels);
+    }
+    match tuning.supported {
+        Some(false) => ThinkingEffort::Default,
+        Some(true) => match thinking {
+            ThinkingEffort::Low => ThinkingEffort::Default,
+            ThinkingEffort::Medium | ThinkingEffort::High => ThinkingEffort::High,
+            ThinkingEffort::Default => ThinkingEffort::Default,
+        },
+        None => thinking,
+    }
+}
+
+/// Moves an effort to the nearest level in `allowed`. An empty set is
+/// no level knowledge: the choice stands as made.
+fn nearest_allowed_effort(thinking: ThinkingEffort, allowed: &[String]) -> ThinkingEffort {
     if allowed.is_empty() {
         return thinking;
     }
@@ -410,12 +444,9 @@ impl ModelProvider for MistralProvider {
         let mut req = req;
         let chosen = req.params.thinking;
         if !matches!(chosen, ThinkingEffort::Default) {
-            let levels = self.reasoning_levels().await;
-            let allowed = levels
-                .get(req.params.model.trim())
-                .cloned()
-                .unwrap_or_default();
-            req.params.thinking = clamped_effort(chosen, &allowed);
+            let tuning = self.reasoning_tuning().await;
+            let model = tuning.get(req.params.model.trim());
+            req.params.thinking = clamped_effort(chosen, model);
         }
         self.transport.complete(req, sink).await
     }
@@ -540,27 +571,74 @@ mod tests {
 
         let glm = ["low", "high", "max"].map(String::from);
         // The exact fits and the default fly as they are.
-        assert_eq!(clamped_effort(High, &glm), High);
-        assert_eq!(clamped_effort(Low, &glm), Low);
-        assert_eq!(clamped_effort(Default, &glm), Default);
+        assert_eq!(nearest_allowed_effort(High, &glm), High);
+        assert_eq!(nearest_allowed_effort(Low, &glm), Low);
+        assert_eq!(nearest_allowed_effort(Default, &glm), Default);
         // A `medium` the model skips lands on its `high`.
-        assert_eq!(clamped_effort(Medium, &glm), High);
+        assert_eq!(nearest_allowed_effort(Medium, &glm), High);
         // The level the model refuses moves to the next one it speaks.
-        assert_eq!(clamped_effort(High, &["max"].map(String::from)), Default);
+        assert_eq!(
+            nearest_allowed_effort(High, &["max"].map(String::from)),
+            Default
+        );
 
         let jump = ["none", "high"].map(String::from);
         // A `low` the model cannot honor is its own default: none.
-        assert_eq!(clamped_effort(Low, &jump), Default);
-        assert_eq!(clamped_effort(Medium, &jump), High);
-        assert_eq!(clamped_effort(High, &jump), High);
+        assert_eq!(nearest_allowed_effort(Low, &jump), Default);
+        assert_eq!(nearest_allowed_effort(Medium, &jump), High);
+        assert_eq!(nearest_allowed_effort(High, &jump), High);
 
         let falls_back = ["low", "medium"].map(String::from);
-        assert_eq!(clamped_effort(High, &falls_back), Medium);
-        assert_eq!(clamped_effort(Medium, &falls_back), Medium);
+        assert_eq!(nearest_allowed_effort(High, &falls_back), Medium);
+        assert_eq!(nearest_allowed_effort(Medium, &falls_back), Medium);
 
         // No catalog knowledge stands as chosen.
         let unknown: Vec<String> = Vec::new();
-        assert_eq!(clamped_effort(Medium, &unknown), Medium);
+        assert_eq!(nearest_allowed_effort(Medium, &unknown), Medium);
+    }
+
+    #[test]
+    fn a_model_the_catalog_calls_non_reasoning_gets_no_effort() {
+        use rhema_core::request::ThinkingEffort::*;
+
+        let non_reasoning = ReasoningTuning {
+            supported: Some(false),
+            levels: Vec::new(),
+        };
+        assert_eq!(clamped_effort(Medium, Some(&non_reasoning)), Default);
+        assert_eq!(clamped_effort(High, Some(&non_reasoning)), Default);
+
+        // A page that says nothing leaves the choice alone.
+        assert_eq!(clamped_effort(High, None), High);
+        assert_eq!(
+            clamped_effort(High, Some(&ReasoningTuning::default())),
+            High
+        );
+    }
+
+    #[test]
+    fn a_reasoning_model_without_levels_gets_the_safe_high() {
+        use rhema_core::request::ThinkingEffort::*;
+
+        let known_capability = ReasoningTuning {
+            supported: Some(true),
+            levels: Vec::new(),
+        };
+        // Every reasoning-capable Mistral model accepts `high`; the
+        // plain page does not say which other levels it takes.
+        assert_eq!(clamped_effort(Medium, Some(&known_capability)), High);
+        assert_eq!(clamped_effort(High, Some(&known_capability)), High);
+        // A low is left to the model's own default, which is no
+        // thinking where the model cannot honor it.
+        assert_eq!(clamped_effort(Low, Some(&known_capability)), Default);
+
+        // A concrete level list wins over a capability flag that
+        // contradicts it.
+        let levels_win = ReasoningTuning {
+            supported: Some(false),
+            levels: vec!["low".to_owned()],
+        };
+        assert_eq!(clamped_effort(Medium, Some(&levels_win)), Low);
     }
 
     #[test]
