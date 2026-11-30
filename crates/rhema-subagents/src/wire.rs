@@ -150,7 +150,8 @@ impl SubagentHandle {
     /// restarts come back so a frontend can notice them; each re-run
     /// announces itself when it finishes, into the id the model
     /// already knows. Permanent failures, no report, a spent step
-    /// budget, stay failed.
+    /// budget, stay failed here; the model's own follow-up shape can
+    /// still continue them with a new instruction.
     pub fn restart_failed_jobs(&self) -> Vec<crate::registry::Restarted> {
         match self.tools.upgrade() {
             Some(tools) => tools.restart_failed_jobs(),

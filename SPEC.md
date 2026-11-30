@@ -526,24 +526,50 @@ session and never a running subagent.
   inbox (§5, §7 test 5); the second-consumer discipline is why no
   notification type enters crate 1.
 
-**The tool's two shapes.** One tool, one spec, optional arguments
-alongside (`id` to fetch, `model` to move the run, see the crate spec
-§4, *Where a run rides*):
+**The tool's three shapes.** One tool, one spec, optional arguments
+alongside (`id` to fetch or continue, `model` to move the run, see the
+crate spec §4, *Where a run rides*):
 
 ```
 subagent(name, prompt)   → starts; the result carries the job id at once
 subagent(id)             → fetches the report of a started job
+subagent(id, prompt)     → continues a job that has stopped
 ```
 
-Same tool rather than a second one: one spec keeps the prompt's tool
+Same tool rather than three: one spec keeps the prompt's tool
 list and the request's tools array from drifting, `replay_safety` is
-per name so both shapes share one honest `Unsafe` (a fetch must not
-launder the start's classification), and the description already
-carries the catalog, so it carries the protocol too, calls start in
-the background, a notification names the job when it finishes, the
-report exists only in the fetch. Ids are the registry's, `job-<n>`
-per agent. `name`+`prompt` and `id` are exclusive; both present, or
-neither, is an in-band error.
+per name so every shape shares one honest `Unsafe` (a fetch or a
+follow-up must not launder the start's classification), and the
+description already carries the catalog, so it carries the protocol
+too, calls start in the background, a notification names the job when
+it finishes, the report exists only in the fetch. Ids are the
+registry's, `job-<n>` per agent. `name`+`prompt` and `id` are
+exclusive; both present, or neither, is an in-band error.
+
+**Follow-up.** A job that has stopped, whether it finished, failed, or
+ran out of its step budget, can be sent a new instruction:
+`subagent(id, prompt)`. The job leaves `Finished` for `Queued` under
+its own id, retiring the stale report cache and the announcement that
+described the old outcome, and the tool spawns a continuation. The
+continuation lands the follow-up as a new user turn in the same child
+session, so the spent history, the tool results it earned, and the
+turn ledger stay instead of being thrown away; a fresh step budget
+applies, because each prompt is its own run. The continuation's finish
+announces itself into the id the model already knows, and the fetch
+reads the new report like any other. A job without a child session (a
+frontend that attached no store) continues from the original task with
+the follow-up appended, so the tool never answers a bare instruction
+with no context. A job still `Queued` or `Running` rejects the
+follow-up: its session belongs to its task, and the notification tells
+the model when it can speak. Steering a live job between steps is a
+separate decision, with its own budget and race questions; this one
+speaks only at the same boundary the fetch does.
+
+This is the recovery path a permanent failure lacked. A spent step
+budget still never restarts on its own (re-running repeats the failure
+at full cost), but the model now holds a way to ask the same child to
+wrap up or to take a narrower next step, and the work already committed
+survives. The failure's fetch result names that path.
 
 **Steering, the notification.** A User-role message the driver
 appends, one line per finished job:
@@ -602,9 +628,13 @@ registry, not an execution.
   follow; it never blocks on the job.
 - A fetch of an ok job returns the cached report (capped at 50 KiB,
   tail kept, at report production). A fetch of a failed job returns
-  `is_error` with the reason. A fetch of a running or queued job
-  returns `is_error` "still running". An unknown id is an error
-  naming it.
+  `is_error` with the reason and the follow-up hint. A fetch of a
+  running or queued job returns `is_error` "still running". An unknown
+  id is an error naming it.
+- A follow-up to a stopped job answers at once that the job is running
+  again; its new report arrives by the same notification and fetch
+  protocol. A follow-up to a running or queued job returns
+  `is_error` "still running".
 - A job the model never fetches keeps its report until the agent is
   dropped, and is re-announced at every turn start while unfetched
   and untaken, an interactive frontend's idle prompt also counts as
@@ -617,7 +647,8 @@ class its step error names, decided where the error is known
 transport timeout, a struggling server, the failures the provider's
 retry ladder waits out, or **permanent**: no report written, a
 spent step budget, a rejected key. The class rides the finish, so
-nothing ever classifies from the reason text.
+nothing ever classifies from the reason text. A permanent failure
+never restarts, but it does accept a follow-up (§ above).
 
 **The background ladder.** The provider the inner agents run on is
 the frontend's turn provider wrapped once more in `Retrying` inside

@@ -1,4 +1,4 @@
-//! The `subagent` tool: one resolver, one tool, two shapes.
+//! The `subagent` tool: one resolver, one tool, three shapes.
 //!
 //! `subagent(name, prompt)` **starts** a job: [`SubagentTools`] mints a
 //! job id in its [`Registry`], spawns the inner turn as a tokio task,
@@ -6,9 +6,14 @@
 //! notification that will follow. `subagent(id)` **fetches**: a
 //! finished job's cached report (a double-fetch returns the cache,
 //! never a re-run), a failed job's reason as an `is_error`, a running
-//! job's "still running", an unknown id's "gone". Both shapes share one
-//! honest [`ReplaySafety::Unsafe`](rhema_core::ReplaySafety), a fetch
-//! must not launder the start's classification.
+//! job's "still running", an unknown id's "gone". `subagent(id,
+//! prompt)` **continues** a job that has stopped: the job moves back
+//! to queued under its own id, the follow-up becomes a new turn in the
+//! same child session, and a fresh step budget is granted, so work a
+//! spent budget or a missing report would have buried can be asked to
+//! finish. A still-running job rejects the follow-up. All shapes share
+//! one honest [`ReplaySafety::Unsafe`](rhema_core::ReplaySafety), a
+//! fetch or a follow-up must not launder the start's classification.
 //!
 //! The spawned task runs the same inner path a synchronous call always
 //! ran: a fresh [`Agent`] over the stamped parent
@@ -59,7 +64,7 @@ use rhema_session_store::{SessionId, SessionStore};
 
 use crate::def::SubagentDef;
 use crate::kind;
-use crate::registry::{Fetched, JobFailure, JobRerun, Registry, RestartJob};
+use crate::registry::{Fetched, JobFailure, JobRerun, Registry, RestartJob, Sent};
 
 /// The report is cut at this size, in bytes and in char boundaries,
 /// whichever is hit first, keeping the tail: the conclusion of a report
@@ -381,13 +386,17 @@ impl Inner {
     /// `adopt` and `recover` read. A restart, the re-run of a job that
     /// failed transiently, loads that child first: the ledger is
     /// re-armed and the step loop continues the spent history where it
-    /// stopped, nothing the failed run committed is thrown away.
+    /// stopped, nothing the failed run committed is thrown away. A
+    /// follow-up loads the same child and lands its instruction as a
+    /// new turn over that history; with no child to load, it starts
+    /// from the original task with the follow-up appended.
     #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         ride: &Ride,
         def: &SubagentDef,
         prompt: &str,
+        followup: Option<&str>,
         ctx: &ToolContext,
         inner_shell: &Arc<ShellTools>,
         progress: &mut dyn ToolProgress,
@@ -444,23 +453,21 @@ impl Inner {
                 }
             }
         }
+        // A follow-up lands as the continuation's input. With a child
+        // session it is a new turn over the spent history; without one
+        // (an unwired store, or a vanished file) the re-run starts from
+        // the original task with the follow-up appended, so it still
+        // knows what it is continuing.
+        let landed = followup.map(|followup| followup_prompt(prompt, followup));
         if restart {
             let run = child_run
                 .as_mut()
                 .expect("a restart only happens over a child run");
-            kind::write_descriptor(
-                &mut session,
-                &kind::Descriptor {
-                    def: def.name.clone(),
-                    prompt: prompt.to_owned(),
-                    model: ride.spelling.clone(),
-                    parent: run.parent.clone(),
-                },
-            );
-            run.turn = prepare_restart(&mut session, prompt, resolver.as_ref(), &inner_ctx).await?;
-            run.save(&session)?;
-        } else {
-            if let Some(run) = child_run.as_mut() {
+            // A restart repeats the same work, so its descriptor stays
+            // the start's. A follow-up is a new instruction over the
+            // same child: the descriptor keeps the original task, the
+            // new prompt lives in the child's own ledger.
+            if landed.is_none() {
                 kind::write_descriptor(
                     &mut session,
                     &kind::Descriptor {
@@ -470,15 +477,31 @@ impl Inner {
                         parent: run.parent.clone(),
                     },
                 );
+            }
+            let input = followup.unwrap_or(prompt);
+            run.turn = prepare_restart(&mut session, input, resolver.as_ref(), &inner_ctx).await?;
+            run.save(&session)?;
+        } else {
+            let input = landed.as_deref().unwrap_or(prompt);
+            if let Some(run) = child_run.as_mut() {
+                kind::write_descriptor(
+                    &mut session,
+                    &kind::Descriptor {
+                        def: def.name.clone(),
+                        prompt: input.to_owned(),
+                        model: ride.spelling.clone(),
+                        parent: run.parent.clone(),
+                    },
+                );
                 let at = rhema_submissions::now();
-                if let Ok(record) = rhema_submissions::turn::submit(&mut session, prompt, at)
+                if let Ok(record) = rhema_submissions::turn::submit(&mut session, input, at)
                     && let Ok(started) =
-                        rhema_submissions::turn::start(&mut session, &record.id, prompt, at)
+                        rhema_submissions::turn::start(&mut session, &record.id, input, at)
                 {
                     run.turn = Some(started.id);
                 }
             }
-            session.history.push(Message::text(Role::User, prompt));
+            session.history.push(Message::text(Role::User, input));
             if let Some(run) = &child_run {
                 run.save(&session)?;
             }
@@ -571,6 +594,14 @@ impl Inner {
             def.max_steps()
         )))
     }
+}
+
+/// The prompt a job without a child session restarts under when the
+/// parent sends a follow-up: the original task, then the new
+/// instruction. A stored child already carries the task in its
+/// history, so only this fallback has to repeat it.
+fn followup_prompt(prompt: &str, followup: &str) -> String {
+    format!("{prompt}\n\nFollow-up from the delegating agent:\n{followup}")
 }
 
 /// The index `prompt` occupies in the history, pushing it when it is
@@ -1039,8 +1070,14 @@ impl SubagentTools {
                  job id (for example \"job-3\"). A fetch of a job that is \
                  still running is an error: wait for the notification. A \
                  finished job's report is cached: fetching again returns the \
-                 same report, never a re-run. Jobs keep running across \
-                 turns, and stopping this session never stops one.",
+                 same report, never a re-run. A job that has stopped, whether \
+                 it finished, failed, or ran out of its step budget, can be \
+                 sent a follow-up: call with `id` and `prompt` and it resumes \
+                 its own conversation under the same id with a fresh step \
+                 budget, then announces its new finish. A job that is still \
+                 running rejects a follow-up: wait for its notification. Jobs \
+                 keep running across turns, and stopping this session never \
+                 stops one.",
             )
         } else {
             String::from(
@@ -1108,11 +1145,11 @@ impl SubagentTools {
                         "name": name_schema,
                         "prompt": {
                             "type": "string",
-                            "description": "The full task for the subagent: what to do, and what to report back. Required with `name`."
+                            "description": "The full task for the subagent: what to do, and what to report back. Required with `name`. Beside `id`, the follow-up instruction for a stopped job instead."
                         },
                         "id": {
                             "type": "string",
-                            "description": "Fetch instead of starting: a job id from a notification or an earlier start. Pass it alone, never beside `name` or `prompt`."
+                            "description": "A job id from a notification or an earlier start. Pass it alone to fetch the report, or with `prompt` to send that stopped job a follow-up, never beside `name`."
                         },
                         "model": model_schema
                     }
@@ -1151,11 +1188,21 @@ impl SubagentTools {
         // beside `id` stays silent, the schema's Optional covers it.
         let model = call.args.get("model").and_then(|value| value.as_str());
         match (id, name, prompt) {
-            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => Err(invalid(
-                "pass `name` and `prompt` to start a subagent, or `id` to \
-                 fetch a started one, not both"
+            (Some(_), Some(_), _) => Err(invalid(
+                "pass `name` and `prompt` to start a subagent, `id` to \
+                 fetch a started one, or `id` and `prompt` to continue a \
+                 stopped one, not both shapes at once"
                     .to_owned(),
             )),
+            (Some(id), None, Some(prompt)) => {
+                if id.trim().is_empty() {
+                    return Err(invalid("the `id` argument is empty".to_owned()));
+                }
+                if prompt.trim().is_empty() {
+                    return Err(invalid("the `prompt` argument is empty".to_owned()));
+                }
+                Ok(Parsed::Send { id, prompt })
+            }
             (Some(id), None, None) => {
                 if id.trim().is_empty() {
                     return Err(invalid("the `id` argument is empty".to_owned()));
@@ -1166,7 +1213,8 @@ impl SubagentTools {
                 let name = name.ok_or_else(|| {
                     invalid(
                         "the subagent tool needs a string `name` to start a \
-                         subagent, or a string `id` to fetch a started one"
+                         subagent, a string `id` to fetch a started one, or \
+                         `id` and `prompt` together to continue a stopped one"
                             .to_owned(),
                     )
                 })?;
@@ -1284,7 +1332,7 @@ impl SubagentTools {
         }
         registry.arm_restart(&minted.id, rerun.clone());
         let id = minted.id.clone();
-        self.spawn(&registry, &minted.id, minted.cancel.clone(), rerun);
+        self.spawn(&registry, &minted.id, minted.cancel.clone(), rerun, None);
         ToolResult::success(
             call_id.to_owned(),
             format!(
@@ -1297,10 +1345,18 @@ impl SubagentTools {
     }
 
     /// Spawns one job's run as a tokio task: the shared body of a
-    /// start and a restart. A restart passes the ingredients
-    /// [`Registry::restart_failed`] handed back and the job's fresh
-    /// cancel flag; the id stays the job's own.
-    fn spawn(&self, registry: &Arc<Registry>, id: &str, cancel: Arc<AtomicBool>, rerun: JobRerun) {
+    /// start, a restart and a follow-up. A restart passes the
+    /// ingredients [`Registry::restart_failed`] handed back and the
+    /// job's fresh cancel flag; a follow-up passes the prompt it
+    /// continues under. The id stays the job's own.
+    fn spawn(
+        &self,
+        registry: &Arc<Registry>,
+        id: &str,
+        cancel: Arc<AtomicBool>,
+        rerun: JobRerun,
+        followup: Option<String>,
+    ) {
         let inner = self.inner.clone();
         let inner_shell = self.inner.inner_shell(&self.shell, rerun.hook.clone());
         let task_id = id.to_owned();
@@ -1350,6 +1406,7 @@ impl SubagentTools {
                     &ride,
                     &rerun.def,
                     &rerun.prompt,
+                    followup.as_deref(),
                     &ctx,
                     &inner_shell,
                     &mut progress,
@@ -1385,7 +1442,7 @@ impl SubagentTools {
                     rerun,
                     cancel,
                 } = job;
-                self.spawn(registry, &id, cancel, rerun);
+                self.spawn(registry, &id, cancel, rerun, None);
                 crate::registry::Restarted { id, name }
             })
             .collect()
@@ -1403,6 +1460,8 @@ enum Parsed<'a> {
     },
     /// `id` alone: fetch a started job's report.
     Fetch { id: &'a str },
+    /// `id` + `prompt`: send a follow-up to a job that has stopped.
+    Send { id: &'a str, prompt: &'a str },
 }
 
 #[async_trait]
@@ -1440,6 +1499,70 @@ impl ToolResolver for SubagentTools {
         let id = call.id.clone();
         match self.parse_call(&call) {
             Err(result) => return result,
+            Ok(Parsed::Send { id: job, prompt }) => {
+                let Some(registry) = &self.registry else {
+                    return ToolResult::failure(
+                        id,
+                        "this subagent tool runs synchronously; it starts \
+                         no jobs, so there is nothing to continue"
+                            .to_owned(),
+                    );
+                };
+                match registry.send(job, prompt) {
+                    Sent::Continue(continued) => {
+                        let mut continued = *continued;
+                        let job_id = continued.id.clone();
+                        let name = continued.name.clone();
+                        // The continuation runs in this turn: it
+                        // inherits this turn's approval hook and run
+                        // id, not the ones the original start captured
+                        // in a turn that may have ended long ago.
+                        continued.rerun.hook = self.shell.current_approval();
+                        continued.rerun.parent_run = ctx.run_id.clone();
+                        self.spawn(
+                            registry,
+                            &continued.id,
+                            continued.cancel,
+                            continued.rerun,
+                            Some(continued.prompt),
+                        );
+                        ToolResult::success(
+                            id,
+                            format!(
+                                "sent a follow-up to subagent {name} ({job_id}); \
+                                 it is running again under the same id with a \
+                                 fresh step budget, and its previous outcome is \
+                                 superseded. When it finishes you will receive a \
+                                 notification; fetch its report with id \"{job_id}\"."
+                            ),
+                        )
+                    }
+                    Sent::Busy { name } => ToolResult::failure(
+                        id,
+                        format!(
+                            "subagent {name} ({job}) is still running; a \
+                             follow-up waits until it stops. Wait for the \
+                             notification announcing its finish, then send \
+                             the follow-up"
+                        ),
+                    ),
+                    Sent::CannotContinue { name } => ToolResult::failure(
+                        id,
+                        format!(
+                            "subagent {name} ({job}) cannot be continued: it \
+                             was never armed with its spawn ingredients"
+                        ),
+                    ),
+                    Sent::Unknown => ToolResult::failure(
+                        id,
+                        format!(
+                            "no such subagent job: {job}; a job lives in the \
+                             agent's memory, and a child session's work can be \
+                             continued only while its registry entry exists"
+                        ),
+                    ),
+                }
+            }
             Ok(Parsed::Fetch { id: job }) => {
                 let Some(registry) = &self.registry else {
                     return ToolResult::failure(
@@ -1451,9 +1574,7 @@ impl ToolResolver for SubagentTools {
                 };
                 match registry.fetch(job) {
                     Fetched::Report { report, .. } => ToolResult::success(id, report),
-                    Fetched::Failed { name, reason } => {
-                        ToolResult::failure(id, format!("subagent {name}: {reason}"))
-                    }
+                    Fetched::Failed { name, reason } => fetch_failed(id, &name, &reason),
                     Fetched::Busy { name } => ToolResult::failure(
                         id,
                         format!(
@@ -1474,9 +1595,7 @@ impl ToolResolver for SubagentTools {
                     Fetched::Unknown => match self.child_fetch(job) {
                         Some(fetched) => match fetched {
                             Fetched::Report { report, .. } => ToolResult::success(id, report),
-                            Fetched::Failed { name, reason } => {
-                                ToolResult::failure(id, format!("subagent {name}: {reason}"))
-                            }
+                            Fetched::Failed { name, reason } => fetch_failed(id, &name, &reason),
                             Fetched::Interrupted { name, child } => ToolResult::failure(
                                 id,
                                 format!(
@@ -1518,7 +1637,7 @@ impl ToolResolver for SubagentTools {
                         let inner_shell = self.inner.inner_shell(&self.shell, hook);
                         let outcome = self
                             .inner
-                            .run(&ride, def, prompt, ctx, &inner_shell, progress, None)
+                            .run(&ride, def, prompt, None, ctx, &inner_shell, progress, None)
                             .await;
                         inner_shell.clear_approval();
                         outcome
@@ -1664,6 +1783,19 @@ impl EventSink for Forwarder<'_> {
             _ => {}
         }
     }
+}
+
+/// The fetch result for a job that ended without a report. The reason
+/// is the whole answer; the follow-up hint teaches the recovery path
+/// to a model that reads only this result.
+fn fetch_failed(call_id: String, name: &str, reason: &str) -> ToolResult {
+    ToolResult::failure(
+        call_id,
+        format!(
+            "subagent {name}: {reason}. To continue the work, send a \
+             follow-up by calling this tool with `id` and `prompt`."
+        ),
+    )
 }
 
 /// Caps a report to [`REPORT_LIMIT`], keeping the tail.

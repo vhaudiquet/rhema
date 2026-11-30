@@ -26,6 +26,37 @@ fn arm(registry: &Registry, id: &str) {
     );
 }
 
+/// Arms `job` with a child session, the shape a wired start leaves.
+fn arm_child(registry: &Registry, id: &str, child: &str) {
+    let child = SessionId::new(child).unwrap();
+    registry.announce_start(
+        id,
+        Started {
+            child: child.clone(),
+            def: "scout".into(),
+            prompt: "go".into(),
+            model: None,
+        },
+    );
+    registry.arm_restart(
+        id,
+        JobRerun {
+            def: crate::def::SubagentDef {
+                name: "scout".into(),
+                description: "explores".into(),
+                model: None,
+                max_steps: None,
+                body: "Explore.".into(),
+            },
+            prompt: "go".into(),
+            parent_run: "turn-1".into(),
+            model: None,
+            hook: None,
+            child: Some(child),
+        },
+    );
+}
+
 #[test]
 fn ids_are_minted_in_order_and_unique() {
     let registry = registry();
@@ -668,6 +699,90 @@ fn only_transient_failures_restart() {
         vec![transient.id],
         "a spent budget and a finished report never re-run"
     );
+}
+
+#[test]
+fn a_follow_up_reopens_a_stopped_job_under_its_own_id() {
+    let registry = registry();
+    let job = registry.mint("scout");
+    arm(&registry, &job.id);
+    registry.finish(
+        &job.id,
+        Err(JobFailure::Permanent("hit its step budget of 2".to_owned())),
+    );
+    assert_eq!(registry.notifications().len(), 1);
+
+    let Sent::Continue(continued) = registry.send(&job.id, "report what you have") else {
+        panic!("a stopped job accepts a follow-up");
+    };
+    let continued = *continued;
+    assert_eq!(continued.id, job.id);
+    assert_eq!(continued.name, "scout");
+    assert_eq!(continued.prompt, "report what you have");
+    assert_eq!(continued.rerun.prompt, "go");
+    assert!(
+        !continued.cancel.load(Ordering::Relaxed),
+        "the continuation's flag mints fresh"
+    );
+    // Same id, back to queued, the stale failure announcement and
+    // report cache retired with the state they described.
+    assert_eq!(registry.status()[0].phase, "queued");
+    assert_eq!(
+        registry.fetch(&job.id),
+        Fetched::Busy {
+            name: "scout".into()
+        }
+    );
+    assert!(registry.notifications().is_empty());
+}
+
+#[test]
+fn a_follow_up_retires_the_failed_settle_its_fetch_queued() {
+    let registry = registry();
+    let job = registry.mint("scout");
+    let child = "0000000000000001-00.sub-0000000000000000-0000";
+    arm_child(&registry, &job.id, child);
+    registry.finish(
+        &job.id,
+        Err(JobFailure::Permanent("hit its step budget of 2".to_owned())),
+    );
+    let _ = registry.fetch(&job.id);
+    assert_eq!(
+        registry.take_settled().len(),
+        1,
+        "the fetch queued the ledger's failed verdict"
+    );
+
+    // The follow-up is the same child continuing: the stale verdict
+    // must not reach the ledger after the work resumed.
+    let job = registry.mint("scout");
+    arm_child(&registry, &job.id, child);
+    registry.finish(
+        &job.id,
+        Err(JobFailure::Permanent("hit its step budget of 2".to_owned())),
+    );
+    let _ = registry.fetch(&job.id);
+    assert!(matches!(
+        registry.send(&job.id, "wrapping up"),
+        Sent::Continue(_)
+    ));
+    assert!(
+        registry.take_settled().is_empty(),
+        "the superseded failure retired"
+    );
+}
+
+#[test]
+fn a_follow_up_waits_for_a_working_job_and_fails_unknown_or_unarmed() {
+    let registry = registry();
+    let job = registry.mint("scout");
+    assert!(matches!(registry.send(&job.id, "more"), Sent::Busy { .. }));
+    assert!(matches!(registry.send("job-99", "more"), Sent::Unknown));
+    registry.finish(&job.id, Ok("the report".to_owned()));
+    assert!(matches!(
+        registry.send(&job.id, "more"),
+        Sent::CannotContinue { .. }
+    ));
 }
 
 #[test]

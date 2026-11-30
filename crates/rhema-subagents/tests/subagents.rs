@@ -17,6 +17,8 @@ use rhema_core::{
     Content, EventSink, Message, ModelOutput, ModelProvider, ModelRequest, ProviderError, Role,
     StopReason, ToolCall, ToolContext, ToolResolver, ToolResult, Usage,
 };
+use rhema_session_store::{SessionId, SessionStore};
+use rhema_session_store_file::FileStore;
 use rhema_subagents::{SubagentDef, SubagentTools};
 
 /// An end-turn reply with `text`.
@@ -56,6 +58,7 @@ struct Scripted {
     tool_results: Mutex<Vec<String>>,
     thinking: Mutex<Vec<ThinkingEffort>>,
     message_counts: Mutex<Vec<usize>>,
+    user_texts: Mutex<Vec<Vec<String>>>,
 }
 
 impl Scripted {
@@ -67,6 +70,7 @@ impl Scripted {
             tool_results: Mutex::new(Vec::new()),
             thinking: Mutex::new(Vec::new()),
             message_counts: Mutex::new(Vec::new()),
+            user_texts: Mutex::new(Vec::new()),
         })
     }
 
@@ -103,6 +107,14 @@ impl Scripted {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+
+    /// The text every user message carried, per request, in order.
+    fn user_texts(&self) -> Vec<Vec<String>> {
+        self.user_texts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 #[async_trait]
@@ -125,6 +137,19 @@ impl ModelProvider for Scripted {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(req.tools.iter().map(|t| t.name.clone()).collect());
+        self.user_texts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(
+                req.messages
+                    .iter()
+                    .filter(|message| message.role == Role::User)
+                    .filter_map(|message| match message.content.first() {
+                        Some(Content::Text(text)) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            );
         for message in &req.messages {
             for content in &message.content {
                 if let Content::ToolResult(result) = content {
@@ -417,6 +442,16 @@ fn fetch(id: &str) -> ToolCall {
     }
 }
 
+/// The follow-up shape: `id` and `prompt` together.
+fn send(id: &str, prompt: &str) -> ToolCall {
+    ToolCall {
+        id: "c1".into(),
+        name: "subagent".into(),
+        args: serde_json::json!({ "id": id, "prompt": prompt }),
+        ..ToolCall::default()
+    }
+}
+
 #[tokio::test]
 async fn a_double_fetch_returns_the_cache_never_a_rerun() {
     let provider = Scripted::new(vec![end_turn("the report")]);
@@ -690,6 +725,135 @@ async fn an_exhausted_budget_fetches_as_its_error() {
         result.content.contains("subagent worker") && result.content.contains("step budget of 1"),
         "{}",
         result.content
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_continues_a_budget_exhausted_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn SessionStore> = Arc::new(FileStore::new(dir.path()));
+    let parent = SessionId::new("0000000000000001-00").unwrap();
+    // The first run loops on a tool call and spends its one step; the
+    // follow-up run writes the report the first could not.
+    let provider = Scripted::new(vec![
+        tool_use("i1", "bash", serde_json::json!({"command": "echo work"})),
+        end_turn("the report after the follow-up"),
+    ]);
+    let shell = Arc::new(ShellTools::new(dir.path()));
+    shell.install_approval(Arc::new(AllowAll));
+    let mut def = worker_def();
+    def.max_steps = Some(1);
+    let tools = Arc::new(SubagentTools::new(provider.clone(), vec![def], shell, "m"));
+    tools.attach_store(store.clone(), parent.clone());
+    let handle = tools.handle();
+
+    let id = job_id(
+        &tools
+            .resolve(call("worker", "do the work"), &ToolContext::default())
+            .await,
+    );
+    let child = handle
+        .take_starts()
+        .pop()
+        .expect("the start named its child")
+        .child;
+    wait_finished(&handle, &id).await;
+    let failed = tools.resolve(fetch(&id), &ToolContext::default()).await;
+    assert!(failed.is_error);
+    assert!(
+        failed.content.contains("step budget of 1") && failed.content.contains("send a follow-up"),
+        "the fetch teaches the recovery path: {}",
+        failed.content
+    );
+
+    // The follow-up reopens the job under the same id and continues
+    // the child the failed run left.
+    let sent = tools
+        .resolve(
+            send(&id, "report what you have now"),
+            &ToolContext::default(),
+        )
+        .await;
+    assert!(!sent.is_error, "{}", sent.content);
+    assert!(sent.content.contains(&id), "{}", sent.content);
+    wait_finished(&handle, &id).await;
+
+    let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
+    assert!(!report.is_error, "{}", report.content);
+    assert_eq!(report.content, "the report after the follow-up");
+
+    // The child keeps both prompts, one turn each: the spent work is
+    // still there, and the follow-up is the newest turn.
+    let child = store.load(&child).unwrap().expect("the child was saved");
+    let texts: Vec<&str> = child
+        .history
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .filter_map(|message| match message.content.first() {
+            Some(Content::Text(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains(&"do the work"), "{texts:?}");
+    assert!(texts.contains(&"report what you have now"), "{texts:?}");
+    let ledger = rhema_submissions::snapshot(&child).unwrap();
+    let turns: Vec<&rhema_submissions::Record> = ledger
+        .iter()
+        .filter(|record| record.kind == rhema_submissions::turn::kind())
+        .collect();
+    assert_eq!(turns.len(), 2, "one turn per prompt");
+    assert_eq!(turns[0].status, rhema_submissions::Status::Failed);
+    assert_eq!(turns[1].status, rhema_submissions::Status::Done);
+
+    // The continuation announced its own finish into the same id.
+    let events = handle.take_finished();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].line, "Subagent worker (job-1) has finished.");
+    assert_eq!(provider.served_calls(), 2, "one model call per run");
+}
+
+#[tokio::test]
+async fn a_follow_up_without_a_child_repeats_the_task_before_the_new_prompt() {
+    // No store: the first run leaves no child to continue, so the
+    // follow-up re-runs the original task with the new instruction
+    // appended, never a bare prompt with no context.
+    let provider = Scripted::new(vec![
+        tool_use("i1", "bash", serde_json::json!({"command": "echo work"})),
+        end_turn("the report after the follow-up"),
+    ]);
+    let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
+    shell.install_approval(Arc::new(AllowAll));
+    let mut def = worker_def();
+    def.max_steps = Some(1);
+    let tools = Arc::new(SubagentTools::new(provider.clone(), vec![def], shell, "m"));
+    let handle = tools.handle();
+
+    let id = job_id(
+        &tools
+            .resolve(call("worker", "do the work"), &ToolContext::default())
+            .await,
+    );
+    wait_finished(&handle, &id).await;
+    let sent = tools
+        .resolve(
+            send(&id, "report what you have now"),
+            &ToolContext::default(),
+        )
+        .await;
+    assert!(!sent.is_error, "{}", sent.content);
+    wait_finished(&handle, &id).await;
+    let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
+    assert!(!report.is_error, "{}", report.content);
+    assert_eq!(report.content, "the report after the follow-up");
+
+    let users = provider.user_texts();
+    assert_eq!(users.len(), 2, "one model call per run");
+    assert_eq!(users[0], vec!["do the work"]);
+    let follow_up = &users[1][0];
+    assert!(follow_up.contains("do the work"), "{follow_up}");
+    assert!(
+        follow_up.contains("report what you have now"),
+        "{follow_up}"
     );
 }
 

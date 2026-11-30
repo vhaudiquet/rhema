@@ -59,7 +59,30 @@ fn the_spec_carries_the_catalog_and_the_protocol() {
         spec.parameters["properties"]["name"]["enum"],
         json!(["reviewer", "scout"])
     );
-    // The two shapes are exclusive; the schema subset cannot say
+    // The follow-up shape rides the same description and schema: a
+    // stopped job takes `id` and `prompt`.
+    assert!(
+        spec.description.contains("follow-up"),
+        "{}",
+        spec.description
+    );
+    assert!(
+        spec.parameters["properties"]["id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("with `prompt`"),
+        "{}",
+        spec.parameters["properties"]["id"]
+    );
+    assert!(
+        spec.parameters["properties"]["prompt"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Beside `id`"),
+        "{}",
+        spec.parameters["properties"]["prompt"]
+    );
+    // The shapes are exclusive; the schema subset cannot say
     // `oneOf`, so the id field says it.
     assert!(
         spec.parameters["properties"]["id"]["description"]

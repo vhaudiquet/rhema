@@ -1,17 +1,21 @@
 //! rhema-subagents, the subagent extension.
 //!
-//! Delegation as one tool with two shapes. `subagent(name, prompt)`
+//! Delegation as one tool with three shapes. `subagent(name, prompt)`
 //! **starts** a subagent, a fresh [`Agent`](rhema_core::Agent) on a
 //! fresh [`Session`](rhema_core::Session): its own system prompt, its
 //! own workspace tools, a bounded step loop, in the background and
 //! returns a job id at once; the job's report is announced to the model
 //! by an automatic notification the driver appends, and the model
-//! fetches it by calling `subagent(id)`. The parent never sees the
-//! subagent's history, only the report, and both the start result and
-//! the fetched report land in the parent's history like any tool
-//! result, so commit-before-execute, revive-on-resume, and cancel-path
-//! repair keep working unchanged (see `specs/rhema-subagents.md` and
-//! SPEC.md §13).
+//! fetches it by calling `subagent(id)`. `subagent(id, prompt)`
+//! **continues** a job that has stopped, a finished one, a failed one,
+//! or one that ran out of its step budget: the follow-up lands in the
+//! same child session as a new turn, a fresh step budget is granted,
+//! and the continuation announces its new finish into the id the model
+//! already knows. The parent never sees the subagent's history, only
+//! the report, and every shape lands in the parent's history like any
+//! tool result, so commit-before-execute, revive-on-resume, and
+//! cancel-path repair keep working unchanged (see
+//! `specs/rhema-subagents.md` and SPEC.md §13).
 //!
 //! Jobs live in a [`registry`](crate::registry::Registry): ids, states,
 //! the capped report cache, one cancel flag per job (escape stops the

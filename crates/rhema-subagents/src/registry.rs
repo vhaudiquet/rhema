@@ -31,6 +31,13 @@
 //! them so the driver's drain does not repeat what the prompt already
 //! said.
 //!
+//! A follow-up prompt reaches a job that has stopped, through
+//! [`Registry::send`]. It leaves `Finished` exactly as a restart does,
+//! under the same id, and the tool spawns the continuation with the
+//! new instruction rather than the original prompt. A queued or
+//! running job rejects the follow-up: its session belongs to its task,
+//! and the notification tells the model when it can speak.
+//!
 //! Failures split into two classes, and the class decides what a
 //! restart may do. A [`JobFailure::Transient`] names the
 //! infrastructure, the model call died on the network or the server,
@@ -220,6 +227,42 @@ pub(crate) struct RestartJob {
     pub rerun: JobRerun,
     /// The fresh cancel flag the re-run's task owns.
     pub cancel: Arc<AtomicBool>,
+}
+
+/// One job a follow-up prompt moved back to queued, with everything
+/// the tool needs to spawn its continuation.
+pub(crate) struct ContinueJob {
+    /// The job's registry id, kept across the continuation.
+    pub id: String,
+    /// The subagent definition the job runs.
+    pub name: String,
+    /// The spawn ingredients captured at start.
+    pub rerun: JobRerun,
+    /// The fresh cancel flag the continuation's task owns.
+    pub cancel: Arc<AtomicBool>,
+    /// The follow-up prompt the continuation lands in the child.
+    pub prompt: String,
+}
+
+/// What a follow-up prompt to one job did.
+pub(crate) enum Sent {
+    /// The job is queued or running; its session belongs to its task
+    /// and a follow-up waits for it to stop.
+    Busy {
+        /// The subagent definition the job runs.
+        name: String,
+    },
+    /// The job had stopped: it is queued again under its own id and
+    /// the caller spawns the continuation.
+    Continue(Box<ContinueJob>),
+    /// The job cannot be continued: it was never armed with spawn
+    /// ingredients. Unreachable through the tool, every start arms.
+    CannotContinue {
+        /// The subagent definition the job runs.
+        name: String,
+    },
+    /// No job by that id.
+    Unknown,
 }
 
 /// A job the tool restarted, as the frontend's notice names it.
@@ -744,6 +787,57 @@ impl Registry {
                 })
             })
             .collect()
+    }
+
+    /// Sends one follow-up prompt to a job that has stopped: the job
+    /// moves back to queued under its own id and the tool spawns the
+    /// continuation. A job still queued or running rejects the
+    /// follow-up, its session belongs to its task, and a caller that
+    /// reads only the notification must not race a write into that
+    /// history. Leaving `Finished` retires the stale report cache and
+    /// the announcement that described it, exactly as a restart does:
+    /// a fetch reads "still running", and the continuation's finish
+    /// announces itself into the id the model already knows. Unlike a
+    /// restart, a follow-up carries a new instruction, so the
+    /// continuation lands it in the child as a new turn rather than
+    /// re-running the original prompt.
+    pub(crate) fn send(&self, id: &str, prompt: &str) -> Sent {
+        let mut inner = self.lock();
+        let Some(job) = inner.jobs.get_mut(id) else {
+            return Sent::Unknown;
+        };
+        match job.state {
+            State::Queued | State::Running { .. } => Sent::Busy {
+                name: job.name.clone(),
+            },
+            State::Finished { .. } => {
+                let Some(rerun) = job.rerun.clone() else {
+                    return Sent::CannotContinue {
+                        name: job.name.clone(),
+                    };
+                };
+                let name = job.name.clone();
+                let child = job.child.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                job.cancel = cancel.clone();
+                job.started_at = Instant::now();
+                job.state = State::Queued;
+                job.billed = None;
+                // A fetched failure queued its ledger settle; the work
+                // is being continued, so that stale verdict retires
+                // with the state it described.
+                if let Some(child) = child {
+                    inner.settled.retain(|settled| settled.child != child);
+                }
+                Sent::Continue(Box::new(ContinueJob {
+                    id: id.to_owned(),
+                    name,
+                    rerun,
+                    cancel,
+                    prompt: prompt.to_owned(),
+                }))
+            }
+        }
     }
 
     /// The subscription the UI renders: one entry per working job,
