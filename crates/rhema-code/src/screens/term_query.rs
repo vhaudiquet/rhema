@@ -4,7 +4,9 @@
 //! itself does, so the answer describes the terminal the user reads,
 //! wherever this process runs. VTE answers as `VTE(<firmware>)`, Konsole
 //! as `Konsole <version>`, kitty, Ghostty, WezTerm, tmux, and the rest
-//! by their own names.
+//! by their own names. One kitty graphics query round trip asks the
+//! same pipe whether it draws the protocol's images, the question the
+//! environment marks alone cannot answer over ssh.
 //!
 //! The answer only ever decides whether a copy can say something when
 //! it went nowhere. Terminals answer the query or they do not, and the
@@ -45,10 +47,7 @@ const REPLY_CAP: usize = 512;
 /// query goes out at most once a session.
 #[cfg(unix)]
 pub fn version() -> Option<String> {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(QUERY);
-    let _ = out.flush();
-    reply_within_budget()
+    round_trip(QUERY, &mut |bytes| parse_version_reply(bytes))
 }
 
 /// The non-unix answer: the windows console has no DCS round trip to
@@ -69,31 +68,98 @@ pub fn drops_osc52(name: &str) -> bool {
     name.starts_with("VTE(") || name.starts_with("Konsole")
 }
 
-/// Reads the reply off the tty within the budget, the nonblocking
-/// flags restored on every exit.
+/// The kitty graphics probe, the spec's own detection: a one-pixel
+/// *query action* (`a=q`) sent immediately before DA1 (`CSI c`). A
+/// terminal that speaks the protocol must answer the query first and
+/// the device attributes after; one that does not answers only the
+/// attributes. The round trip crosses ssh hops and container
+/// boundaries the way the image payload itself does, so the verdict
+/// describes the terminal the user reads, wherever this process runs,
+/// which is exactly the reach the environment marks lack: they live in
+/// the shell the terminal started, and a remote session's environment
+/// never sees them.
+const GRAPHICS_QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+
+/// Whether the terminal at the other end answers the kitty graphics
+/// query. Nothing answering within the budget reads as no: an image a
+/// terminal never confirmed is an escape it may mislabel as garbage
+/// on screen, worse than no image.
 #[cfg(unix)]
-fn reply_within_budget() -> Option<String> {
-    use nix::fcntl::{FcntlArg, FcntlArg::F_SETFL, OFlag, fcntl};
-    let saved = fcntl(0, FcntlArg::F_GETFL).ok()?;
-    let saved = OFlag::from_bits_truncate(saved);
-    fcntl(0, F_SETFL(saved | OFlag::O_NONBLOCK)).ok()?;
-    let answer = read_until_st(std::time::Instant::now());
-    let _ = fcntl(0, F_SETFL(saved));
+pub fn answers_kitty_graphics() -> bool {
+    round_trip(GRAPHICS_QUERY, &mut parse_graphics_reply).unwrap_or(false)
+}
+
+/// The windows console has no kitty protocol to ask, so no image.
+#[cfg(not(unix))]
+pub fn answers_kitty_graphics() -> bool {
+    false
+}
+
+/// The verdict inside the bytes so far: `None` keeps the read going,
+/// `Some(supports)` ends it. The read ends only when a complete DA1
+/// reply is in, so the `c` the device attributes end with never leaks
+/// into the app's input as a keystroke, and the query reply's absence
+/// at that point is the negative.
+fn parse_graphics_reply(bytes: &[u8]) -> Option<bool> {
+    const QUERY_REPLY: &[u8] = b"\x1b_Gi=31;";
+    const DA1_HEAD: &[u8] = b"\x1b[?";
+    let answered = bytes
+        .windows(QUERY_REPLY.len())
+        .any(|window| window == QUERY_REPLY);
+    let head = bytes
+        .windows(DA1_HEAD.len())
+        .position(|window| window == DA1_HEAD)?;
+    let done = bytes[head + DA1_HEAD.len()..].contains(&b'c');
+    done.then_some(answered)
+}
+
+/// One bounded question-answer round trip on the tty: `query` goes
+/// out to the terminal, bytes come back until `parse` says the answer
+/// is complete, and the budget ends the read with `None`. The tty is
+/// held raw and nonblocking for the window, both states put back on
+/// every exit.
+#[cfg(unix)]
+fn round_trip<T>(query: &[u8], parse: &mut dyn FnMut(&[u8]) -> Option<T>) -> Option<T> {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(query);
+    let _ = out.flush();
+    with_tty_raw(|| with_bounded_read(parse))
+}
+
+/// The tty's line discipline held off for one call: a reply's bytes
+/// arrive with no newline among them, so canonical mode would sit on
+/// the whole answer until the budget starved, and a keystroke racing
+/// the query would sit with it. The saved flags go back on every exit,
+/// so a caller already inside the app's raw mode keeps exactly the
+/// mode it had.
+#[cfg(unix)]
+fn with_tty_raw<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+    use std::os::fd::AsFd as _;
+    let stdin = std::io::stdin();
+    let fd = stdin.as_fd();
+    let saved = tcgetattr(fd).ok()?;
+    let mut raw = saved.clone();
+    cfmakeraw(&mut raw);
+    tcsetattr(fd, SetArg::TCSANOW, &raw).ok()?;
+    let answer = f();
+    let _ = tcsetattr(fd, SetArg::TCSANOW, &saved);
     answer
 }
 
 /// The bounded read: poll slices until the deadline, bytes into the
-/// buffer, the parse watching for the reply's tail. The first complete
-/// `DCS >| ... ST` in the stream is the answer; bytes before it are
-/// skipped, the keystroke that raced the query most likely.
+/// buffer, `parse` watching for the reply's completion and ending the
+/// read with its answer. Bytes before the answer are skipped, the
+/// keystroke that raced the query most likely.
 #[cfg(unix)]
-fn read_until_st(start: std::time::Instant) -> Option<String> {
+fn with_bounded_read<T>(parse: &mut dyn FnMut(&[u8]) -> Option<T>) -> Option<T> {
     use nix::poll::{PollFd, PollFlags, poll};
     use nix::unistd::read;
     use std::os::fd::AsFd as _;
     let stdin = std::io::stdin();
     let borrowed = stdin.as_fd();
     let mut buffer = Vec::new();
+    let start = std::time::Instant::now();
     let deadline = std::time::Duration::from_millis(BUDGET_MS);
     while start.elapsed() < deadline {
         let mut fds = [PollFd::new(borrowed, PollFlags::POLLIN)];
@@ -114,8 +180,8 @@ fn read_until_st(start: std::time::Instant) -> Option<String> {
         if buffer.len() > REPLY_CAP {
             return None;
         }
-        if let Some(name) = parse_version_reply(&buffer) {
-            return Some(name);
+        if let Some(answer) = parse(&buffer) {
+            return Some(answer);
         }
     }
     None
@@ -198,6 +264,51 @@ mod tests {
     #[test]
     fn a_non_utf8_name_parses_as_none() {
         assert_eq!(parse_version_reply(b"\x1bP>|\xff\xfe\x1b\\"), None);
+    }
+
+    #[test]
+    fn a_query_reply_with_da1_names_support() {
+        assert_eq!(
+            parse_graphics_reply(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22;28c"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_error_answer_still_names_support() {
+        // A terminal that answers the query at all speaks the protocol;
+        // the answer's content decides nothing here.
+        assert_eq!(
+            parse_graphics_reply(b"\x1b_Gi=31;E:22:bad\x1b\\\x1b[?1;2c"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn da1_alone_names_no_support() {
+        assert_eq!(parse_graphics_reply(b"\x1b[?1;2c"), Some(false));
+        assert_eq!(parse_graphics_reply(b"\x1b[?62;22c"), Some(false));
+    }
+
+    #[test]
+    fn a_query_reply_without_da1_keeps_the_read_going() {
+        // Ending here would leak the query reply into the caller's
+        // input; the DA1 must land first.
+        assert_eq!(parse_graphics_reply(b"\x1b_Gi=31;OK\x1b\\"), None);
+    }
+
+    #[test]
+    fn a_keystroke_racing_the_graphics_reply_is_skipped() {
+        assert_eq!(
+            parse_graphics_reply(b"j\x1b_Gi=31;OK\x1b\\\x1b[?62;4c"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn no_reply_and_garbage_keep_the_read_going() {
+        assert_eq!(parse_graphics_reply(b""), None);
+        assert_eq!(parse_graphics_reply(b"hello"), None);
     }
 
     #[test]

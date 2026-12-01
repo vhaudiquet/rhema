@@ -53,15 +53,35 @@ fn wezterm_term(term: Option<&str>) -> bool {
     term == Some("wezterm")
 }
 
-/// Whether this terminal draws the kitty graphics protocol, kitty,
-/// Ghostty, and WezTerm, by their own environment marks, and the
-/// output is a terminal at all. `RHEMA_NO_IMAGES` overrides detection
-/// off: an escape a terminal mislabels as garbage on screen is worse
-/// than no image. Inside tmux the answer is no: tmux swallows the
-/// protocol (no passthrough by default), so an outer kitty's marks
-/// would promise pixels the inner grid never receives.
+/// Whether this terminal draws the kitty graphics protocol, and the
+/// output is a terminal at all. Three legs, cheapest first: the
+/// override flags, the environment marks, the terminal itself.
+///
+/// `RHEMA_NO_IMAGES` overrides detection off and `RHEMA_IMAGES`
+/// overrides it on, the off flag winning when both are set: an escape
+/// a terminal mislabels as garbage on screen is worse than no image,
+/// and a user who asked either way said it once for the session.
+/// Inside tmux the answer is no: tmux swallows the protocol (no
+/// passthrough by default), so an outer kitty's marks would promise
+/// pixels the inner grid never receives.
+///
+/// The marks name the terminals that set them, kitty, Ghostty, and
+/// WezTerm. They only ever describe the shell the terminal started,
+/// so a session that crossed ssh or a container carries none of them;
+/// `TERM` is the lone survivor, and the libghostty embedders set no
+/// ghostty `TERM` of their own. There the last leg asks the terminal
+/// itself, the kitty spec's own detection (a query action, then DA1),
+/// answered once a process: the verdict rides the same pipe the image
+/// does, so a remote session in a graphics terminal the marks miss
+/// still gets the picture.
 pub fn graphics() -> bool {
-    if std::env::var_os("RHEMA_NO_IMAGES").is_some() || std::env::var_os("TMUX").is_some() {
+    if std::env::var_os("RHEMA_NO_IMAGES").is_some() {
+        return false;
+    }
+    if std::env::var_os("RHEMA_IMAGES").is_some() {
+        return true;
+    }
+    if std::env::var_os("TMUX").is_some() {
         return false;
     }
     if !std::io::stdout().is_terminal() {
@@ -80,7 +100,11 @@ pub fn graphics() -> bool {
         || std::env::var_os("WEZTERM_PANE").is_some()
         || program == Some("wezterm")
         || wezterm_term(term.as_deref());
-    kitty || ghostty || wezterm
+    if kitty || ghostty || wezterm {
+        return true;
+    }
+    static PROBED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBED.get_or_init(crate::screens::term_query::answers_kitty_graphics)
 }
 
 /// Whether the terminal draws the prompt card through the protocol:

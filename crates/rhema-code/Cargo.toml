@@ -129,7 +129,7 @@ rand = "0.10"
 # The XTVERSION probe's bounded read: fcntl to hold the tty nonblocking
 # for one window and poll to wait on it, the flags restored after. nix
 # keeps the calls safe, the crate forbids unsafe.
-nix = { version = "0.29", default-features = false, features = ["fs", "poll"] }
+nix = { version = "0.29", default-features = false, features = ["fs", "poll", "term"] }
 
 [dev-dependencies]
 # The __search mode tests drive a scripted chain

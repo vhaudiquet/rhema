@@ -876,8 +876,12 @@ step dimmer than the description.
 the kitty graphics protocol on kitty and Ghostty, placed outside the
 ratatui frame (images composite above cells, so a frame never erases
 one) and keyed on the rect the renderer restates each draw. Detection
-is environment-based with a `RHEMA_NO_IMAGES` override; every other
-terminal gets the wordmark.
+runs the environment marks first (`RHEMA_NO_IMAGES` forces off,
+`RHEMA_IMAGES` forces on), and with no mark asks the terminal itself:
+the kitty spec's own probe, a one-pixel query action followed by
+device attributes, answered once per process, whose verdict crosses
+ssh where the marks do not. Every terminal that answers nothing gets
+the wordmark.
 
 **Shared chrome.** The full-screen menus draw their panels, selection
 markers, and rules through `chrome.rs`, so the visual vocabulary
