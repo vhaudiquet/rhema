@@ -2,29 +2,32 @@
 //! not bind it itself, and the transcript selection's copy. A fresh
 //! handle per use, the connection is not held open between presses.
 //!
-//! Desktop sessions write through `arboard`; a terminal-only session
-//! (a pipe, an ssh hop, a TTY with no X11 or Wayland display) has no
-//! clipboard to connect to, so the copy falls back to OSC 52 and lets
-//! the terminal put the text on its own clipboard.
+//! Every copy reaches both clipboards: the desktop's through `arboard`
+//! when one answers, and the terminal's through OSC 52, the sequence
+//! that puts the text on the terminal's own clipboard. A terminal-only
+//! session (a pipe, an ssh hop, a TTY with no X11 or Wayland display)
+//! has no clipboard to connect to, and the desktop clipboard a
+//! container's forwarded display reaches is not the one the user
+//! pastes from, so the sequence goes out either way.
 
 use base64::Engine;
 use std::io::Write as _;
 
-/// Writes `text` to the clipboard, best effort. A reachable desktop
-/// clipboard takes it directly; otherwise the terminal is asked with
-/// OSC 52, which is also what carries a copy over ssh. The terminal
-/// silently ignores the sequence when it does not support it, so there
-/// is no failure to report.
+/// Writes `text` to the clipboard, best effort. The desktop clipboard
+/// takes it when one answers, and the terminal is asked with OSC 52 as
+/// well, because a desktop write can still miss where the user pastes:
+/// a container forwards its display socket, so the write lands in a
+/// clipboard the terminal outside cannot see, and the terminal's own
+/// clipboard is the one that follows the session over ssh. Terminals
+/// without the sequence ignore it, so there is no failure to report.
+/// Under tmux a wrapped copy goes out with the bare one, because tmux
+/// drops a bare OSC 52 unless `set-clipboard` is on, and the wrapper
+/// is the spelling that reaches the terminal outside.
 pub fn write(text: &str) {
-    if arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_text(text))
-        .is_ok()
-    {
-        return;
-    }
+    let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
     let mut stdout = std::io::stdout().lock();
     let _ = stdout
-        .write_all(osc52(text).as_bytes())
+        .write_all(sequences(text).concat().as_bytes())
         .and_then(|()| stdout.flush());
 }
 
@@ -35,6 +38,31 @@ fn osc52(text: &str) -> String {
         "\x1b]52;c;{}\x1b\\",
         base64::engine::general_purpose::STANDARD.encode(text)
     )
+}
+
+/// Every sequence one copy writes: the bare OSC 52, and, when tmux
+/// sits between the app and the terminal, the DCS-wrapped spelling
+/// tmux forwards to the terminal outside. tmux passes a bare OSC 52
+/// only when `set-clipboard` is on, and tmux 3.3 gates the wrapper
+/// behind `allow-passthrough`, so both go out and every setup takes
+/// at least one. The payload is the same both times, so a terminal
+/// that receives the two writes the same clipboard twice.
+fn sequences(text: &str) -> Vec<String> {
+    sequences_in(std::env::var_os("TMUX").is_some(), text)
+}
+
+/// `sequences` with the tmux fact named, the env read lifted out so a
+/// test can state it without touching the process environment.
+fn sequences_in(tmux: bool, text: &str) -> Vec<String> {
+    let bare = osc52(text);
+    let mut sequences = vec![bare.clone()];
+    if tmux {
+        sequences.push(format!(
+            "\x1bPtmux;{}\x1b\\",
+            bare.replace('\x1b', "\x1b\x1b")
+        ));
+    }
+    sequences
 }
 
 /// The clipboard's text, when one is reachable.
@@ -141,6 +169,27 @@ mod tests {
     #[test]
     fn a_copy_encodes_as_an_osc52_sequence() {
         assert_eq!(osc52("hello"), "\x1b]52;c;aGVsbG8=\x1b\\");
+    }
+
+    #[test]
+    fn a_copy_without_tmux_emits_only_the_bare_sequence() {
+        assert_eq!(
+            sequences_in(false, "hello"),
+            vec!["\x1b]52;c;aGVsbG8=\x1b\\".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_copy_under_tmux_wraps_the_sequence_for_the_terminal_outside() {
+        // The wrapper doubles every inner ESC and closes with its own,
+        // the spelling tmux unwraps and forwards.
+        assert_eq!(
+            sequences_in(true, "hello"),
+            vec![
+                "\x1b]52;c;aGVsbG8=\x1b\\".to_owned(),
+                "\x1bPtmux;\x1b\x1b]52;c;aGVsbG8=\x1b\x1b\\\x1b\\".to_owned(),
+            ]
+        );
     }
 
     #[test]

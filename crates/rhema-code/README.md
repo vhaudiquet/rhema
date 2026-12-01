@@ -20,7 +20,7 @@ On terminals that speak the kitty graphics protocol (kitty, Ghostty) the wizard 
 
 ### Text selection
 
-Drag with the left button over the transcript to select the text between the cell the drag started on and the cell it reached. The selected cells render reversed, and releasing the button copies the text to the system clipboard. On a terminal-only session with no desktop clipboard, the copy goes through the terminal with OSC 52. Any key, the wheel, or a fresh click clears the highlight, and a selection only covers the rows currently on screen.
+Drag with the left button over the transcript to select the text between the cell the drag started on and the cell it reached. The selected cells render reversed, and releasing the button copies the text to the system clipboard. The copy also always goes to the terminal with OSC 52, the sequence that carries it over ssh, through tmux, and out of a container, where the desktop clipboard the process reaches is not the one the user pastes from; terminals without the sequence ignore it. Any key, the wheel, or a fresh click clears the highlight, and a selection only covers the rows currently on screen.
 
 ### Links
 
