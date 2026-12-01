@@ -2902,6 +2902,126 @@ fn ctrl_c_copies_and_never_quits() {
 }
 
 #[test]
+fn a_copy_a_vte_terminal_cannot_carry_names_the_way_out() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    // The terminal answered the identity query as VTE, the family
+    // that parses OSC 52 and drops it, and the write found no desktop
+    // clipboard to land in: a container is exactly this shape.
+    h.app.terminal_identity = Some(Some("VTE(7803)".to_owned()));
+    h.app.clipboard_write = Box::new(|_| false);
+    selected_hello(&mut h);
+    h.app.on_key(ctrl('c'));
+    assert!(
+        h.app
+            .transcript
+            .lines()
+            .iter()
+            .any(|line| matches!(line, Line::Notice(text) if text == crate::screens::clipboard::COPY_NOWHERE_NOTICE)),
+        "the copy that went nowhere says so"
+    );
+}
+
+#[test]
+fn a_copy_a_capable_terminal_carries_stays_silent() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    // kitty answers the identity query by name and carries the
+    // sequence; a write that found no desktop clipboard is a
+    // terminal-only session and the ask already did the work.
+    h.app.terminal_identity = Some(Some("kitty(0.42.2)".to_owned()));
+    h.app.clipboard_write = Box::new(|_| false);
+    selected_hello(&mut h);
+    h.app.on_key(ctrl('c'));
+    assert!(
+        !h.app
+            .transcript
+            .lines()
+            .iter()
+            .any(|line| matches!(line, Line::Notice(_))),
+        "no notice on a terminal that carries the copy"
+    );
+}
+
+#[test]
+fn a_copy_the_identity_query_never_answered_stays_silent() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    // An unanswered query names no terminal; the verdict is positive,
+    // so silence is the answer, and the query does not run again.
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked_in = asked.clone();
+    h.app.osc52_probe = Box::new(move || {
+        asked_in.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        None
+    });
+    h.app.clipboard_write = Box::new(|_| false);
+    selected_hello(&mut h);
+    h.app.on_key(ctrl('c'));
+    h.app.on_key(ctrl('c'));
+    assert!(
+        !h.app
+            .transcript
+            .lines()
+            .iter()
+            .any(|line| matches!(line, Line::Notice(_))),
+        "an unanswered query stays silent"
+    );
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the query runs once a session"
+    );
+}
+
+#[test]
+fn a_copy_under_a_running_turn_defers_the_identity_query() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    // A streaming turn already carries keystrokes toward the input
+    // side; the query's tty window would swallow them. The probe
+    // waits for an idle session and the copy stays silent.
+    h.app.turn.running = true;
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked_in = asked.clone();
+    h.app.osc52_probe = Box::new(move || {
+        asked_in.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        None
+    });
+    h.app.clipboard_write = Box::new(|_| false);
+    selected_hello(&mut h);
+    h.app.on_key(ctrl('c'));
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "no identity query under a running turn"
+    );
+    assert!(
+        !h.app
+            .transcript
+            .lines()
+            .iter()
+            .any(|line| matches!(line, Line::Notice(_))),
+        "and no notice while the verdict is unknown"
+    );
+}
+
+#[test]
+fn a_copy_that_landed_in_a_desktop_clipboard_says_nothing() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    // A desktop VTE session: the system clipboard took the text, the
+    // user pastes from it while the app runs, no notice.
+    h.app.terminal_identity = Some(Some("VTE(7803)".to_owned()));
+    h.app.clipboard_write = Box::new(|_| true);
+    selected_hello(&mut h);
+    h.app.on_key(ctrl('c'));
+    assert!(
+        !h.app
+            .transcript
+            .lines()
+            .iter()
+            .any(|line| matches!(line, Line::Notice(_))),
+        "a landed copy needs no notice"
+    );
+}
+
+#[test]
 fn ctrl_c_with_nothing_selected_is_inert() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app.on_key(ctrl('c'));

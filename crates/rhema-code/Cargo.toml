@@ -125,6 +125,12 @@ tempfile = "3"
 # The host endpoint's per-session bearer token
 rand = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+# The XTVERSION probe's bounded read: fcntl to hold the tty nonblocking
+# for one window and poll to wait on it, the flags restored after. nix
+# keeps the calls safe, the crate forbids unsafe.
+nix = { version = "0.29", default-features = false, features = ["fs", "poll"] }
+
 [dev-dependencies]
 # The __search mode tests drive a scripted chain
 rhema-websearch = { path = "../rhema-websearch", version = "0.5.2", features = ["mock"] }

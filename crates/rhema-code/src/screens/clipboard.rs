@@ -13,22 +13,25 @@
 use base64::Engine;
 use std::io::Write as _;
 
-/// Writes `text` to the clipboard, best effort. The desktop clipboard
-/// takes it when one answers, and the terminal is asked with OSC 52 as
+/// Writes `text` to the clipboard, best effort, and answers whether
+/// the desktop clipboard took it. The terminal is asked with OSC 52 as
 /// well, because a desktop write can still miss where the user pastes:
 /// a container forwards its display socket, so the write lands in a
 /// clipboard the terminal outside cannot see, and the terminal's own
 /// clipboard is the one that follows the session over ssh. Terminals
-/// without the sequence ignore it, so there is no failure to report.
+/// without the sequence ignore it, so the ask itself reports nothing.
 /// Under tmux a wrapped copy goes out with the bare one, because tmux
 /// drops a bare OSC 52 unless `set-clipboard` is on, and the wrapper
 /// is the spelling that reaches the terminal outside.
-pub fn write(text: &str) {
-    let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
+pub fn write(text: &str) -> bool {
+    let system = arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text))
+        .is_ok();
     let mut stdout = std::io::stdout().lock();
     let _ = stdout
         .write_all(sequences(text).concat().as_bytes())
         .and_then(|()| stdout.flush());
+    system
 }
 
 /// The OSC 52 sequence that asks the terminal to put `text` on its
@@ -72,6 +75,14 @@ pub fn read() -> Option<String> {
         .ok()
         .filter(|text| !text.is_empty())
 }
+
+/// The notice a copy lands when it went nowhere: no desktop
+/// clipboard answered the write and the terminal is one that drops
+/// OSC 52, so neither channel carried the text. The escape that
+/// always works names itself: the terminal's own selection, which
+/// the mouse capture hides behind a held shift, and the terminal's
+/// own copy key.
+pub const COPY_NOWHERE_NOTICE: &str = "the copy went nowhere: no clipboard reachable from here, and this terminal drops OSC 52 copies (the VTE family and Konsole). Hold shift and drag to make the terminal's own selection, then the terminal's copy key, ctrl-shift-c, takes the text";
 
 /// What one read of the clipboard found: the paste key's answer
 /// distinguished by cause, because a clipboard holding nothing is

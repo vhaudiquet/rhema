@@ -20,7 +20,7 @@ On terminals that speak the kitty graphics protocol (kitty, Ghostty) the wizard 
 
 ### Text selection
 
-Drag with the left button over the transcript to select the text between the cell the drag started on and the cell it reached. The selected cells render reversed, and releasing the button copies the text to the system clipboard. The copy also always goes to the terminal with OSC 52, the sequence that carries it over ssh, through tmux, and out of a container, where the desktop clipboard the process reaches is not the one the user pastes from; terminals without the sequence ignore it. Any key, the wheel, or a fresh click clears the highlight, and a selection only covers the rows currently on screen.
+Drag with the left button over the transcript to select the text between the cell the drag started on and the cell it reached. The selected cells render reversed, and releasing the button copies the text to the system clipboard. The copy also always goes to the terminal with OSC 52, the sequence that carries it over ssh, through tmux, and out of a container, where the desktop clipboard the process reaches is not the one the user pastes from; terminals without the sequence ignore it. Where the terminal drops the sequence itself (the VTE family: gnome-terminal, ptyxis, GNOME Console, and Konsole), a copy cannot cross, and the release says so: hold shift while dragging to make the terminal's own selection, then the terminal's copy key, ctrl-shift-c, takes the text. Any key, the wheel, or a fresh click clears the highlight, and a selection only covers the rows currently on screen.
 
 ### Links
 

@@ -20,6 +20,7 @@ mod picker;
 mod profiles;
 mod providers;
 mod settings;
+pub(crate) mod term_query;
 #[cfg(test)]
 mod tests;
 mod websearch;

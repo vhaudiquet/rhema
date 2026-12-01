@@ -202,8 +202,42 @@ impl App {
         if text.is_empty() {
             return false;
         }
-        crate::screens::clipboard::write(&text);
+        self.copy_with_receipt(&text);
         true
+    }
+
+    /// The one copy receipt both copy paths share: the write goes out,
+    /// and when neither channel carried it, a notice names the way out
+    /// that always works. The write seam sits in the app the same way
+    /// the url opener does, so a test can state both halves: a write
+    /// that found nothing, and a terminal that answered the identity
+    /// query with a name on the drop list.
+    fn copy_with_receipt(&mut self, text: &str) {
+        let system = (self.clipboard_write)(text);
+        if system || !self.terminal_drops_osc52() {
+            return;
+        }
+        self.transcript
+            .push_notice(crate::screens::clipboard::COPY_NOWHERE_NOTICE);
+    }
+
+    /// Whether this session's terminal is one that drops OSC 52. The
+    /// identity query runs at most once, and never under a running
+    /// turn: the query waits on the tty for its answer's window, and
+    /// keystrokes a streaming turn is already carrying must not fall
+    /// into that window.
+    fn terminal_drops_osc52(&mut self) -> bool {
+        if self.turn.running {
+            return false;
+        }
+        if self.terminal_identity.is_none() {
+            let answer = (self.osc52_probe)();
+            self.terminal_identity = Some(answer);
+        }
+        match self.terminal_identity.as_ref() {
+            Some(Some(name)) => crate::screens::term_query::drops_osc52(name),
+            Some(None) | None => false,
+        }
     }
 
     /// A left click landed. The settings menu answers clicks, sidebar
@@ -649,7 +683,7 @@ impl App {
         let Some(url) = self.active_flow_url() else {
             return;
         };
-        crate::screens::clipboard::write(&url);
+        self.copy_with_receipt(&url);
         self.note_active_flow("link copied to the clipboard");
     }
 

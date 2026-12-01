@@ -232,6 +232,18 @@ pub struct App {
     /// hands the URL to the desktop browser; a test swaps in a recorder
     /// so a click does not launch anything.
     pub(crate) url_opener: Box<dyn Fn(&str) -> bool + Send>,
+    /// The system clipboard's write, the copy receipt's first half.
+    /// A seam like the url opener's, so a test can state a write that
+    /// found nothing without touching a desktop clipboard.
+    pub(crate) clipboard_write: Box<dyn Fn(&str) -> bool + Send>,
+    /// The terminal identity query, the copy receipt's second half.
+    /// A seam for the same reason; the answer caches under
+    /// [`App::terminal_identity`].
+    pub(crate) osc52_probe: Box<dyn Fn() -> Option<String> + Send>,
+    /// The terminal's XTVERSION name, asked once and kept: `None`
+    /// before the first copy asks, `Some(None)` when nothing answered,
+    /// `Some(Some(name))` with the name.
+    pub(crate) terminal_identity: Option<Option<String>>,
     /// The session's assembled sandbox, when `bash` runs on one:
     /// `None` is the local fast path, every agent build applies this
     /// when set, so a mid-session rebuild never drops it.
@@ -724,6 +736,9 @@ impl App {
             selection: None,
             rail_drag: false,
             url_opener: Box::new(crate::open_url::browser),
+            clipboard_write: Box::new(crate::screens::clipboard::write),
+            osc52_probe: Box::new(crate::screens::term_query::version),
+            terminal_identity: None,
             sandboxed: setup.sandboxed,
             sandbox_machines: setup.sandbox_machines,
             disabled_mcp_servers: config_disabled_mcp,
