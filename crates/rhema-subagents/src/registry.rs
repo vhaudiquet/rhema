@@ -32,7 +32,8 @@
 //! said.
 //!
 //! A follow-up prompt reaches a job that has stopped, through
-//! [`Registry::send`]. It leaves `Finished` exactly as a restart does,
+//! `Registry::send` (crate-private; the driver calls it). It leaves
+//! `Finished` exactly as a restart does,
 //! under the same id, and the tool spawns the continuation with the
 //! new instruction rather than the original prompt. A queued or
 //! running job rejects the follow-up: its session belongs to its task,
