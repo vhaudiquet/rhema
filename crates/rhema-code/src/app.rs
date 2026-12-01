@@ -216,8 +216,15 @@ pub struct App {
     /// The same for the onboarding wizard's rail.
     pub onboarding_hits: Vec<(ratatui::layout::Rect, OnboardingHit)>,
     /// The transcript render's row cache: wrapped rows per block,
-    /// invalided by width, theme, and the transcript's watermark.
+    /// invalidated by width, theme, the transcript's watermark, and
+    /// the transcript's generation.
     pub(crate) transcript_cache: crate::ui::WrapCache,
+    /// The transcript's generation: every assignment of a fresh
+    /// transcript bumps it, and the wrap cache holds only for the
+    /// generation it filled under. A rebuilt transcript shares no
+    /// history with the cache's blocks, whatever their shapes say, so
+    /// the generation, not a dirty watermark, is what retires them.
+    pub(crate) transcript_epoch: u64,
     /// The transcript's last drawn frame: its rect and plain rows, the
     /// cells a mouse selection maps onto.
     pub(crate) transcript_view: selection::TranscriptView,
@@ -717,6 +724,7 @@ impl App {
             missing_tools: missing,
             turn: TurnState::idle(),
             transcript,
+            transcript_epoch: 1,
             usage: None,
             transcript_stats: None,
             session_cost: 0.0,

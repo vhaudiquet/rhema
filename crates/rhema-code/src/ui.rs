@@ -80,6 +80,10 @@ pub(crate) struct WrapCache {
     theme: Option<Theme>,
     /// The icon flavor the rows were drawn with; a flip redraws.
     icons: Option<crate::icons::Flavor>,
+    /// The transcript generation the blocks were filled under. A
+    /// rebuilt transcript retires every cached block once, then
+    /// refills; appends change no generation and keep the cache.
+    epoch: u64,
     /// One entry per cached block, in order.
     blocks: Vec<CachedBlock>,
 }

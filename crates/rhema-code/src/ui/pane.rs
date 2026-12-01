@@ -175,6 +175,7 @@ pub(crate) fn render_transcript(
         if cache.width == width
             && cache.theme == Some(*theme)
             && cache.icons == Some(app.options.icons)
+            && cache.epoch == app.transcript_epoch
         {
             blocks
                 .iter()
@@ -195,6 +196,7 @@ pub(crate) fn render_transcript(
         cache.width = width;
         cache.theme = Some(*theme);
         cache.icons = Some(app.options.icons);
+        cache.epoch = app.transcript_epoch;
         cache.blocks.truncate(reusable);
     }
 
@@ -211,18 +213,18 @@ pub(crate) fn render_transcript(
         // not content.
         Span::raw(format!("  {}", crate::VERSION_LABEL)).fg(theme.text3),
     ]);
-    let mut rows: Vec<Line> = wrap_line(&banner, width);
+    let mut header: Vec<Line> = wrap_line(&banner, width);
     // The startup check's answer, when it found a release above this
     // build: right under the banner that names the build, so the first
     // screen says there is one. It scrolls away with the banner; the
     // settings' Update page and `/update` stay.
     if app.update.update_pending() {
-        rows.extend(wrap_line(&update_notice(theme), width));
+        header.extend(wrap_line(&update_notice(theme), width));
     }
     // The banner always ends on a blank row, separating it (and the
     // notice when there is one) from the conversation or the tools
     // strip below.
-    rows.push(Line::from(""));
+    header.push(Line::from(""));
     // The startup tools strip: one row under the banner naming the
     // probed tools this machine misses, and the ask that installs them.
     // It rides the transcript canvas, so it shows once with the banner
@@ -233,13 +235,21 @@ pub(crate) fn render_transcript(
     // approval gate, where a password-prompting `sudo` is a
     // conversation, not a keystroke.
     if !app.missing_tools.is_empty() {
-        rows.extend(wrap_line(&missing_tools_line(app, theme), width));
-        rows.push(Line::from(""));
+        header.extend(wrap_line(&missing_tools_line(app, theme), width));
+        header.push(Line::from(""));
     }
-    let mut bubbles: Vec<(usize, BubbleGeom)> = Vec::new();
-    // Link labels in canvas-row coordinates, before the viewport slices
-    // the canvas.
-    let mut block_links: Vec<crate::markdown::LinkSpan> = Vec::new();
+
+    // The canvas lays out in two passes, so a frame costs what the
+    // viewport holds, not what the session does. This pass walks the
+    // blocks and records where each lands in rendered rows without
+    // keeping a single row alive: a cached block answers with its
+    // cached row count, a missed block renders once and moves its rows
+    // straight into the cache, so the window pass below reads every
+    // block the same way. Separators ride the accounting, one blank
+    // row above a block that follows a prompt, a response, a tool run
+    // or a notification.
+    let mut block_spans: Vec<(usize, usize)> = Vec::with_capacity(blocks.len());
+    let mut block_top = header.len();
     for (index, block) in blocks.iter().enumerate() {
         if index > 0
             && matches!(
@@ -247,31 +257,21 @@ pub(crate) fn render_transcript(
                 Kind::Response | Kind::User | Kind::ToolRun | Kind::Notification
             )
         {
-            rows.push(Line::from(""));
+            block_top += 1;
         }
-        let block_top = rows.len();
-        if index < reusable {
-            let cached = &app.transcript_cache.blocks[index];
-            rows.extend(cached.rows.iter().cloned());
-            for geometry in &cached.bubbles {
-                bubbles.push((block_top + geometry.first_row, *geometry));
-            }
-            for link in &cached.links {
-                block_links.push(crate::markdown::LinkSpan {
-                    row: block_top + link.row,
-                    ..link.clone()
-                });
-            }
+        let count = if index < reusable {
+            app.transcript_cache.blocks[index].rows.len()
         } else {
             let (rendered, geoms, links) =
                 render_block(lines, block, theme, width, app.icons.robot);
+            let count = rendered.len();
             let cached = CachedBlock {
                 start: block.start,
                 end: block.end,
                 first: lines[block.start].clone(),
-                bubbles: geoms.clone(),
-                rows: rendered.clone(),
-                links: links.clone(),
+                bubbles: geoms,
+                rows: rendered,
+                links,
             };
             let cache = &mut app.transcript_cache;
             if index < cache.blocks.len() {
@@ -279,24 +279,18 @@ pub(crate) fn render_transcript(
             } else {
                 cache.blocks.push(cached);
             }
-            for geometry in &geoms {
-                bubbles.push((block_top + geometry.first_row, *geometry));
-            }
-            for link in &links {
-                block_links.push(crate::markdown::LinkSpan {
-                    row: block_top + link.row,
-                    ..link.clone()
-                });
-            }
-            rows.extend(rendered);
-        }
+            count
+        };
+        block_spans.push((block_top, count));
+        block_top += count;
     }
-    if matches!(blocks.last().map(|block| block.kind), Some(Kind::User)) {
-        rows.push(Line::from(""));
-    }
+    // A user prompt as the last block keeps its trailing air: the blank
+    // row below it is canvas too, and the scroll bounds answer for it.
+    let trailing_blank = matches!(blocks.last().map(|block| block.kind), Some(Kind::User));
+    let total = block_top + usize::from(trailing_blank);
 
     let visible = inner.height as usize;
-    let max_top = rows.len().saturating_sub(visible);
+    let max_top = total.saturating_sub(visible);
     // PgUp has no content bound at press time, so the offset can sit
     // above the top; clamping here keeps PgDn answering immediately
     // instead of burning the surplus first.
@@ -315,6 +309,59 @@ pub(crate) fn render_transcript(
         }
         None => max_top - app.chat.scroll,
     };
+    let bottom = top + visible;
+    // The window pass. The layout is known and the offset clamped, so
+    // the rows the frame draws can be named block by block: each block
+    // under the window hands over the slice of its cached rows the
+    // viewport covers, and a block entirely outside hands over
+    // nothing. This is the only place rows are cloned, and it clones
+    // what the viewport holds however long the session runs. The rows
+    // stay sliced rather than handed to `Paragraph::scroll`, whose
+    // `u16` offset stops at 65 535.
+    let mut window: Vec<Line> = Vec::with_capacity(visible);
+    if top < header.len() {
+        let end = header.len().min(bottom);
+        window.extend(header.into_iter().skip(top).take(end - top));
+    }
+    let mut bubbles: Vec<(usize, BubbleGeom)> = Vec::new();
+    // Link labels in canvas-row coordinates, re-based off the cache's
+    // block-relative rows; the mapping below slices them to the
+    // viewport.
+    let mut block_links: Vec<crate::markdown::LinkSpan> = Vec::new();
+    let cache = &app.transcript_cache;
+    for (index, &(block_top, count)) in block_spans.iter().enumerate() {
+        let separator = block_top.saturating_sub(1);
+        if index > 0 && separator >= top && separator < bottom {
+            window.push(Line::from(""));
+        }
+        let block_bottom = block_top + count;
+        if block_bottom <= top {
+            continue;
+        }
+        if block_top >= bottom {
+            break;
+        }
+        let cached = &cache.blocks[index];
+        let start = top.saturating_sub(block_top);
+        let end = block_bottom.min(bottom) - block_top;
+        window.extend(cached.rows[start..end].iter().cloned());
+        for geometry in &cached.bubbles {
+            bubbles.push((block_top + geometry.first_row, *geometry));
+        }
+        for link in &cached.links {
+            block_links.push(crate::markdown::LinkSpan {
+                row: block_top + link.row,
+                ..link.clone()
+            });
+        }
+    }
+    if trailing_blank {
+        let row = total - 1;
+        if row >= top && row < bottom {
+            window.push(Line::from(""));
+        }
+    }
+
     // The links the window shows, mapped from canvas rows onto screen
     // cells. A run absent from the window is not clickable, and the
     // full URL stays beside the cells rather than in the text.
@@ -475,12 +522,6 @@ pub(crate) fn render_transcript(
     for (index, piece) in app.bubble_pieces.iter_mut().enumerate() {
         piece.slot = index as u16 + 1;
     }
-    let total = rows.len();
-    // The window, sliced off the owned rows rather than scrolled:
-    // `Paragraph::scroll` takes a `u16` row offset, so past 65 535 rows
-    // the drawn window stopped where the selection geometry kept
-    // going. Slicing costs nothing, the rows move instead of copying.
-    let window: Vec<Line> = rows.into_iter().skip(top).collect();
     // The rows the frame draws, as plain text: the cells a mouse
     // selection maps onto and copies from.
     let visible_rows: Vec<String> = window

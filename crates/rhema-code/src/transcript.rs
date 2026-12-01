@@ -172,9 +172,12 @@ impl Transcript {
                 Role::System => {}
             }
         }
-        // A rebuilt transcript shares no history with the cache's
-        // blocks, whatever their shapes say.
-        transcript.dirty_from = 0;
+        // A rebuilt transcript's lines were created just now and have
+        // mutated nowhere since, so the watermark starts clean and
+        // appends keep it clean; in-place edits move it from here on.
+        // The stale cache a rebuild leaves behind is retired by the
+        // render's generation check, not by a distrust of these lines.
+        transcript.dirty_from = usize::MAX;
         transcript
     }
 

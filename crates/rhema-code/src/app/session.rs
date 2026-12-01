@@ -29,6 +29,7 @@ impl App {
         // session file: one conversation, two picker entries.
         self.session.history.clear();
         self.transcript = Transcript::new();
+        self.transcript_epoch += 1;
         self.usage = None;
         self.session_cost = 0.0;
         self.error = None;
@@ -409,6 +410,7 @@ impl App {
         self.subagents = Some(subagents);
         self.missing_tools = missing;
         self.transcript = Transcript::from_history(&self.session.history);
+        self.transcript_epoch += 1;
         // The saved session carries what it spent; the footer continues
         // the story instead of quoting a fresh zero.
         self.session_cost = self.session.cost_usd;
