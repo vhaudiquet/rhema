@@ -801,8 +801,10 @@ fn backend_ready() -> bool {
 #[cfg(test)]
 static TEST_BACKEND: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Sets or clears the test backend for this process.
-#[cfg(test)]
+/// Sets or clears the test backend for this process. Its callers are
+/// the unix-only end-to-end tests, so the seam compiles only where
+/// they do.
+#[cfg(all(test, unix))]
 fn set_test_backend(path: Option<PathBuf>) {
     *TEST_BACKEND.lock().expect("the test backend lock") = path;
 }

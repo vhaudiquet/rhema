@@ -21,25 +21,30 @@
 //! nonblocking for one bounded window and puts the flags back before
 //! returning, whatever the answer.
 
+#[cfg(unix)]
 use std::io::Write as _;
 
 /// The XTVERSION query, xterm's `CSI > 0 q`: request the terminal's
 /// name and version.
+#[cfg_attr(not(unix), allow(dead_code))]
 const QUERY: &[u8] = b"\x1b[>0q";
 
 /// How long the answer may take to arrive. Terminals answer in
 /// single-digit milliseconds over a live pipe; the budget only bounds
 /// the terminals that never answer, and a generous one keeps a slow
 /// hop from looking like silence.
+#[cfg_attr(not(unix), allow(dead_code))]
 const BUDGET_MS: u64 = 200;
 
 /// One poll slice: the loop checks the budget between slices, so the
 /// deadline is honored to within one of these.
+#[cfg_attr(not(unix), allow(dead_code))]
 const SLICE_MS: u16 = 20;
 
 /// A reply's name cannot plausibly grow past this. The buffer cap
 /// keeps a terminal that streams garbage through the window from
 /// growing the buffer without bound.
+#[cfg_attr(not(unix), allow(dead_code))]
 const REPLY_CAP: usize = 512;
 
 /// The terminal's XTVERSION name, one bounded round trip, `None` when
@@ -78,6 +83,7 @@ pub fn drops_osc52(name: &str) -> bool {
 /// which is exactly the reach the environment marks lack: they live in
 /// the shell the terminal started, and a remote session's environment
 /// never sees them.
+#[cfg_attr(not(unix), allow(dead_code))]
 const GRAPHICS_QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
 
 /// Whether the terminal at the other end answers the kitty graphics
@@ -100,6 +106,7 @@ pub fn answers_kitty_graphics() -> bool {
 /// reply is in, so the `c` the device attributes end with never leaks
 /// into the app's input as a keystroke, and the query reply's absence
 /// at that point is the negative.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_graphics_reply(bytes: &[u8]) -> Option<bool> {
     const QUERY_REPLY: &[u8] = b"\x1b_Gi=31;";
     const DA1_HEAD: &[u8] = b"\x1b[?";
@@ -190,6 +197,7 @@ fn with_bounded_read<T>(parse: &mut dyn FnMut(&[u8]) -> Option<T>) -> Option<T> 
 /// The name inside the first complete XTVERSION reply in `bytes`, the
 /// `DCS >|` head found and the ST tail required, `None` while the
 /// reply is absent or still unfinished.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_version_reply(bytes: &[u8]) -> Option<String> {
     const HEAD: &[u8] = b"\x1bP>|";
     const TAIL: &[u8] = b"\x1b\\";
