@@ -146,6 +146,10 @@ pub async fn run(mut args: Args) -> anyhow::Result<()> {
     // stay borrowable beside it: the subcommand's own struct does not
     // carry them.
     let command = args.command.take();
+    // The verb cannot ride `args.command` past the take above: the
+    // wizard's decision in `run_tui` would never see it. The Onboard
+    // arm raises this instead.
+    let mut forced_onboard = false;
     // The ACP branch first: stdin/stdout are the protocol wire, so no
     // terminal detection may run, a served agent never has a tty.
     match command {
@@ -235,9 +239,9 @@ pub async fn run(mut args: Args) -> anyhow::Result<()> {
         Some(crate::args::Command::System { action }) => {
             return system_command(action, &args.workspace, args.profile.as_deref());
         }
-        // The wizard is the terminal UI with a flag flipped; the
+        // The wizard is the terminal UI with this flag flipped; the
         // terminal check below still applies.
-        Some(crate::args::Command::Onboard) => {}
+        Some(crate::args::Command::Onboard) => forced_onboard = true,
         None => {}
     }
     // Headless is explicit now: a piped stdout alone is not an
@@ -249,7 +253,7 @@ pub async fn run(mut args: Args) -> anyhow::Result<()> {
              use `rhema run` for the one-shot runner"
         );
     }
-    run_tui(args).await
+    run_tui(args, forced_onboard).await
 }
 
 /// Runs the ACP server: stdin/stdout become the protocol wire and the
@@ -320,7 +324,7 @@ pub fn exit_code(err: &anyhow::Error) -> i32 {
 /// Runs the TUI: resolves credentials, sets up the terminal, and runs the
 /// event loop until the app quits. The terminal is restored on every exit
 /// path, including panics.
-async fn run_tui(args: Args) -> anyhow::Result<()> {
+async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
     // A finished update parked the image it ran from beside the new
     // one, and windows could not delete it while that process held it.
     // This start replaced it, so the leftover goes now.
@@ -345,9 +349,7 @@ async fn run_tui(args: Args) -> anyhow::Result<()> {
             (Config::default(), false)
         }
     };
-    let onboard = !config_existed
-        || config.onboarded == Some(false)
-        || matches!(args.command, Some(crate::args::Command::Onboard));
+    let onboard = forced_onboard || !config_existed || config.onboarded == Some(false);
     if onboard && config.onboarded != Some(false) {
         // The marker is written only on a config that loaded: this
         // run's document is defaults when it did not, and the write
