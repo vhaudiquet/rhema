@@ -914,10 +914,11 @@ fn install_panic_hook() {
     }));
 }
 
-/// The UI thread's loop: draw, drain the event channel, run the app's
-/// tick (subagent finishes and their notifications), poll crossterm.
-/// Nothing here ever blocks on a task, that is the approval bridge's
-/// deadlock-safety invariant (see `crate::approval`).
+/// The UI thread's loop: drain the event channel, run the app's tick
+/// (subagent finishes and their notifications), draw when anything
+/// changed, poll crossterm. Nothing here ever blocks on a task, that
+/// is the approval bridge's deadlock-safety invariant (see
+/// `crate::approval`).
 async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
@@ -944,53 +945,88 @@ async fn event_loop(
     // the same frame's re-states rebuild.
     let mut pieces_placed: Vec<crate::ui::BubblePiece> = Vec::new();
     let mut sprite_fills = (None, None);
+    // Whether the screen owes the terminal a frame: true at entry for
+    // the first paint, set by input and resizes, cleared by the draw
+    // that answers it.
+    let mut dirty = true;
     for effect in std::mem::take(effects) {
         dispatch(terminal, app, tx, &mut status, effect);
     }
     loop {
         status.sync(app);
         resume.sync(app);
-        terminal.draw(|frame| ui::render(app, frame))?;
-        if app.logo_rect != logo_placed {
-            match app.logo_rect {
-                Some(rect) => crate::term_image::place(rect.x, rect.y, rect.width, rect.height),
-                None => crate::term_image::clear(),
+        // Events first, then the tick, then one frame that covers
+        // both: a burst of queued events costs one draw, not one per
+        // event.
+        let mut activity = false;
+        while let Ok(event) = rx.try_recv() {
+            activity = true;
+            status.observe(&event);
+            for effect in app.on_event(event) {
+                dispatch(terminal, app, tx, &mut status, effect);
             }
-            logo_placed = app.logo_rect;
-            // The logo's escapes delete every image on the terminal,
-            // the card's sprites included: the next bubble re-transmits.
-            sprite_fills = (None, None);
-            pieces_placed.clear();
+            if app.should_quit {
+                return Ok(());
+            }
         }
-        // The cards re-state their want like the logo: the frame's
-        // glyphs and text draw above them (the placements carry z=-1,
-        // under the text layer), and the cells repaint around them.
-        // The sprites transmit once a fill color; a scrolled
-        // transcript moves and resizes only placements, in place, and
-        // a piece that leaves the viewport drops its own slot, never
-        // the global delete, whose semantics a terminal may widen past
-        // the spec and take the sprites' data with it. Two fills, two
-        // sets: the prompt's accent card and the notification's
-        // neutral one, each nine sprites under its own ids.
-        let fills = (app.theme.prompt_fill_rgb(), app.theme.notice_fill_rgb());
-        if app.bubble_pieces != pieces_placed
-            || (!app.bubble_pieces.is_empty() && fills != sprite_fills)
-        {
-            if app.bubble_pieces.is_empty() {
-                for piece in pieces_placed.drain(..) {
-                    crate::term_image::delete_placement(piece.sprite, piece.slot);
+        // The tick runs after the drain: a turn that just finished
+        // handed the agent back, so a notification that waited for the
+        // idle state prompts now, not a redraw later.
+        let rows_before = app.transcript.lines().len();
+        for effect in app.on_tick() {
+            activity = true;
+            dispatch(terminal, app, tx, &mut status, effect);
+        }
+        // The tick can card a finished job or subagent into the
+        // transcript and return nothing to dispatch; the row count is
+        // the tell, and the frame owes the reader the card.
+        if app.transcript.lines().len() != rows_before {
+            activity = true;
+        }
+        if app.should_quit {
+            return Ok(());
+        }
+        // A frame follows a change, not the clock: an event, a tick
+        // that carded or prompted, input, a resize, or drawn content
+        // that animates on elapsed time alone (the running turn's
+        // spinner, the subagents' and shells' ages). An idle session
+        // draws nothing, which is where a slow link feels the
+        // difference.
+        if activity || dirty || app.animates() {
+            terminal.draw(|frame| ui::render(app, frame))?;
+            dirty = false;
+            if app.logo_rect != logo_placed {
+                match app.logo_rect {
+                    Some(rect) => crate::term_image::place(rect.x, rect.y, rect.width, rect.height),
+                    None => crate::term_image::clear(),
                 }
-            } else if let (Some(prompt_fill), Some(notice_fill)) = fills {
-                // The sprites retransmit at the head of every burst,
-                // not once per fill: a retransmit swaps the pixels and
-                // leaves the placements keyed on the id alone, so it
-                // costs a few kilobytes and heals any state a terminal
-                // lost, ghostty before 7f62fe70a frees an image's
-                // data on a placement delete that matched nothing,
-                // after which every placement of it failed with a
-                // silent ENOENT (the case of the sheared bottom
-                // corners). A transmit per burst makes that
-                // unobservable.
+                logo_placed = app.logo_rect;
+                // The logo's escapes delete every image on the terminal,
+                // the card's sprites included: the next bubble re-transmits.
+                sprite_fills = (None, None);
+                pieces_placed.clear();
+            }
+            // The cards re-state their want like the logo: the frame's
+            // glyphs and text draw above them (the placements carry z=-1,
+            // under the text layer), and the cells repaint around them.
+            // The sprites transmit once a fill color; a scrolled
+            // transcript moves and resizes only placements, in place, and
+            // a piece that leaves the viewport drops its own slot, never
+            // the global delete, whose semantics a terminal may widen past
+            // the spec and take the sprites' data with it. Two fills, two
+            // sets: the prompt's accent card and the notification's
+            // neutral one, each nine sprites under its own ids.
+            let fills = (app.theme.prompt_fill_rgb(), app.theme.notice_fill_rgb());
+            // The sprites' pixels bake their fill in, so the data
+            // crosses on a fill change alone, first use included, and a
+            // placement burst sends geometry only. A re-transmit drops
+            // the layer's placements, so it always lands with the
+            // re-state below, whether or not the pieces moved.
+            let mut retransmitted = false;
+            if !app.bubble_pieces.is_empty()
+                && fills != sprite_fills
+                && let (Some(prompt_fill), Some(notice_fill)) = fills
+            {
                 for (offset, fill) in [
                     (0, prompt_fill),
                     (crate::term_image::NOTICE_SPRITE_OFFSET, notice_fill),
@@ -1009,83 +1045,86 @@ async fn event_loop(
                     }
                 }
                 sprite_fills = fills;
-                for piece in &app.bubble_pieces {
-                    crate::term_image::place_piece(
-                        piece.sprite,
-                        piece.slot,
-                        piece.col,
-                        piece.row,
-                        piece.cols,
-                        piece.rows,
-                    );
+                retransmitted = true;
+            }
+            if app.bubble_pieces != pieces_placed || retransmitted {
+                if app.bubble_pieces.is_empty() {
+                    for piece in pieces_placed.drain(..) {
+                        crate::term_image::delete_placement(piece.sprite, piece.slot);
+                    }
+                } else if let (Some(_prompt_fill), Some(_notice_fill)) = fills {
+                    for piece in &app.bubble_pieces {
+                        crate::term_image::place_piece(
+                            piece.sprite,
+                            piece.slot,
+                            piece.col,
+                            piece.row,
+                            piece.cols,
+                            piece.rows,
+                        );
+                    }
+                    // The placements the frame gave up, gone one at a
+                    // time, the images staying transmitted.
+                    for piece in stale_placements(&pieces_placed, &app.bubble_pieces) {
+                        crate::term_image::delete_placement(piece.sprite, piece.slot);
+                    }
                 }
-                // The placements the frame gave up, gone one at a
-                // time, the images staying transmitted.
-                for piece in stale_placements(&pieces_placed, &app.bubble_pieces) {
-                    crate::term_image::delete_placement(piece.sprite, piece.slot);
+                pieces_placed.clone_from(&app.bubble_pieces);
+                // The placements homed the terminal cursor onto their
+                // anchors; the input's cursor goes back where the frame
+                // put it. A frame without a cursor hid it, and a moved
+                // hidden cursor is nothing to restore.
+                if let Some(anchor) = app.cursor_anchor {
+                    let _ = terminal.set_cursor_position(anchor);
                 }
             }
-            pieces_placed.clone_from(&app.bubble_pieces);
-            // The placements homed the terminal cursor onto their
-            // anchors; the input's cursor goes back where the frame
-            // put it. A frame without a cursor hid it, and a moved
-            // hidden cursor is nothing to restore.
-            if let Some(anchor) = app.cursor_anchor {
-                let _ = terminal.set_cursor_position(anchor);
-            }
-        }
-
-        while let Ok(event) = rx.try_recv() {
-            status.observe(&event);
-            for effect in app.on_event(event) {
-                dispatch(terminal, app, tx, &mut status, effect);
-            }
-            if app.should_quit {
-                return Ok(());
-            }
-        }
-        // The tick runs after the drain: a turn that just finished
-        // handed the agent back, so a notification that waited for the
-        // idle state prompts now, not a redraw later.
-        for effect in app.on_tick() {
-            dispatch(terminal, app, tx, &mut status, effect);
-        }
-        if app.should_quit {
-            return Ok(());
         }
 
         if crossterm::event::poll(POLL_INTERVAL)? {
             match crossterm::event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    dirty = true;
                     for effect in app.on_key(key) {
                         dispatch(terminal, app, tx, &mut status, effect);
                     }
                 }
-                Event::Mouse(mouse) => match mouse.kind {
-                    crossterm::event::MouseEventKind::ScrollUp => app.on_mouse_scroll(true),
-                    crossterm::event::MouseEventKind::ScrollDown => app.on_mouse_scroll(false),
-                    // A left drag over the transcript is a text
-                    // selection; the release copies it. A release with
-                    // no selection to consume is a click, and lands once,
-                    // on the row the user let go over: press-drag-release
-                    // still routes through one `on_click`.
-                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
-                        app.on_mouse_down(mouse.column, mouse.row)
-                    }
-                    crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
-                        app.on_mouse_drag(mouse.column, mouse.row)
-                    }
-                    crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
-                        let selected = app.finish_selection(mouse.column, mouse.row);
-                        if !selected {
-                            for effect in app.on_click(mouse.column, mouse.row) {
-                                dispatch(terminal, app, tx, &mut status, effect);
+                Event::Mouse(mouse) => {
+                    dirty = true;
+                    match mouse.kind {
+                        crossterm::event::MouseEventKind::ScrollUp => app.on_mouse_scroll(true),
+                        crossterm::event::MouseEventKind::ScrollDown => app.on_mouse_scroll(false),
+                        // A left drag over the transcript is a text
+                        // selection; the release copies it. A release with
+                        // no selection to consume is a click, and lands once,
+                        // on the row the user let go over: press-drag-release
+                        // still routes through one `on_click`.
+                        crossterm::event::MouseEventKind::Down(
+                            crossterm::event::MouseButton::Left,
+                        ) => app.on_mouse_down(mouse.column, mouse.row),
+                        crossterm::event::MouseEventKind::Drag(
+                            crossterm::event::MouseButton::Left,
+                        ) => app.on_mouse_drag(mouse.column, mouse.row),
+                        crossterm::event::MouseEventKind::Up(
+                            crossterm::event::MouseButton::Left,
+                        ) => {
+                            let selected = app.finish_selection(mouse.column, mouse.row);
+                            if !selected {
+                                for effect in app.on_click(mouse.column, mouse.row) {
+                                    dispatch(terminal, app, tx, &mut status, effect);
+                                }
                             }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                },
-                Event::Paste(text) => app.on_paste(&text),
+                }
+                Event::Paste(text) => {
+                    dirty = true;
+                    app.on_paste(&text);
+                }
+                // A resize mangles the screen whatever the buffers
+                // hold; the next frame repaints it whole, and nothing
+                // less will.
+                Event::Resize(_, _) => dirty = true,
                 _ => {}
             }
         }

@@ -119,6 +119,42 @@ fn a_workspace_agents_skill_is_tagged_agents() {
     assert_eq!(rows[0].source, SkillSource::Agents);
 }
 
+/// Nothing runs, so nothing draws on the clock: the idle session is
+/// the state a slow link sits in most of the time, and its frames
+/// must wait for a change.
+#[test]
+fn an_idle_session_animates_nothing() {
+    let Harness { mut app, .. } = harness(None, None, Session::default());
+    assert!(!app.animates());
+    app.turn.running = true;
+    assert!(
+        app.animates(),
+        "the turn's spinner animates on elapsed time"
+    );
+    app.turn.running = false;
+    app.assembling = Some(crate::args::SandboxChoice::Local);
+    assert!(app.animates(), "the assembling card holds the clock alive");
+}
+
+/// A background shell's age reads off the clock, so its strip draws
+/// while it runs, with no turn and no events in flight.
+#[test]
+fn a_live_background_shell_animates() {
+    let Harness { mut app, .. } = harness(None, None, Session::default());
+    app.jobs = Some(crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
+        row: rhema_bash::jobs::JobRow {
+            id: "abc".to_owned(),
+            status: "running".to_owned(),
+            exit_code: None,
+            command: "npm run dev".to_owned(),
+            session: Some("s1".to_owned()),
+            started_at: None,
+        },
+        age: std::time::Duration::from_secs(65),
+    }]));
+    assert!(app.animates());
+}
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::empty())
 }

@@ -214,6 +214,18 @@ impl App {
         }]
     }
 
+    /// Whether drawn content animates on the clock alone: the running
+    /// turn's spinner and its elapsed time, the assembling card, the
+    /// subagents' spinners, the background shells' ages. While one of
+    /// these lives, the runner draws on its poll interval; with none,
+    /// a frame waits for a change, and an idle session spends none.
+    pub(crate) fn animates(&self) -> bool {
+        self.turn.running
+            || self.assembling.is_some()
+            || !self.subagent_jobs().is_empty()
+            || !self.job_entries().is_empty()
+    }
+
     /// Retry a failed model fetch.
     pub(crate) fn retry_fetch(&mut self) -> Vec<Effect> {
         match &self.screen {
