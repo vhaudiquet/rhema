@@ -104,6 +104,16 @@ impl Transcript {
         self.dirty_from = self.dirty_from.min(index);
     }
 
+    /// Lifts the dirty watermark. The transcript render calls this
+    /// once its pass has re-drawn every block from the watermark on:
+    /// the cache now matches the lines as they stand, and only a later
+    /// in-place mutation reopens the range. Without the lift, the
+    /// watermark of one streamed token pinned the session's whole tail
+    /// to a re-parse on every frame, turns after it ended included.
+    pub fn clear_dirty(&mut self) {
+        self.dirty_from = usize::MAX;
+    }
+
     /// Rebuilds the transcript from a session history, the resume /
     /// model-switch path. Must produce the same lines the live stream
     /// would have.

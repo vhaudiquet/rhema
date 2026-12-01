@@ -134,3 +134,47 @@ fn a_warm_frame_answers_for_the_viewport_alone() {
         );
     }
 }
+
+/// A frame over a streamed transcript answers for the viewport alone
+/// once the tokens stop. Streaming marks the tail block dirty in
+/// place, and the render pass lifts the watermark when it re-draws
+/// the block; without the lift, every frame after the turn re-parsed
+/// the whole response, turns after it ended included.
+#[test]
+fn a_quiet_frame_after_streaming_answers_for_the_viewport_alone() {
+    let mut app = chat_app();
+    app.transcript.push_user("write a long essay", Vec::new());
+    let token = "lorem ipsum dolor sit amet consectetur adipiscing elit\n";
+    // A response that has grown to ~300 wrapped lines.
+    for _ in 0..300 {
+        app.transcript
+            .apply(&rhema::events::OwnedEvent::TextDelta(token.into()));
+    }
+    use ratatui::{Terminal, backend::TestBackend};
+    let frame = |app: &mut App| {
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| rhema::ui::render(app, f)).unwrap();
+    };
+    frame(&mut app); // warm everything but the tail
+    ALLOCS.store(0, Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    app.transcript
+        .apply(&rhema::events::OwnedEvent::TextDelta(token.into()));
+    frame(&mut app);
+    println!(
+        "one token at 300 lines: {} allocs, {:?} (debug build)",
+        ALLOCS.load(Ordering::Relaxed),
+        start.elapsed()
+    );
+    // The next frame with no new token: the watermark lifted, the
+    // viewport alone. `println!` shows the numbers under --nocapture;
+    // the assertion is the contract.
+    ALLOCS.store(0, Ordering::Relaxed);
+    frame(&mut app);
+    let quiet = ALLOCS.load(Ordering::Relaxed);
+    println!("quiet frame after streaming: {quiet} allocs");
+    assert!(
+        quiet < 4000,
+        "the quiet frame after streaming allocated {quiet}, the watermark never lifted"
+    );
+}

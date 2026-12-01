@@ -588,6 +588,12 @@ pub(crate) fn render_transcript(
     if app.options.scrollbar && (app.chat.scroll > 0 || app.rail_drag) {
         app.transcript_view.rail = render_scroll_rail(frame, inner, total, visible, top, theme);
     }
+    // The pass re-drew every block from the watermark on, so the cache
+    // holds the lines as they stand and the watermark lifts until the
+    // next in-place mutation reopens the range. The lift waits for the
+    // window pass so the `lines` borrow the blocks render from has
+    // fallen.
+    app.transcript.clear_dirty();
 }
 
 /// The scroll rail in the transcript's right margin: one half-block
