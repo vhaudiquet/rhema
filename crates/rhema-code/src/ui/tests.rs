@@ -4104,6 +4104,64 @@ mod scroll_tests {
         assert_eq!(end - start + 1, 6, "{:?}", rows[top]);
         assert!(rows[top + 1].contains("│ hi │"), "{:?}", rows[top + 1]);
     }
+
+    /// Every card corner must anchor on the cell its arc glyph draws:
+    /// the window pass drawing one row the canvas never counted would
+    /// shift the glyphs under the card pieces, the background image a
+    /// line above the frame.
+    fn cards_sit_on_their_glyphs(why: &str, app: &mut App) {
+        let corners = [
+            (crate::term_image::Corner::TopLeft.sprite_id(), "╭"),
+            (crate::term_image::Corner::TopRight.sprite_id(), "╮"),
+            (crate::term_image::Corner::BottomLeft.sprite_id(), "╰"),
+            (crate::term_image::Corner::BottomRight.sprite_id(), "╯"),
+        ];
+        let notice = crate::term_image::NOTICE_SPRITE_OFFSET;
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(app, frame)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        for piece in &app.bubble_pieces {
+            let want = corners
+                .iter()
+                .find(|(id, _)| piece.sprite == *id || piece.sprite == *id + notice)
+                .map(|(_, glyph)| *glyph);
+            let Some(want) = want else { continue };
+            let got = buffer[(piece.col, piece.row)].symbol().to_owned();
+            assert_eq!(
+                got, want,
+                "{why}: corner sprite {} at ({}, {}) sits on {got:?}",
+                piece.sprite, piece.col, piece.row
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_after_a_notice_draws_tight_and_its_card_follows() {
+        let mut app = chat_app();
+        app.graphics = true;
+        app.transcript
+            .push_user("line one\nline two\nline three", Vec::new());
+        app.transcript
+            .apply(&crate::events::OwnedEvent::TextDelta("a response".into()));
+        cards_sit_on_their_glyphs("before the notice", &mut app);
+
+        // The notice sits tight under the response, no separator blank
+        // above it, and the next bubble sits tight under the notice the
+        // same way. Pushing a phantom blank there drew every row below
+        // it one line lower than the card math recorded.
+        app.transcript.push_notice("retrying");
+        cards_sit_on_their_glyphs("the notice alone", &mut app);
+
+        app.transcript
+            .push_user("line one\nline two\nline three", Vec::new());
+        cards_sit_on_their_glyphs("the bubble after the notice", &mut app);
+
+        app.transcript.apply(&crate::events::OwnedEvent::TextDelta(
+            "another response".into(),
+        ));
+        cards_sit_on_their_glyphs("the response after that bubble", &mut app);
+    }
 }
 
 /// The MCP page lists the servers with their transport, the muted

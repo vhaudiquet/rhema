@@ -330,8 +330,20 @@ pub(crate) fn render_transcript(
     let mut block_links: Vec<crate::markdown::LinkSpan> = Vec::new();
     let cache = &app.transcript_cache;
     for (index, &(block_top, count)) in block_spans.iter().enumerate() {
+        // The separator is drawn only where the layout pass reserved
+        // one: a block after a notice or a markdown block sits tight
+        // under it, and `block_top - 1` there is that block's own last
+        // row, not air. Pushing a blank anyway would add a row the
+        // canvas never counted, and every row below it would draw one
+        // line lower than the row the card math records, the bubble's
+        // background image a line above its frame.
+        let separated = index > 0
+            && matches!(
+                blocks[index - 1].kind,
+                Kind::Response | Kind::User | Kind::ToolRun | Kind::Notification
+            );
         let separator = block_top.saturating_sub(1);
-        if index > 0 && separator >= top && separator < bottom {
+        if separated && separator >= top && separator < bottom {
             window.push(Line::from(""));
         }
         let block_bottom = block_top + count;
