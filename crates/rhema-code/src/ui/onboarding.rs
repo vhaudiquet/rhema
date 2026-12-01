@@ -255,10 +255,47 @@ pub(crate) fn onboarding_body(
             lines.push(Line::default());
             lines.extend(wrap_line(
                 &Line::from(
+                    Span::raw("Everything is revisitable later in /settings.").fg(theme.text2),
+                ),
+                width,
+            ));
+            lines.push(Line::default());
+            lines.extend(wrap_line(
+                &Line::from(
+                    Span::raw("Rhema Code works better with:")
+                        .fg(theme.text)
+                        .bold(),
+                ),
+                width,
+            ));
+            lines.push(Line::default());
+            lines.extend(wrap_line(
+                &Line::from(
                     Span::raw(
-                        "It covers the default profile, a provider login, a model, \
-                         the colors, and the skills rhema ships with. Everything \
-                         is revisitable later in /settings.",
+                        "- modern terminals, like Ghostty, Kitty, Konsole, WezTerm, \
+                         Rio, iTerm2, or any libghostty-based terminal (Rex, \
+                         Herdr, Monstar...)",
+                    )
+                    .fg(theme.text2),
+                ),
+                width,
+            ));
+            lines.extend(wrap_line(
+                &Line::from(
+                    Span::raw(
+                        "- nerd fonts, like Fira Code, JetBrains Mono, Hack, \
+                         Cascadia Code, Meslo... (Nerd Font variant)",
+                    )
+                    .fg(theme.text2),
+                ),
+                width,
+            ));
+            lines.push(Line::default());
+            lines.extend(wrap_line(
+                &Line::from(
+                    Span::raw(
+                        "Please use Rhema Code in a modern terminal with a nerd \
+                         font for the best experience.",
                     )
                     .fg(theme.text2),
                 ),

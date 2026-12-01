@@ -1023,6 +1023,13 @@ fn the_wizard_renders_its_rail_and_welcome() {
     assert!(text.contains("This step by step"), "{text}");
     assert!(text.contains("Press Enter"), "{text}");
     assert!(text.contains("later in /settings"));
+    assert!(text.contains("works better with"), "{text}");
+    assert!(text.contains("Ghostty"), "{text}");
+    assert!(text.contains("libghostty"), "{text}");
+    assert!(text.contains("nerd fonts"), "{text}");
+    assert!(text.contains("Fira Code"), "{text}");
+    assert!(text.contains("Nerd Font variant"), "{text}");
+    assert!(text.contains("best experience"), "{text}");
     assert!(
         !logo_rect.is_some(),
         "no graphics protocol under TestBackend: {logo_rect:?}"
