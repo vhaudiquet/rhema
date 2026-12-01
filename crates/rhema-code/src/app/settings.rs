@@ -1073,11 +1073,18 @@ impl App {
     /// the theme toggle.
     pub(crate) fn toggle_icons(&mut self) {
         let nerd = self.options.icons != crate::icons::Flavor::Nerd;
-        let flavor = if nerd {
+        self.set_icons(if nerd {
             crate::icons::Flavor::Nerd
         } else {
             crate::icons::Flavor::Unicode
-        };
+        });
+    }
+
+    /// Applies the footer's icon flavor and persists the choice, live
+    /// like the palette rows: the onboarding's Icons step lands here
+    /// while its rows move, `/settings`' toggle flips through it.
+    pub(crate) fn set_icons(&mut self, flavor: crate::icons::Flavor) {
+        let nerd = flavor == crate::icons::Flavor::Nerd;
         self.options.icons = flavor;
         self.icons = flavor.set();
         self.config.icons = Some(if nerd { "nerd" } else { "unicode" }.to_owned());

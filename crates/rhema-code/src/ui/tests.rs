@@ -1039,6 +1039,74 @@ fn the_wizard_renders_its_rail_and_welcome() {
         !logo_rect.is_some(),
         "no graphics protocol under TestBackend: {logo_rect:?}"
     );
+}
+
+/// The Icons step draws both sets' badges in place, the one honest
+/// test of the terminal's font: the nerd row carries the FA glyphs,
+/// the unicode row the everywhere-safe ones.
+#[test]
+fn the_icons_step_draws_both_sets_in_place() {
+    let mut wizard = crate::onboarding::OnboardingScreen::new(
+        Vec::new(),
+        "personal".into(),
+        rhema_config::Settings::default().profiles,
+        false,
+        rhema_config::Profile::default(),
+    );
+    wizard.go(crate::onboarding::OnboardingStep::Icons);
+    let mut logo_rect = None;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_onboarding(
+                frame,
+                &wizard,
+                &crate::icons::NERD,
+                &DARK,
+                &mut logo_rect,
+                &mut Vec::new(),
+            )
+        })
+        .unwrap();
+    let text: String = (0..30)
+        .map(|y| {
+            (0..100)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Icons"), "{text}");
+    assert!(text.contains("Nerd Font"), "{text}");
+    assert!(text.contains("Unicode"), "{text}");
+    // The nerd row draws the nerd set (the lightbulb), the unicode row
+    // its asterism.
+    assert!(text.contains('\u{f0eb}'), "the nerd preview: {text}");
+    assert!(text.contains('\u{2042}'), "the unicode preview: {text}");
+    // The advice, the step's whole reason: boxes mean install a nerd
+    // font, Unicode is the fallback that renders anywhere.
+    assert!(text.contains("read as boxes"), "{text}");
+    assert!(text.contains("nerd font"), "{text}");
+    assert!(text.contains("Unicode renders"), "{text}");
+    // The names share one column and the previews start together, so
+    // the eye compares sets, not indents.
+    let x_of = |needle: &str| {
+        for y in 0..30 {
+            for x in 0..100 {
+                if terminal.backend().buffer()[(x, y)].symbol() == needle {
+                    return Some(x);
+                }
+            }
+        }
+        None
+    };
+    let nerd_x = x_of("\u{f0eb}").expect("the nerd preview on its row");
+    let unicode_x = x_of("\u{2042}").expect("the unicode preview on its row");
+    assert_eq!(nerd_x, unicode_x, "the previews align: {text}");
+}
+
+#[test]
+fn the_skills_step_carries_the_license_line() {
     // The skills step carries the license line, dimmer than the
     // description (same tone, dim modifier).
     let mut wizard = crate::onboarding::OnboardingScreen::new(
@@ -1055,6 +1123,7 @@ fn the_wizard_renders_its_rail_and_welcome() {
         rhema_config::Profile::default(),
     );
     wizard.go(crate::onboarding::OnboardingStep::Skills);
+    let mut logo_rect = None;
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal
         .draw(|frame| {
@@ -1125,7 +1194,7 @@ fn the_rail_checks_passed_steps_and_marks_the_current_one() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("Step 3 of 7"), "{text}");
+    assert!(text.contains("Step 3 of 8"), "{text}");
     assert!(text.contains("✓ Welcome"), "{text}");
     assert!(text.contains("✓ Profile"), "{text}");
     assert!(text.contains("● Provider"), "{text}");

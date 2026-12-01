@@ -5697,6 +5697,39 @@ fn settings_toggles_the_icon_flavor_and_persists_it() {
 }
 
 #[test]
+fn the_wizard_s_icon_rows_apply_and_persist_the_flavor() {
+    let mut h = wizard_harness();
+    h.app.on_key(key(KeyCode::Enter)); // welcome -> profile
+    h.app.on_key(key(KeyCode::Enter)); // keep personal -> login
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Enter)); // skip -> Colors
+    h.app.on_key(key(KeyCode::Enter)); // Colors -> Icons
+    let Screen::Onboarding(wizard) = &h.app.screen else {
+        panic!("expected the wizard");
+    };
+    assert_eq!(wizard.step, crate::onboarding::OnboardingStep::Icons);
+
+    // Moving to the unicode row applies the flavor live and stores it.
+    h.app.on_key(key(KeyCode::Down));
+    assert_eq!(h.app.options.icons, crate::icons::Flavor::Unicode);
+    assert!(std::ptr::eq(
+        h.app.icons,
+        crate::icons::Flavor::Unicode.set()
+    ));
+    assert_eq!(h.store.load().unwrap().icons.as_deref(), Some("unicode"));
+    // Back up restores the default set.
+    h.app.on_key(key(KeyCode::Up));
+    assert_eq!(h.app.options.icons, crate::icons::Flavor::Nerd);
+    assert_eq!(h.store.load().unwrap().icons.as_deref(), Some("nerd"));
+    // Enter keeps the choice and moves on.
+    h.app.on_key(key(KeyCode::Enter));
+    let Screen::Onboarding(wizard) = &h.app.screen else {
+        panic!("expected the wizard");
+    };
+    assert_eq!(wizard.step, crate::onboarding::OnboardingStep::Skills);
+}
+
+#[test]
 fn export_skips_a_session_with_nothing_to_resume() {
     // A fresh session saves nothing: there is no conversation.
     let h = harness(None, None, Session::default());
@@ -6357,7 +6390,8 @@ fn the_wizard_walks_skip_to_finish_and_marks_the_config_onboarded() {
     };
     assert_eq!(wizard.step, crate::onboarding::OnboardingStep::Appearance);
 
-    // Colors -> Skills -> Finish -> chat.
+    // Colors -> Icons -> Skills -> Finish -> chat.
+    h.app.on_key(key(KeyCode::Enter));
     h.app.on_key(key(KeyCode::Enter));
     h.app.on_key(key(KeyCode::Enter));
     h.app.on_key(key(KeyCode::Enter));

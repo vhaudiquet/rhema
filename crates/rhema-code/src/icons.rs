@@ -67,8 +67,11 @@ pub const NERD: Icons = Icons {
 };
 
 /// Which flavor the footer draws with. Nerd is the default: the
-/// footer's glyphs are picked for it, and a terminal without a Nerd
-/// font set flips the config to `unicode`.
+/// footer's glyphs are picked for it. The choice is the user's, made
+/// by eye at the onboarding's Icons step (both sets drawn side by
+/// side, a flavor whose glyphs read as tofu says so on the spot) and
+/// revisited in `/settings`; nothing here guesses at the terminal's
+/// font, which no terminal reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum Flavor {
     /// Plain Unicode; renders everywhere.
@@ -79,6 +82,10 @@ pub enum Flavor {
 }
 
 impl Flavor {
+    /// Both flavors, onboarding row order: Nerd first, the default the
+    /// wizard opens on, Unicode the fallback beneath it.
+    pub const ALL: &'static [Flavor] = &[Flavor::Nerd, Flavor::Unicode];
+
     /// Parses a flavor name; `None` for anything else.
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_lowercase().as_str() {
@@ -129,6 +136,11 @@ mod tests {
         // Out-of-range fractions degrade to the emptiest glyph.
         assert_eq!(unicode_gauge(-1.0), "◔");
         assert_eq!(unicode_gauge(f64::NAN), "◔");
+    }
+
+    #[test]
+    fn the_row_order_leads_with_the_default() {
+        assert_eq!(Flavor::ALL, &[Flavor::Nerd, Flavor::Unicode]);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! profiles, or a new one), a provider login (the settings'
 //! add-instance dialog reused inline), a model pick from the fresh
 //! login's catalog, the color palette (applied live as the rows move),
+//! the icon flavor (both sets drawn in the body, the rows apply live),
 //! the bundled skills' on/off toggles, and a finish step that points at
 //! `/settings`. Steps that need the app, creating or selecting a
 //! profile, validating a credential, persisting a model choice,
@@ -34,6 +35,10 @@ pub enum OnboardingStep {
     Model,
     /// The color palette, previewed live.
     Appearance,
+    /// The footer's icon flavor, both sets drawn in place: the rows
+    /// apply live, and a flavor whose glyphs read as boxes without the
+    /// font behind them tells the user so by looking.
+    Icons,
     /// The bundled skills' on/off toggles.
     Skills,
     /// The summary and the way into `/settings`.
@@ -48,6 +53,7 @@ impl OnboardingStep {
         OnboardingStep::Login,
         OnboardingStep::Model,
         OnboardingStep::Appearance,
+        OnboardingStep::Icons,
         OnboardingStep::Skills,
         OnboardingStep::Finish,
     ];
@@ -60,6 +66,7 @@ impl OnboardingStep {
             OnboardingStep::Login => "Provider",
             OnboardingStep::Model => "Model",
             OnboardingStep::Appearance => "Colors",
+            OnboardingStep::Icons => "Icons",
             OnboardingStep::Skills => "Skills",
             OnboardingStep::Finish => "Finish",
         }
@@ -102,6 +109,8 @@ pub enum OnboardingAction {
     ToggleSkill(String),
     /// A palette row was moved onto: apply it live.
     SetPalette(crate::palette::Palette),
+    /// An icon row was moved onto: apply the flavor live.
+    SetIcons(crate::icons::Flavor),
     /// The profile step selected an existing profile as the default.
     SelectProfile(String),
     /// The add-a-profile input submitted a fresh name: create it and
@@ -236,6 +245,7 @@ impl OnboardingScreen {
                 }
             }
             OnboardingStep::Appearance => crate::palette::Palette::ALL.len(),
+            OnboardingStep::Icons => crate::icons::Flavor::ALL.len(),
             OnboardingStep::Skills => self.skills.len(),
         }
     }
@@ -308,6 +318,7 @@ impl OnboardingScreen {
             OnboardingStep::Login => self.handle_login_key(key),
             OnboardingStep::Model => self.handle_model_key(key),
             OnboardingStep::Appearance => self.handle_appearance_key(key),
+            OnboardingStep::Icons => self.handle_icons_key(key),
             OnboardingStep::Skills => self.handle_skills_key(key),
             OnboardingStep::Finish => match key.code {
                 KeyCode::Enter => OnboardingAction::Complete,
@@ -422,11 +433,33 @@ impl OnboardingScreen {
                 OnboardingAction::SetPalette(all[self.row.min(all.len() - 1)])
             }
             KeyCode::Enter => {
-                self.go(OnboardingStep::Skills);
+                self.go(OnboardingStep::Icons);
                 OnboardingAction::None
             }
             KeyCode::Esc => {
                 self.go(OnboardingStep::Model);
+                OnboardingAction::None
+            }
+            _ => OnboardingAction::None,
+        }
+    }
+
+    /// The icon rows: moving selects and applies the flavor live, the
+    /// footer redraws in the picked set at once; Enter keeps the choice
+    /// and moves on.
+    fn handle_icons_key(&mut self, key: KeyEvent) -> OnboardingAction {
+        let all = crate::icons::Flavor::ALL;
+        match key.code {
+            KeyCode::Up | KeyCode::Down => {
+                self.move_row(key.code == KeyCode::Down);
+                OnboardingAction::SetIcons(all[self.row.min(all.len() - 1)])
+            }
+            KeyCode::Enter => {
+                self.go(OnboardingStep::Skills);
+                OnboardingAction::None
+            }
+            KeyCode::Esc => {
+                self.go(OnboardingStep::Appearance);
                 OnboardingAction::None
             }
             _ => OnboardingAction::None,
@@ -450,7 +483,7 @@ impl OnboardingScreen {
                 OnboardingAction::None
             }
             KeyCode::Esc => {
-                self.go(OnboardingStep::Appearance);
+                self.go(OnboardingStep::Icons);
                 OnboardingAction::None
             }
             _ => OnboardingAction::None,
@@ -515,9 +548,40 @@ mod tests {
             OnboardingAction::None
         );
         assert_eq!(screen.step, OnboardingStep::Appearance);
-        // Esc walks back one step at a time.
+        // Esc walks back one step at a time; Icons sits ahead of
+        // Colors, not behind it.
         assert_eq!(screen.handle_key(key(KeyCode::Esc)), OnboardingAction::None);
         assert_eq!(screen.step, OnboardingStep::Model);
+    }
+
+    #[test]
+    fn the_icons_step_applies_live_and_walks_through() {
+        let mut screen = wizard();
+        screen.go(OnboardingStep::Icons);
+        assert_eq!(screen.row_count(), crate::icons::Flavor::ALL.len());
+        // The rows apply the flavor as they move, the same live preview
+        // the palette rows give.
+        assert_eq!(
+            screen.handle_key(key(KeyCode::Down)),
+            OnboardingAction::SetIcons(crate::icons::Flavor::Unicode)
+        );
+        assert_eq!(screen.row, 1);
+        assert_eq!(
+            screen.handle_key(key(KeyCode::Up)),
+            OnboardingAction::SetIcons(crate::icons::Flavor::Nerd)
+        );
+        // Wrapping from the top lands back on the fallback set.
+        screen.handle_key(key(KeyCode::Up));
+        assert_eq!(screen.row, 1);
+        // Esc walks back to Colors, Enter walks on to Skills.
+        assert_eq!(screen.handle_key(key(KeyCode::Esc)), OnboardingAction::None);
+        assert_eq!(screen.step, OnboardingStep::Appearance);
+        screen.go(OnboardingStep::Icons);
+        assert_eq!(
+            screen.handle_key(key(KeyCode::Enter)),
+            OnboardingAction::None
+        );
+        assert_eq!(screen.step, OnboardingStep::Skills);
     }
 
     #[test]

@@ -757,6 +757,10 @@ impl App {
                 self.set_palette(palette);
                 Vec::new()
             }
+            OnboardingAction::SetIcons(flavor) => {
+                self.set_icons(flavor);
+                Vec::new()
+            }
             OnboardingAction::SelectProfile(name) => self.select_onboarding_profile(&name),
             OnboardingAction::CreateProfile(name) => self.create_onboarding_profile(&name),
             OnboardingAction::Complete => {

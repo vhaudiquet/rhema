@@ -526,6 +526,73 @@ pub(crate) fn onboarding_body(
             ));
             footer("↑↓ preview · enter continue · esc back")
         }
+        Step::Icons => {
+            title("Icons", &mut lines);
+            // Each row draws its own set's badges: the footer's glyphs
+            // right where the choice is made, so the terminal's font
+            // answers by rendering, the one honest test there is. A
+            // flavor without the font behind it reads as boxes here.
+            // The names share one column, the previews start together,
+            // so the eye compares sets, not indents.
+            let label = |flavor: &crate::icons::Flavor| match flavor {
+                crate::icons::Flavor::Nerd => "Nerd Font",
+                crate::icons::Flavor::Unicode => "Unicode",
+            };
+            let label_width = crate::icons::Flavor::ALL
+                .iter()
+                .map(|flavor| label(flavor).chars().count())
+                .max()
+                .unwrap_or(0);
+            for (index, flavor) in crate::icons::Flavor::ALL.iter().enumerate() {
+                let selected = index == wizard.row;
+                let set = flavor.set();
+                let preview = [
+                    set.thinking,
+                    (set.context)(0.5),
+                    set.folder,
+                    set.allowance,
+                    set.settings,
+                    set.robot,
+                    set.jobs,
+                    set.vision,
+                    set.sandbox,
+                ]
+                .join("  ");
+                let line = Line::from(vec![
+                    super::chrome::marker(selected, theme),
+                    Span::raw(format!("{:<width$}", label(flavor), width = label_width))
+                        .fg(if selected { theme.text } else { theme.text2 }),
+                    Span::raw(format!("  {preview}")).fg(theme.text3),
+                ]);
+                lines.push(if selected {
+                    line.style(Style::default().bg(theme.elevated))
+                } else {
+                    line
+                });
+            }
+            lines.push(Line::default());
+            lines.extend(wrap_line(
+                &Line::from(
+                    Span::raw(
+                        "If the nerd glyphs read as boxes, install and set a \
+                         nerd font in your terminal",
+                    )
+                    .fg(theme.text2),
+                ),
+                width,
+            ));
+            lines.extend(wrap_line(
+                &Line::from(
+                    Span::raw(
+                        "Where a nerd font is not possible, Unicode renders \
+                         in any terminal",
+                    )
+                    .fg(theme.text2),
+                ),
+                width,
+            ));
+            footer("↑↓ preview · enter continue · esc back")
+        }
         Step::Skills => {
             title("Bundled skills", &mut lines);
             if wizard.skills.is_empty() {
