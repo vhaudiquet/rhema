@@ -1030,6 +1030,11 @@ fn the_wizard_renders_its_rail_and_welcome() {
     assert!(text.contains("Fira Code"), "{text}");
     assert!(text.contains("Nerd Font variant"), "{text}");
     assert!(text.contains("best experience"), "{text}");
+    // The bold call to action sits below the advisory block, the last
+    // sentence of the step.
+    let advisory = text.find("best experience").unwrap();
+    let cta = text.find("Press Enter").unwrap();
+    assert!(advisory < cta, "{text}");
     assert!(
         !logo_rect.is_some(),
         "no graphics protocol under TestBackend: {logo_rect:?}"

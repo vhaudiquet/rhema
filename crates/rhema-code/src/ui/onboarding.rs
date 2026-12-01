@@ -245,7 +245,7 @@ pub(crate) fn onboarding_body(
                 &Line::from(
                     Span::raw(
                         "This step by step assistant will help you configure \
-                         Rhema Code. Press Enter to continue.",
+                         Rhema Code.",
                     )
                     .fg(theme.text)
                     .bold(),
@@ -261,11 +261,7 @@ pub(crate) fn onboarding_body(
             ));
             lines.push(Line::default());
             lines.extend(wrap_line(
-                &Line::from(
-                    Span::raw("Rhema Code works better with:")
-                        .fg(theme.text)
-                        .bold(),
-                ),
+                &Line::from(Span::raw("Rhema Code works better with:").fg(theme.text2)),
                 width,
             ));
             lines.push(Line::default());
@@ -299,6 +295,11 @@ pub(crate) fn onboarding_body(
                     )
                     .fg(theme.text2),
                 ),
+                width,
+            ));
+            lines.push(Line::default());
+            lines.extend(wrap_line(
+                &Line::from(Span::raw("Press Enter to continue.").fg(theme.text).bold()),
                 width,
             ));
             footer("enter start · esc quit")
