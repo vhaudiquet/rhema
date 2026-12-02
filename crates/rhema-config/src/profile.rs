@@ -290,6 +290,14 @@ impl Profile {
             .map(|(name, instance)| (name.as_str(), instance))
     }
 
+    /// The `bwrap` posture the section itself names, for a profile
+    /// that stores `kind: bwrap` with no instance selected. The active
+    /// instance's own block, when one is selected, is the caller's to
+    /// read from [`Self::sandbox_instance_for`].
+    pub fn sandbox_bwrap(&self) -> Option<&crate::BwrapSettings> {
+        self.sandbox.as_ref()?.bwrap.as_ref()
+    }
+
     /// Inserts or replaces the named sandbox instance. The caller
     /// keeps `sandbox.kind`/`sandbox.active` coherent, a new active
     /// instance must be of the stored kind.

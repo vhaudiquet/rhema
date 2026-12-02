@@ -2,10 +2,8 @@
 
 use super::*;
 
-/// One row of the settings Sandbox page: one kind of the v1 set, its
-/// stored fact, and the marks. One instance per kind, the profile's
-/// `sandbox` section holds a single set of fields, so adding an
-/// instance of a kind means filling that kind's field.
+/// One row of the settings Sandbox page: one instance, its stored
+/// fact, a description of what it does, and the marks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxRow<'a> {
     /// The instance's name, `local` for the host's own row, empty on
@@ -13,14 +11,20 @@ pub struct SandboxRow<'a> {
     pub name: &'a str,
     /// The kind the instance runs: `local` on the host's own row.
     pub kind: crate::args::SandboxChoice,
-    /// What the kind execs in, the container, the LXD instance, the
+    /// What the kind execs in: the container, the LXD instance, the
     /// host, the url, or the hint naming what the add flow asks for.
     pub detail: String,
+    /// What the instance does, and what it prevents, in the page's
+    /// second line.
+    pub description: String,
+    /// Whether this row is the kind's own default, not a stored
+    /// instance: `local`, and the pinned `bubblewrap` row. The row
+    /// runs the kind with the built-in posture; removing it is not a
+    /// thing, there is nothing stored to remove.
+    pub built_in: bool,
     /// Whether this machine offered the kind at the startup probe
     /// (`local` always).
     pub offered: bool,
-    /// Whether this workspace last ran `bash` under this kind.
-    pub remembered: bool,
     /// Whether this session's `bash` currently runs under this kind.
     pub active: bool,
     /// Whether this is the add-a-new-instance row.
@@ -32,52 +36,168 @@ pub struct SandboxRow<'a> {
 pub enum SandboxDialogAction {
     /// Nothing to do.
     None,
-    /// Enter accepted the kind's value: the app stores the instance.
+    /// Enter accepted the choice: the app stores the instance.
     Submit,
-    /// Esc left the dialog (from the kind list).
+    /// Esc left the dialog from the kind list.
     Close,
 }
 
-/// The kinds the Sandbox page lists, in the spec's canonical order.
-/// The ready set only: `docker`, `lxd`, `ecrou`. ssh is not a ready
-/// feature, it has no carry story for the working tree yet, so it
-/// stays out of sight here and remains a config-file citizen: store
-/// its section in `config.yaml` and `/sandbox ssh` runs it when
-/// offered. The kinds the add dialog offers: the page's kinds minus
-/// `local`, the local instance exists by doing nothing.
-pub const SANDBOX_ADD_KINDS: &[crate::args::SandboxChoice] = &[
-    crate::args::SandboxChoice::Docker,
-    crate::args::SandboxChoice::Lxd,
-    crate::args::SandboxChoice::Ecrou,
+/// One row of the add dialog's kind list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxAddOption {
+    /// The kind the new instance runs.
+    pub kind: crate::args::SandboxChoice,
+    /// The row's label.
+    pub label: &'static str,
+    /// The name stem a new instance takes, first free (`bwrap-2`
+    /// once taken).
+    pub stem: &'static str,
+    /// What the row stores, one line.
+    pub detail: &'static str,
+}
+
+/// The add dialog's rows: the page's ready set, in the spec's
+/// canonical order. Bubblewrap continues to its posture form; ssh is
+/// not a ready feature, it stays a config-file citizen.
+pub const SANDBOX_ADD_OPTIONS: &[SandboxAddOption] = &[
+    SandboxAddOption {
+        kind: crate::args::SandboxChoice::Bwrap,
+        label: "bubblewrap",
+        stem: "bwrap",
+        detail: "namespaces, then choose the host mount",
+    },
+    SandboxAddOption {
+        kind: crate::args::SandboxChoice::Docker,
+        label: "docker",
+        stem: "docker",
+        detail: "a container, named after this workspace",
+    },
+    SandboxAddOption {
+        kind: crate::args::SandboxChoice::Lxd,
+        label: "lxd",
+        stem: "lxd",
+        detail: "an LXD instance, named after this workspace",
+    },
+    SandboxAddOption {
+        kind: crate::args::SandboxChoice::Ecrou,
+        label: "ecrou",
+        stem: "ecrou",
+        detail: "a microVM per command, named per workspace",
+    },
 ];
 
-/// The pop-in dialog over the Sandbox page: pick the kind and be
-/// done. No target is asked, the concrete name is the workspace's
-/// to set, derived at assembly time and stable across sessions, so
-/// the stored instance is "docker for whatever workspace I am in".
-/// Naming an existing instance, pinning a container, an LXD VM, a
-/// host, is config.yaml's edit. Storing is the app's; the dialog
-/// collects nothing else.
+/// Which page of the dialog is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxDialogStage {
+    /// The kind list.
+    #[default]
+    Kind,
+    /// The bubblewrap posture form.
+    Bwrap,
+}
+
+/// The posture form's Ok row among the selectable rows: host access,
+/// network, then Ok.
+pub const BWRAP_OK_ROW: usize = 2;
+
+/// The Ok button's screen row inside the form body: the two parameter
+/// rows and a gap above it.
+pub const BWRAP_OK_SCREEN_ROW: u16 = BWRAP_OK_ROW as u16 + 1;
+
+/// The posture form's body height: the Ok row, a gap below it, and the
+/// footer row.
+pub const BWRAP_FORM_ROWS: u16 = BWRAP_OK_SCREEN_ROW + 2;
+
+/// The kind list's body height: its rows and a gap before the footer.
+pub const KIND_FORM_ROWS: u16 = SANDBOX_ADD_OPTIONS.len() as u16 + 1;
+
+/// The bubblewrap posture the form collects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxPosture {
+    /// How much of the host the sandbox maps.
+    pub host: rhema_sandbox_bwrap::HostAccess,
+    /// Whether the host network is shared.
+    pub network: bool,
+}
+
+impl Default for SandboxPosture {
+    fn default() -> Self {
+        Self {
+            host: rhema_sandbox_bwrap::HostAccess::ReadOnly,
+            network: true,
+        }
+    }
+}
+
+/// The instance the dialog would store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxAddChoice {
+    /// The kind the new instance runs.
+    pub kind: crate::args::SandboxChoice,
+    /// The name stem, first free.
+    pub stem: &'static str,
+    /// The bubblewrap posture, when the kind is bubblewrap.
+    pub bwrap: Option<(rhema_sandbox_bwrap::HostAccess, bool)>,
+}
+
+/// The pop-in dialog over the Sandbox page: pick a kind, then, for
+/// bubblewrap, its posture. No target is asked, the concrete name is
+/// the workspace's to set, derived at assembly time and stable across
+/// sessions, so the stored instance is "docker for whatever workspace
+/// I am in". Naming an existing instance, pinning a container, an LXD
+/// VM, a host, is config.yaml's edit. Storing is the app's; the dialog
+/// collects the kind and the bubblewrap posture.
 #[derive(Debug)]
 pub struct AddSandboxDialog {
-    /// The highlighted row of the kind list.
+    /// The kind list or the posture form.
+    pub stage: SandboxDialogStage,
+    /// The highlighted kind or form row.
     pub selected: usize,
+    /// The bubblewrap posture the form is building.
+    pub posture: SandboxPosture,
+    /// The kind the form is building, bubblewrap by construction.
+    kind: crate::args::SandboxChoice,
 }
 
 impl AddSandboxDialog {
     /// A dialog at the kind list.
     pub fn new() -> Self {
-        Self { selected: 0 }
+        Self {
+            stage: SandboxDialogStage::Kind,
+            selected: 0,
+            posture: SandboxPosture::default(),
+            kind: SANDBOX_ADD_OPTIONS[0].kind,
+        }
+    }
+
+    /// The option the highlighted kind row stands for.
+    pub fn selected_option(&self) -> &'static SandboxAddOption {
+        &SANDBOX_ADD_OPTIONS[self.selected.min(SANDBOX_ADD_OPTIONS.len() - 1)]
     }
 
     /// The kind the highlighted row stands for.
     pub fn selected_kind(&self) -> crate::args::SandboxChoice {
-        SANDBOX_ADD_KINDS[self.selected.min(SANDBOX_ADD_KINDS.len() - 1)]
+        self.selected_option().kind
     }
 
-    /// The accepted kind; the app calls this on the Submit action.
-    pub fn picked(&self) -> crate::args::SandboxChoice {
-        self.selected_kind()
+    /// The accepted instance; the app calls this on the Submit action.
+    pub fn picked(&self) -> SandboxAddChoice {
+        let kind = if self.stage == SandboxDialogStage::Bwrap {
+            self.kind
+        } else {
+            self.selected_kind()
+        };
+        let option = SANDBOX_ADD_OPTIONS
+            .iter()
+            .find(|option| option.kind == kind)
+            .unwrap_or(&SANDBOX_ADD_OPTIONS[0]);
+        let bwrap = (kind == crate::args::SandboxChoice::Bwrap)
+            .then_some((self.posture.host, self.posture.network));
+        SandboxAddChoice {
+            kind,
+            stem: option.stem,
+            bwrap,
+        }
     }
 
     /// Handles one keypress.
@@ -85,19 +205,86 @@ impl AddSandboxDialog {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return SandboxDialogAction::None;
         }
-        match key.code {
-            KeyCode::Down => {
-                self.selected = (self.selected + 1).min(SANDBOX_ADD_KINDS.len() - 1);
-                SandboxDialogAction::None
-            }
-            KeyCode::Up => {
-                self.selected = self.selected.saturating_sub(1);
-                SandboxDialogAction::None
-            }
-            KeyCode::Enter => SandboxDialogAction::Submit,
-            KeyCode::Esc => SandboxDialogAction::Close,
-            _ => SandboxDialogAction::None,
+        match self.stage {
+            SandboxDialogStage::Kind => match key.code {
+                KeyCode::Down => {
+                    self.selected = (self.selected + 1).min(SANDBOX_ADD_OPTIONS.len() - 1);
+                    SandboxDialogAction::None
+                }
+                KeyCode::Up => {
+                    self.selected = self.selected.saturating_sub(1);
+                    SandboxDialogAction::None
+                }
+                KeyCode::Enter => {
+                    if self.selected_kind() == crate::args::SandboxChoice::Bwrap {
+                        self.kind = crate::args::SandboxChoice::Bwrap;
+                        self.stage = SandboxDialogStage::Bwrap;
+                        self.selected = 0;
+                        SandboxDialogAction::None
+                    } else {
+                        SandboxDialogAction::Submit
+                    }
+                }
+                KeyCode::Esc => SandboxDialogAction::Close,
+                _ => SandboxDialogAction::None,
+            },
+            SandboxDialogStage::Bwrap => match key.code {
+                KeyCode::Down => {
+                    self.selected = (self.selected + 1).min(BWRAP_OK_ROW);
+                    SandboxDialogAction::None
+                }
+                KeyCode::Up => {
+                    self.selected = self.selected.saturating_sub(1);
+                    SandboxDialogAction::None
+                }
+                KeyCode::Left | KeyCode::Right => {
+                    let forward = key.code == KeyCode::Right;
+                    match self.selected {
+                        0 => self.posture.host = cycle_host(self.posture.host, forward),
+                        1 => self.posture.network = !self.posture.network,
+                        _ => {}
+                    }
+                    SandboxDialogAction::None
+                }
+                KeyCode::Enter => match self.selected {
+                    0 => {
+                        self.posture.host = cycle_host(self.posture.host, true);
+                        SandboxDialogAction::None
+                    }
+                    1 => {
+                        self.posture.network = !self.posture.network;
+                        SandboxDialogAction::None
+                    }
+                    _ => SandboxDialogAction::Submit,
+                },
+                KeyCode::Esc => {
+                    self.stage = SandboxDialogStage::Kind;
+                    self.selected = SANDBOX_ADD_OPTIONS
+                        .iter()
+                        .position(|option| option.kind == crate::args::SandboxChoice::Bwrap)
+                        .unwrap_or(0);
+                    SandboxDialogAction::None
+                }
+                _ => SandboxDialogAction::None,
+            },
         }
+    }
+}
+
+/// Steps the host access around the three postures. Left and right walk
+/// the same ring in opposite directions.
+fn cycle_host(
+    host: rhema_sandbox_bwrap::HostAccess,
+    forward: bool,
+) -> rhema_sandbox_bwrap::HostAccess {
+    use rhema_sandbox_bwrap::HostAccess;
+    match (host, forward) {
+        (HostAccess::None, true) => HostAccess::ReadOnly,
+        (HostAccess::ReadOnly, true) => HostAccess::ReadWrite,
+        (HostAccess::ReadWrite, true) => HostAccess::None,
+        (HostAccess::None, false) => HostAccess::ReadWrite,
+        (HostAccess::ReadOnly, false) => HostAccess::None,
+        (HostAccess::ReadWrite, false) => HostAccess::ReadOnly,
     }
 }
 

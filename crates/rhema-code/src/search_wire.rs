@@ -439,6 +439,7 @@ mod sandbox_tests {
         let sandboxed = Sandboxed {
             choice: SandboxChoice::Docker,
             target: "test".to_owned(),
+            label: "test".to_owned(),
             tools: Arc::new(ShellTools::new("/workspace")),
             workspace: "/workspace".to_owned(),
             skills: Vec::new(),
@@ -478,6 +479,7 @@ mod sandbox_tests {
         Sandboxed {
             choice: SandboxChoice::Ssh,
             target: "deploy@box".to_owned(),
+            label: "deploy@box".to_owned(),
             tools: Arc::new(ShellTools::new("/workspace")),
             workspace: "/workspace".to_owned(),
             skills: Vec::new(),

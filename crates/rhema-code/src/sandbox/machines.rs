@@ -26,6 +26,9 @@ const ECROU_PROBE_BUDGET: Duration = Duration::from_secs(5);
 /// alone, without paying for the CLI probes again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SandboxMachines {
+    /// `bwrap` built a real sandbox within the budget: the binary, the
+    /// user-namespace policy, and the mount setup all answered.
+    pub bwrap: bool,
     /// `docker info` answered within the budget.
     pub docker: bool,
     /// `lxc info` answered within the budget.
@@ -38,12 +41,13 @@ pub struct SandboxMachines {
 }
 
 impl SandboxMachines {
-    /// Probes this machine: one `docker info` run, one `lxc info` run,
-    /// one `ecrou probe` run, one `PATH` scan for `ssh`. Bounded work,
-    /// each CLI probe at most its budget, so startup waits seconds,
-    /// never minutes.
+    /// Probes this machine: one real `bwrap` sandbox, one `docker info`
+    /// run, one `lxc info` run, one `ecrou probe` run, one `PATH` scan
+    /// for `ssh`. Bounded work, each probe at most its budget, so
+    /// startup waits seconds, never minutes.
     pub fn probe() -> Self {
         Self {
+            bwrap: bwrap_answers(),
             docker: docker_info_answers(),
             lxd: lxd_info_answers(),
             ecrou: ecrou_probe_answers(),
@@ -55,7 +59,14 @@ impl SandboxMachines {
     /// the machine answers as they stand, and `ssh` only when the
     /// profile's own `sandbox` section names a host.
     pub fn offered_for(self, profile: &Profile) -> SandboxAvailability {
-        SandboxAvailability::from_parts(self.docker, self.lxd, self.ecrou, self.ssh, profile)
+        SandboxAvailability::from_parts(
+            self.bwrap,
+            self.docker,
+            self.lxd,
+            self.ecrou,
+            self.ssh,
+            profile,
+        )
     }
 }
 
@@ -65,6 +76,8 @@ impl SandboxMachines {
 /// is always offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SandboxAvailability {
+    /// `bwrap` built a real sandbox within the budget.
+    pub bwrap: bool,
     /// `docker info` answered within the budget.
     pub docker: bool,
     /// `lxc info` answered within the budget.
@@ -81,6 +94,7 @@ impl SandboxAvailability {
     /// the probe path goes through. `ssh` is offered only when the
     /// binary exists AND the profile names a host.
     pub(crate) fn from_parts(
+        bwrap_answers: bool,
         docker_answers: bool,
         lxd_answers: bool,
         ecrou_answers: bool,
@@ -88,6 +102,7 @@ impl SandboxAvailability {
         profile: &Profile,
     ) -> Self {
         Self {
+            bwrap: bwrap_answers,
             docker: docker_answers,
             lxd: lxd_answers,
             ecrou: ecrou_answers,
@@ -100,6 +115,7 @@ impl SandboxAvailability {
     pub fn offers(self, choice: SandboxChoice) -> bool {
         match choice {
             SandboxChoice::Local => true,
+            SandboxChoice::Bwrap => self.bwrap,
             SandboxChoice::Docker => self.docker,
             SandboxChoice::Lxd => self.lxd,
             SandboxChoice::Ecrou => self.ecrou,
@@ -112,6 +128,7 @@ impl SandboxAvailability {
     pub fn offered(self) -> Vec<SandboxChoice> {
         [
             SandboxChoice::Local,
+            SandboxChoice::Bwrap,
             SandboxChoice::Docker,
             SandboxChoice::Lxd,
             SandboxChoice::Ecrou,
@@ -121,6 +138,14 @@ impl SandboxAvailability {
         .filter(|choice| self.offers(*choice))
         .collect()
     }
+}
+
+/// Whether `bwrap` can build a sandbox here: the backend's real probe,
+/// not a `--version` check, inside the startup path's patience.
+pub(crate) fn bwrap_answers() -> bool {
+    // A real one-command sandbox, not `--version`: user namespaces
+    // can be denied while the binary still answers a version check.
+    rhema_sandbox_bwrap::probe()
 }
 
 /// Whether `lxc` answers at all: `lxc info` exiting zero within the

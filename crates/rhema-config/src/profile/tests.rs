@@ -155,6 +155,7 @@ fn the_sandbox_instance_resolves_through_the_active_name_then_the_first() {
             kind: "lxd".into(),
             target: Some("dev".into()),
             vm: Some(true),
+            bwrap: None,
         },
     );
     profile.place_sandbox_instance(
@@ -163,6 +164,7 @@ fn the_sandbox_instance_resolves_through_the_active_name_then_the_first() {
             kind: "lxd".into(),
             target: Some("build".into()),
             vm: None,
+            bwrap: None,
         },
     );
     // The active pointer names the one.
@@ -199,6 +201,7 @@ fn removing_a_sandbox_instance_clears_the_active_pointer() {
             kind: "lxd".into(),
             target: Some("dev".into()),
             vm: None,
+            bwrap: None,
         },
     );
     profile.place_sandbox_instance(
@@ -207,6 +210,7 @@ fn removing_a_sandbox_instance_clears_the_active_pointer() {
             kind: "lxd".into(),
             target: Some("build".into()),
             vm: None,
+            bwrap: None,
         },
     );
     let removed = profile.remove_sandbox_instance("dev-vm").unwrap();
@@ -598,6 +602,7 @@ fn a_profile_round_trips_with_a_full_sandbox_section() {
                 active: Some("dev-vm".into()),
                 instance: Some("dev-vm".into()),
                 vm: Some(true),
+                bwrap: None,
                 image: Some("alpine:3.23".into()),
                 persist: None,
                 inject_credentials: false,
@@ -652,6 +657,7 @@ fn the_sandbox_fields_read_back_through_the_profile() {
         active: None,
         instance: Some(" dev-vm ".into()),
         vm: Some(true),
+        bwrap: None,
         image: Some(" alpine:3.23 ".into()),
         persist: None,
         inject_credentials: false,

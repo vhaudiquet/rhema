@@ -24,12 +24,15 @@ where `bash` runs.
 - `rhema-sandbox`: the seam crate of the sandbox family: the `Sandbox`
   trait and its types, the `ShellSandbox` adapter, the wire protocol, the
   HTTP client (`HttpSandbox`), the local sandbox (`LocalSandbox` over a
-  host root), `rhema-sandboxd` (the protocol served from a host), the
-  shared seeding helper, and the scripted mock.
+  host root), the bubblewrap sandbox (`BwrapSandbox`, the local process
+  body inside mount, pid, ipc, uts, and network namespaces),
+  `rhema-sandboxd` (the protocol served from a host), the shared
+  seeding helper, and the scripted mock.
 - Deployment-selected backends in the cloud frontends: a Durable Object
   or a Vercel container may run `bash` on its platform's sandbox *or* on
   any machine speaking the protocol.
-- The `rhema-code` execution choice: `local | docker | lxd | ecrou | ssh`,
+- The `rhema-code` execution choice:
+  `local | bwrap | docker | lxd | ecrou | ssh`,
   stored in config, remembered per workspace, pickable in the TUI. (The
   HTTP client stays in the family for the cloud frontends; the terminal
   frontend never offered it from its picker and no longer links it.)
@@ -183,8 +186,9 @@ third; the second is the implementation's business.
 Backends fall into two families:
 
 - **fs-sharing**, `FsRoot` plus an exec prefix: `LocalSandbox`
-  (identity prefix), a bubblewrap/nsjail variant (the wrapper as argv
-  prefix), a bind-mounted container (`docker exec` prefix).
+  (identity prefix), `rhema-sandbox-bwrap` (the local exec body behind
+  `bwrap`'s argv, the workspace bound rw, the rest of the host ro or
+  absent), a bind-mounted container (`docker exec` prefix).
   `read_file`/`write_file`/`seed` are plain fs under one root.
   `FsRoot` maps sandbox-absolute paths onto that root and refuses `..`
   escapes in both directions, the paths are model-influenced.
@@ -210,7 +214,7 @@ backend.
 | choice | the implementation | new code |
 |---|---|---|
 | local direct | `LocalSandbox`: processes rooted at a host dir | small |
-| bwrap / nsjail | the same `FsRoot`, a wrapped argv | ~one wrapper each |
+| bwrap | `rhema-sandbox-bwrap`: the same `FsRoot`, the local exec body behind a `bwrap` argv. Three host-access modes: `none` (system tree ro, private home under `/tmp`, no host home), `ro` (whole host ro, masks over the config, secret store, session cache, and credential dirs; the workspace and runtime root rw), and `rw` (whole host rw with the same masks). `network: false` unshares the net namespace. Availability is a real one-command sandbox, not `--version`: kernels that deny user namespaces answer the latter and refuse the former. | one wrapper |
 | container, v1 | the `docker` CLI: bind-mount posture = `FsRoot` + `docker exec`; copied posture = `docker cp` | medium |
 | container, later | the Engine API over the unix socket, behind its own seam (the `SandboxApi` precedent) | medium |
 | LXD / Incus | `rhema-sandbox-lxd`: one driver, two instance types. A container takes the docker bind-mount posture (`lxc exec` prefix, a `disk` device mapping the host root in) or the fs-disjoint one via `lxc file`; a `--vm` instance is the same driver with a launch flag, and the first true isolation tier in the offer | medium |
@@ -239,21 +243,22 @@ streaming shape exists (§8).
 ## 5. `rhema-code`: choosing where `bash` runs
 
 The choice is the `ProviderChoice` pattern applied to machines: a
-`SandboxChoice` (`local | docker | lxd | ecrou | ssh`) with
+`SandboxChoice` (`local | bwrap | docker | lxd | ecrou | ssh`) with
 `from_stored`/`stored_name`; a `sandbox` section in `rhema-config`
 (`kind`, `url`, token reference); per-workspace memory beside the
 remembered profile (`last_sandbox_in`/`note_sandbox_in`); a TUI picker
 cloned from `ProfileScreen`; and availability probing like
 `startup_profile`, the offered list depends on the machine (a docker
-socket present, `lxc` answering, `ecrou probe` green, `ssh`
-configured).
+socket present, `lxc` answering, `ecrou probe` green, `bwrap` building
+a real sandbox, `ssh` configured).
 `RHEMA_SANDBOX` overrides the stored kind, the env-wins convention
-`RHEMA_PROVIDER` set. The TUI's `/sandbox` completes the session
-profile's configured instances (`sandbox_instances`, the same rows
-the Sandbox page edits) and nothing else; a profile
-switch re-resolves `bash`'s home from the profile moving in, its own
-section, offered-gated, local when it names nothing, never the
-previous profile's choice or the workspace memory.
+`RHEMA_PROVIDER` set. The TUI's `/sandbox` completes the built-in
+instances (`local` always, `bubblewrap` when the probe offers it) and
+the session profile's configured instances (`sandbox_instances`, the
+same rows the Sandbox page edits). A profile switch re-resolves
+`bash`'s home from the profile moving in, its own section,
+offered-gated, local when it names nothing, never the previous
+profile's choice or the workspace memory.
 
 Assembly has two paths, and the split is the one the cloud already drew:
 
@@ -274,7 +279,16 @@ sessions`, verified, not workspace-relative), the clipboard, the TUI
 itself. That is the whole migration for `rhema-code`: no state moves;
 only the tool's executor and the prompt's workspace string change.
 
-The v1 set `rhema-code` ships is `local | docker | lxd | ecrou | ssh`, lxd
+The v1 set `rhema-code` ships is
+`local | bwrap | docker | lxd | ecrou | ssh`. bwrap is the light tier:
+the same `FsRoot` and local exec body, one `bwrap` argv in front,
+the workspace and the runtime root writable, the rest of the machine
+read-only, read-write, or absent (`none`, the system tree only), the
+credential and session paths masked, and the network optionally
+unshared. It is a process and filesystem boundary, not a kernel
+boundary: the command runs as the same uid on the same kernel. The
+pinned page row runs the section's posture (read-only by default); the
+add dialog's bubblewrap form and `config.yaml` cover the rest. lxd
 landed as one driver and a launch flag, containers and `--vm`
 instances alike (§9): `rhema-sandbox-lxd` execs through `lxc exec`,
 mounts a `disk` device 1:1 for the container posture, and rides
@@ -285,7 +299,11 @@ live lines, the machine exists for the length of the command, so
 there is nothing to stand up, provision, or stop; the seed is the
 whole assembly, and the timeout prefix is the kill (§9). ecrou
 landed with zero trait change, that is the test the abstraction has
-to pass (§2), now answered once. bubblewrap/nsjail land the same way.
+to pass (§2), now answered once. bubblewrap landed the same way, with
+one deliberate exception: the local crate exposes a command-wrapper
+seam so the backend reuses its spawn, pump, caps, and exit
+classification instead of copying them; the new crate owns only the
+argv. nsjail would reuse the same seam.
 SSH ships daemonless first: zero setup on the far
 end is the mode's reason to exist, and the client is built in
 (`russh`), so the mode holds on a host with no `ssh` binary either;
@@ -303,19 +321,23 @@ lands at the workspace, not the instance's default directory.
 The choice UI is an instance list, not a kind list: the host's own
 `local` row, then the named instances the config stores, a user's
 name over a kind and that kind's one target, then the add row. The
-add dialog offers the ready kinds only (docker, lxd, ecrou), ssh
-out of the picker, not absent from the contract, just honest about its
-standing (its working tree has no carry story yet, §8), and asks
-nothing else: no target is
-collected, because the concrete name is the workspace's to set,
+add dialog offers bubblewrap, which opens a form for the host mount
+(`none`, `ro`, `rw`) and the shared network, then docker, lxd, and
+ecrou; ssh stays out of the picker, not absent from
+the contract, just honest about its standing (its working tree has no
+carry story yet, §8). The dialog asks for no target, because the
+concrete name is the workspace's to set,
 derived at assembly time and stable across sessions. Pinning a
 target, an existing container, an LXD VM, a host, is config.yaml's
 edit. What is configured still shows and still runs: a stored ssh
 instance lists with its not-offered mark, and `/sandbox <kind>`
 takes it when the probe offers it. Enter runs the row's instance,
 the section's active pointer names it, so two instances of one kind
-switch without touching the kind, and `d` removes the instance
-outright, the active pointer going with it.
+switch without touching the kind. `d` asks first, the confirm says
+"Are you sure you want to delete this instance?", and `y` removes it,
+the active pointer going with it. On the bubblewrap form, left/right
+or enter changes the row under the cursor, and enter on the centered
+`Ok` row submits.
 The bar for a kind joining the add dialog is a story, not a
 checkbox.
 
@@ -491,11 +513,15 @@ infrastructure); phase 9 is the one users see.
   is `ecrou probe`, the dlopen-and-KVM check, and a stale binary
   surfaces in-band at the first exec, as an unavailable sandbox.
 - **The settings page is an instance list**, the host's `local`
-  row, the stored instances, the add row last. The add dialog
-  advertises the ready set only (docker, lxd) while ssh and http
-  instances stay addable through `config.yaml`, where they list with
-  their marks like any other. The UI's silence is a feature-status
-  statement, not a capability one: `/sandbox <kind>` still runs a
-  configured kind the probe offers, enter runs a stored instance
-  through the section's active pointer, and `d` removes the instance
-  outright, record and pointer, never the stored kind.
+  row, the pinned `bubblewrap` row (the section's posture, read-only by
+  default, never a stored instance), the stored instances, the add row
+  last. Each instance is at least two lines: its name and stored fact,
+  then what it allows and what it prevents. The add dialog advertises
+  bubblewrap and its posture form, then the ready kind set (docker,
+  lxd, ecrou)
+  while ssh and http instances stay addable through `config.yaml`,
+  where they list with their marks like any other. The UI's silence is
+  a feature-status statement, not a capability one: `/sandbox <kind>`
+  still runs a configured kind the probe offers, enter runs a stored
+  instance through the section's active pointer, and `d` removes the
+  instance outright, record and pointer, never the stored kind.

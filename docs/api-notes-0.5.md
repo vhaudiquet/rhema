@@ -28,7 +28,7 @@ Landed as: `SandboxError::OutOfMemory` and `ShellError::OutOfMemory`, so a SIGKI
 
 ## 5. `NONINTERACTIVE_ENV` re-export chain (deferred)
 
-rhema-sandbox's exec_util re-exports `NONINTERACTIVE_ENV`, `OSC7577_TOKEN`, and `setsid_executable` from rhema-bash (`exec_util.rs:27`). rhema-sandbox-local is the only consumer, at `lib.rs:105`, `:120`, and `:125`; the docker and ssh backends do not touch the names.
+rhema-sandbox's exec_util re-exports `NONINTERACTIVE_ENV`, `OSC7577_TOKEN`, and `setsid_executable` from rhema-bash (`exec_util.rs:27`). rhema-sandbox-local and its command-wrapper consumer rhema-sandbox-bwrap are the users; the docker, lxd, ecrou, and ssh backends do not touch the names.
 
 Deferred past 0.5.0. The re-export is the spawn family's single import point, the way `EXEC_LINE_BYTES` reaches the backends (section 4), and rhema-sandbox already depends on rhema-bash with `default-features = false`, so nothing is gained by moving the definitions. rhema-core is not a home for them: it holds the agent loop and the provider contract and compiles into wasm hosts, while these three names describe how a child process is launched. If the bash tool must leave the backends' import lines, the alternative is a small process crate below both, not core.
 

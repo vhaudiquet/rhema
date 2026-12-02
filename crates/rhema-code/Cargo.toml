@@ -57,6 +57,7 @@ rhema-sandbox-ecrou = { path = "../rhema-sandbox-ecrou", version = "0.5.3" }
 rhema-sandbox-lxd = { path = "../rhema-sandbox-lxd", version = "0.5.3" }
 rhema-sandbox-docker = { path = "../rhema-sandbox-docker", version = "0.5.3" }
 rhema-sandbox-ssh = { path = "../rhema-sandbox-ssh", version = "0.5.3" }
+rhema-sandbox-bwrap = { path = "../rhema-sandbox-bwrap", version = "0.5.3" }
 # The shared model card every adapter's catalog normalizes into
 rhema-provider = { path = "../rhema-provider", version = "0.5.3" }
 rhema-provider-registry = { path = "../rhema-provider-registry", version = "0.5.3" }

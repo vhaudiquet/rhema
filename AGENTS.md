@@ -150,7 +150,10 @@ Rules:
     rhema-skills (`crates/rhema-prompt/`)
   - `sandbox`: the sandbox seam: the `Sandbox` contract, the
     `ShellSandbox` adapter, the wire protocol, the HTTP client and
-    `rhema-sandboxd`, and the local sandbox (`crates/rhema-sandbox/`)
+    `rhema-sandboxd`, and the local sandbox (`crates/rhema-sandbox/`).
+    The backends are sibling crates: local, bubblewrap (the same exec
+    body behind `bwrap`'s namespaces, `crates/rhema-sandbox-bwrap/`),
+    docker, lxd, ecrou, and ssh
   - `subagents`: the subagent extension: definition discovery and the
     `subagent` tool (`crates/rhema-subagents/`)
   - `transcript`: the bounded view over an unbounded session: the

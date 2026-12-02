@@ -2,12 +2,13 @@
 //!
 //! [`FsRoot`] is the fs-sharing family's shared piece (spec §4): the
 //! sandbox's POSIX tree maps onto one host directory, and every file
-//! route, and every exec working directory, goes through
-//! [`FsRoot::map`]. The paths are model-influenced; the guard is the
-//! point. It refuses `..` in both directions: a sandbox path that
-//! climbs out of the root textually, and a host path that resolves
-//! outside the root, a symlink planted in the workspace is refused
-//! exactly like a `..`.
+//! route, plus the direct backend's exec working directory, goes
+//! through [`FsRoot::map`]. A wrapped backend (bubblewrap) maps the exec
+//! cwd its namespace needs and keeps the file routes on this mapping.
+//! The paths are model-influenced; the guard is the point. It refuses
+//! `..` in both directions: a sandbox path that climbs out of the root
+//! textually, and a host path that resolves outside the root, a symlink
+//! planted in the workspace is refused exactly like a `..`.
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
@@ -35,6 +36,13 @@ impl FsRoot {
             SandboxError::Unavailable(format!("sandbox root {}: {err}", host.display()))
         })?;
         Ok(Self { root })
+    }
+
+    /// The canonical host directory behind the root. A backend that
+    /// mounts the workspace itself (bubblewrap) needs the real path,
+    /// not the possibly symlinked one the session was handed.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     /// Maps a sandbox-absolute POSIX path (`/workspace/x`) onto the

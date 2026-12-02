@@ -45,9 +45,9 @@ impl App {
             return None;
         }
         Some(
-            self.effective()
-                .sandbox_instance_for(choice.stored_name())
-                .map(|(name, _)| name.to_owned())
+            self.sandboxed
+                .as_ref()
+                .map(|assembled| assembled.label.clone())
                 .unwrap_or_else(|| choice.stored_name().to_owned()),
         )
     }
@@ -103,7 +103,13 @@ impl App {
             ));
             return Vec::new();
         }
-        if self.active_sandbox() == choice {
+        if self.active_sandbox() == choice
+            && (choice != SandboxChoice::Bwrap
+                || self
+                    .sandboxed
+                    .as_ref()
+                    .is_some_and(|assembled| assembled.label == "bubblewrap"))
+        {
             self.transcript
                 .push_notice(&format!("bash already runs on {}", choice.stored_name()));
             return Vec::new();
@@ -116,6 +122,12 @@ impl App {
                     .sandbox
                     .get_or_insert_with(rhema_config::SandboxSettings::default);
                 sandbox.kind = Some(choice.stored_name().to_owned());
+                // Picking bwrap by kind means its built-in posture,
+                // never a stored instance an older active pointer
+                // happens to name.
+                if choice == SandboxChoice::Bwrap {
+                    sandbox.active = None;
+                }
             });
         // The workspace remembers the kind, the twin of the profile
         // memory `begin_turn` writes.
@@ -464,23 +476,25 @@ impl App {
         }
     }
 
-    /// The add-sandbox dialog's accepted kind and value: the kind's
-    /// field lands on the session profile's `sandbox` section, the
-    /// container, the host, or the url, and the snapshot follows.
+    /// The add-sandbox dialog's accepted kind and posture: the kind's
+    /// field lands on the session profile's `sandbox` section, with the
+    /// bubblewrap posture the form collected, and the snapshot follows.
     /// Storing never activates: enter on a kind row runs `bash` there.
     pub(crate) fn submit_sandbox_instance(&mut self) -> Vec<Effect> {
-        let kind = match &self.screen {
+        let option = match &self.screen {
             Screen::Settings(settings) => match &settings.sandbox_dialog {
                 Some(dialog) => dialog.picked(),
                 None => return Vec::new(),
             },
             _ => return Vec::new(),
         };
+        let kind = option.kind;
         // The instance carries no target: the concrete name is the
         // workspace's to set, derived at assembly time and stable
-        // across sessions. The row's name is the kind's, first free,
-        // `docker-2` once `docker` is taken. Storing never activates.
-        let mut name = kind.stored_name().to_owned();
+        // across sessions. The row's name is the preset's stem, first
+        // free, `docker-2` once `docker` is taken. Storing never
+        // activates.
+        let mut name = option.stem.to_owned();
         let mut suffix = 2;
         while self
             .config
@@ -488,9 +502,15 @@ impl App {
             .sandbox_instances
             .contains_key(&name)
         {
-            name = format!("{}-{suffix}", kind.stored_name());
+            name = format!("{}-{suffix}", option.stem);
             suffix += 1;
         }
+        let bwrap = option
+            .bwrap
+            .map(|(host, network)| rhema_config::BwrapSettings {
+                host: Some(host.stored_name().to_owned()),
+                network: Some(network),
+            });
         self.config
             .set_for_profile(self.session_profile.as_deref(), |profile| {
                 profile.place_sandbox_instance(
@@ -499,6 +519,7 @@ impl App {
                         kind: kind.stored_name().to_owned(),
                         target: None,
                         vm: None,
+                        bwrap,
                     },
                 );
             });

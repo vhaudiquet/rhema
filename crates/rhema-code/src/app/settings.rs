@@ -32,11 +32,6 @@ impl App {
         settings.model_picker.failed = self.catalog_failed.clone();
         settings.sandbox_offered = self.sandbox_offered;
         settings.sandbox_active = self.active_sandbox();
-        settings.sandbox_remembered = self
-            .config
-            .last_sandbox_in(&self.options.workspace)
-            .as_deref()
-            .and_then(|kind| SandboxChoice::from_stored(Some(kind)));
         settings.update = self.update.clone();
         settings.mcp =
             crate::screens::mcp_server_rows(self.mcp.entries(), &self.disabled_mcp_servers);

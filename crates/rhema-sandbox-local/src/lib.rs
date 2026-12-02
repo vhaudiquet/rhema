@@ -4,7 +4,8 @@
 //! "local direct" row): exec runs the shim's argv,
 //! `timeout --kill-after=5 <secs> bash -c <command>` (`setsid` in front
 //! where the host has one), as a child of this process, its working
-//! directory mapped through the [`FsRoot`]. Commands are captured, not
+//! directory mapped through the [`FsRoot`] (a wrapper maps the cwd its
+//! namespace expects). Commands are captured, not
 //! interactive: `/dev/null` on stdin and the bash tool's
 //! `NONINTERACTIVE_ENV` guards, so an editor or pager fails fast
 //! instead of taking the frontend's terminal. The kill is the prefix's,
@@ -21,6 +22,9 @@
 //! and ssh backends.
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -33,18 +37,64 @@ use rhema_sandbox::{
     OutputOnly, RunOutcome, RunRequest, Sandbox, SandboxError, ToolProgress, WorkspaceSeed,
 };
 
-/// The local sandbox a session's commands run in: every POSIX path it
-/// is handed maps into one host directory.
+/// The argv one exec runs after the timeout prefix, the seam a
+/// wrapping backend (bubblewrap) fills in. The environment is the
+/// process's, not the command's: the wrapper puts the command's own
+/// variables into [`Self::args`] where its wrapper needs `--setenv`
+/// (bubblewrap clears the inherited environment inside the namespace).
+#[derive(Debug, Clone)]
+pub struct CommandSpec {
+    /// The program the prefix spawns, `bash` for the direct path.
+    pub program: OsString,
+    /// The program's arguments, `-c <command>` for the direct path.
+    pub args: Vec<OsString>,
+    /// `timeout`'s working directory, before the wrapper's own chdir.
+    pub current_dir: PathBuf,
+    /// Extra process environment, applied after the bash tool's
+    /// noninteractive guards and the request's own variables.
+    pub envs: Vec<(OsString, OsString)>,
+}
+
+/// Builds the command a [`LocalSandbox`] spawns under its timeout
+/// prefix. The wrapper owns its namespace and argv; the local crate
+/// keeps the process, the pump, the caps, and the exit classification,
+/// so a backend that only wraps the command reuses one exec path.
+pub trait CommandWrapper: Send + Sync + std::fmt::Debug {
+    /// The command for one request. `root` is the sandbox's host root
+    /// and the workspace root for the wrapper's binds; the wrapper
+    /// interprets the request's cwd in its own namespace.
+    fn command(&self, request: &RunRequest, root: &FsRoot) -> Result<CommandSpec, SandboxError>;
+}
+
+/// The local sandbox a session's commands run in: the direct path maps
+/// every POSIX path into one host directory; a wrapper interprets the
+/// cwd its namespace expects.
 #[derive(Debug, Clone)]
 pub struct LocalSandbox {
     /// The host directory standing in as the sandbox filesystem.
     root: FsRoot,
+    /// The command wrapper, when this sandbox is a wrapped prefix
+    /// (bubblewrap) rather than the direct path.
+    wrapper: Option<Arc<dyn CommandWrapper>>,
 }
 
 impl LocalSandbox {
-    /// A sandbox over `root`.
+    /// A sandbox over `root`, the direct path: `bash -c` under the
+    /// timeout prefix, no wrapper.
     pub fn new(root: FsRoot) -> Self {
-        Self { root }
+        Self {
+            root,
+            wrapper: None,
+        }
+    }
+
+    /// A sandbox over `root` whose exec is `wrapper`'s command under
+    /// the same timeout prefix, pump, caps, and exit classification.
+    pub fn with_wrapper(root: FsRoot, wrapper: Arc<dyn CommandWrapper>) -> Self {
+        Self {
+            root,
+            wrapper: Some(wrapper),
+        }
     }
 
     /// Runs one seed command at the root through the ordinary exec
@@ -96,7 +146,20 @@ impl Sandbox for LocalSandbox {
         if cancelled.load(Ordering::Relaxed) {
             return Err(SandboxError::Failed("cancelled".into()));
         }
-        let cwd = self.root.map(&request.cwd.to_string_lossy())?;
+        // The command: the direct `bash -c` path, or the wrapper's
+        // prefix (bubblewrap's argv, environment included). The direct
+        // path maps the cwd through the root; a wrapper maps the path
+        // its own namespace expects. Everything after this line is the
+        // same whatever the wrapper is.
+        let spec = match &self.wrapper {
+            Some(wrapper) => wrapper.command(&request, &self.root)?,
+            None => CommandSpec {
+                program: OsString::from("bash"),
+                args: vec![OsString::from("-c"), OsString::from(&request.command)],
+                current_dir: self.root.map(&request.cwd.to_string_lossy())?,
+                envs: Vec::new(),
+            },
+        };
         // `setsid` first, so the whole family (timeout, bash, whatever
         // the command starts) is in a session with no controlling
         // terminal; timeout's group kill still reaches it. Without
@@ -113,12 +176,12 @@ impl Sandbox for LocalSandbox {
         let child = process
             .arg("--kill-after=5")
             .arg(request.timeout.as_secs().to_string())
-            .arg("bash")
-            .arg("-c")
-            .arg(&request.command)
-            .current_dir(cwd)
+            .arg(&spec.program)
+            .args(&spec.args)
+            .current_dir(&spec.current_dir)
             .envs(exec_util::NONINTERACTIVE_ENV.iter().copied())
             .envs(request.env.iter())
+            .envs(spec.envs)
             // The terminal's resume token stops at the sandbox seam: the
             // command runs as this user and could otherwise register a
             // record the terminal later runs unattended.

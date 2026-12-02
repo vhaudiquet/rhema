@@ -15,6 +15,7 @@ use rhema_provider::ModelCard;
 #[allow(dead_code)]
 fn offered(docker: bool, ssh: bool) -> SandboxAvailability {
     SandboxAvailability {
+        bwrap: false,
         docker,
         lxd: false,
         ecrou: false,
@@ -25,14 +26,12 @@ fn offered(docker: bool, ssh: bool) -> SandboxAvailability {
 /// A settings screen on the Sandbox page, with the snapshot filled.
 fn sandbox_screen(
     availability: SandboxAvailability,
-    remembered: Option<SandboxChoice>,
     active: SandboxChoice,
     stored: rhema_config::Profile,
 ) -> SettingsScreen {
     let mut settings = SettingsScreen::new();
     settings.section = SettingsSection::Sandbox;
     settings.sandbox_offered = availability;
-    settings.sandbox_remembered = remembered;
     settings.sandbox_active = active;
     settings.stored = stored;
     settings
@@ -44,6 +43,7 @@ fn instance(kind: &str, target: &str) -> rhema_config::SandboxInstance {
         kind: kind.to_owned(),
         target: Some(target.to_owned()),
         vm: None,
+        bwrap: None,
     }
 }
 
@@ -54,15 +54,14 @@ fn the_sandbox_page_lists_local_then_the_instances_then_add() {
     // instances are stored.
     let settings = sandbox_screen(
         offered(false, true),
-        None,
         SandboxChoice::Local,
         rhema_config::Profile::default(),
     );
     let rows = settings.sandbox_rows();
     assert_eq!(
         rows.iter().map(|row| row.name).collect::<Vec<_>>(),
-        vec!["local", ""],
-        "only local until an instance is stored; the add row last"
+        vec!["local", "bubblewrap", ""],
+        "local and the built-in bwrap row until an instance is stored; the add row last"
     );
     // Stored instances list in name order, whatever their kind,
     // the page shows what is configured; the add dialog decides
@@ -74,28 +73,27 @@ fn the_sandbox_page_lists_local_then_the_instances_then_add() {
         active: Some("build".to_owned()),
         ..rhema_config::SandboxSettings::default()
     });
-    let settings = sandbox_screen(offered(false, true), None, SandboxChoice::Local, stored);
+    let settings = sandbox_screen(offered(false, true), SandboxChoice::Local, stored);
     assert_eq!(
         settings
             .sandbox_rows()
             .iter()
             .map(|row| row.name)
             .collect::<Vec<_>>(),
-        vec!["local", "build", "dev", ""],
+        vec!["local", "bubblewrap", "build", "dev", ""],
         "the map's name order; the add row sits last"
     );
-    // The rows plus the add row are the arrows' range: four downs
+    // The rows plus the add row are the arrows' range: three downs
     // from the top wrap back to it.
     let mut stepped = sandbox_screen(
         offered(false, true),
-        None,
         SandboxChoice::Local,
         rhema_config::Profile::default(),
     );
-    for _ in 0..2 {
+    for _ in 0..3 {
         stepped.handle_key(key(KeyCode::Down));
     }
-    assert_eq!(stepped.row, 0, "the range wraps at two rows");
+    assert_eq!(stepped.row, 0, "the range wraps at three rows");
 }
 
 #[test]
@@ -109,6 +107,7 @@ fn the_sandbox_rows_carry_the_instance_facts_and_the_marks() {
             kind: "lxd".to_owned(),
             target: Some("dev".to_owned()),
             vm: Some(true),
+            bwrap: None,
         },
     );
     stored.sandbox = Some(rhema_config::SandboxSettings {
@@ -116,12 +115,7 @@ fn the_sandbox_rows_carry_the_instance_facts_and_the_marks() {
         active: Some("dev".to_owned()),
         ..rhema_config::SandboxSettings::default()
     });
-    let settings = sandbox_screen(
-        offered(true, false),
-        Some(SandboxChoice::Docker),
-        SandboxChoice::Docker,
-        stored,
-    );
+    let settings = sandbox_screen(offered(true, false), SandboxChoice::Docker, stored);
     let rows = settings.sandbox_rows();
     let by_name = |name: &str| {
         rows.iter()
@@ -133,10 +127,9 @@ fn the_sandbox_rows_carry_the_instance_facts_and_the_marks() {
     assert_eq!(by_name("dev").kind, SandboxChoice::Docker);
     assert_eq!(by_name("dev").detail, "rhema-dev");
     assert_eq!(by_name("dev-vm").detail, "dev · vm");
-    // The marks: offered by the kind's probe, remembered by the
-    // workspace memory's kind, active by the section's pointer.
+    // The marks: offered by the kind's probe, active by the section's
+    // pointer.
     assert!(by_name("dev").offered);
-    assert!(by_name("dev").remembered);
     assert!(by_name("dev").active);
     assert!(!by_name("dev-vm").active, "the pointer names dev");
     // The lxd probe answered no: the instance lists anyway, the
@@ -149,17 +142,105 @@ fn the_sandbox_rows_carry_the_instance_facts_and_the_marks() {
 }
 
 #[test]
+fn every_sandbox_row_explains_what_it_allows_and_prevents() {
+    let settings = sandbox_screen(
+        offered(false, true),
+        SandboxChoice::Local,
+        rhema_config::Profile::default(),
+    );
+    let rows = settings.sandbox_rows();
+    assert_eq!(rows[0].name, "local");
+    assert!(rows[0].built_in);
+    assert_eq!(
+        rows[0].description,
+        "Complete access to your local machine."
+    );
+    let bwrap = &rows[1];
+    assert_eq!(bwrap.name, "bubblewrap");
+    assert!(bwrap.built_in);
+    assert_eq!(bwrap.detail, "read-only host · network");
+    assert!(
+        bwrap
+            .description
+            .contains("read-only to the rest of your machine"),
+        "{}",
+        bwrap.description
+    );
+    assert!(
+        bwrap
+            .description
+            .contains("cannot change host files outside the workspace"),
+        "{}",
+        bwrap.description
+    );
+    assert!(bwrap.description.contains("Network access is available"));
+    assert!(
+        rows.iter()
+            .filter(|row| !row.add)
+            .all(|row| !row.description.is_empty()),
+        "every instance carries a description"
+    );
+}
+
+#[test]
+fn a_stored_bwrap_instance_describes_its_own_posture() {
+    let mut stored = rhema_config::Profile::default();
+    stored.place_sandbox_instance(
+        "strict",
+        rhema_config::SandboxInstance {
+            kind: "bwrap".to_owned(),
+            target: None,
+            vm: None,
+            bwrap: Some(rhema_config::BwrapSettings {
+                host: Some("none".to_owned()),
+                network: Some(false),
+            }),
+        },
+    );
+    let settings = sandbox_screen(
+        SandboxAvailability {
+            bwrap: true,
+            ..SandboxAvailability::default()
+        },
+        SandboxChoice::Local,
+        stored,
+    );
+    let row = settings
+        .sandbox_rows()
+        .into_iter()
+        .find(|row| row.name == "strict")
+        .expect("the stored row");
+    assert_eq!(row.detail, "system files only · no network");
+    assert!(
+        row.description.contains("system binaries and libraries"),
+        "{}",
+        row.description
+    );
+    assert!(row.description.contains("No network access"));
+    assert!(!row.built_in);
+}
+
+#[test]
 fn sandbox_enter_runs_local_instances_and_opens_the_add() {
     let mut stored = rhema_config::Profile::default();
     stored.place_sandbox_instance("dev", instance("docker", "rhema-dev"));
-    let mut settings = sandbox_screen(offered(false, true), None, SandboxChoice::Local, stored);
+    let mut settings = sandbox_screen(offered(false, true), SandboxChoice::Local, stored);
     // Enter on the host's own row selects local.
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
         SettingsAction::SelectSandbox(SandboxChoice::Local)
     );
-    // One down to the dev instance: enter reports the selection by
-    // name; opening and running is the app's act on it.
+    // One down is the built-in bubblewrap row: enter selects the
+    // kind's default posture.
+    settings.handle_key(key(KeyCode::Down));
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::SelectSandbox(SandboxChoice::Bwrap)
+    );
+    assert_eq!(settings.selected_sandbox(), Some(SandboxChoice::Bwrap));
+    assert_eq!(settings.selected_sandbox_instance(), None);
+    // One more down to the dev instance: enter reports the
+    // selection by name; opening and running is the app's act on it.
     settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
@@ -175,9 +256,25 @@ fn sandbox_enter_runs_local_instances_and_opens_the_add() {
         SettingsAction::OpenSandboxDialog
     );
     settings.sandbox_dialog = Some(AddSandboxDialog::new());
-    // With the dialog up the rows stop answering: the dialog
-    // takes every key while it is open, enter reporting the
-    // submit for the app to act on.
+    // With the dialog up the rows stop answering. The first kind is
+    // bubblewrap, so enter opens its posture form; two downs reach the
+    // Ok row, where enter reports the submit for the app to act on.
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::None
+    );
+    assert_eq!(
+        settings.sandbox_dialog.as_ref().expect("the form").stage,
+        SandboxDialogStage::Bwrap
+    );
+    // Enter on the host row changes its value. Two downs reach the Ok
+    // row, where enter is the submit.
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::None
+    );
+    settings.handle_key(key(KeyCode::Down));
+    settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
         SettingsAction::SubmitSandboxDialog
@@ -188,18 +285,41 @@ fn sandbox_enter_runs_local_instances_and_opens_the_add() {
 fn sandbox_d_reports_the_removal_and_local_and_add_stay_inert() {
     let mut stored = rhema_config::Profile::default();
     stored.place_sandbox_instance("dev", instance("docker", "rhema-dev"));
-    let mut settings = sandbox_screen(offered(false, true), None, SandboxChoice::Local, stored);
+    let mut settings = sandbox_screen(offered(false, true), SandboxChoice::Local, stored);
     // The host's own row has nothing to remove.
     assert_eq!(
         settings.handle_key(key(KeyCode::Char('d'))),
         SettingsAction::None
     );
-    // One down to the dev instance: d reports the removal.
+    // Two downs to the dev instance: d arms the confirm, n leaves the
+    // row alone, and y reports the removal.
+    settings.handle_key(key(KeyCode::Down));
     settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Char('d'))),
+        SettingsAction::None
+    );
+    assert_eq!(settings.sandbox_confirm.as_deref(), Some("dev"));
+    assert_eq!(
+        settings.selected_sandbox_instance(),
+        None,
+        "the confirm takes the row out from under the keys"
+    );
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('n'))),
+        SettingsAction::None
+    );
+    assert_eq!(settings.sandbox_confirm, None);
+    settings.handle_key(key(KeyCode::Char('d')));
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('y'))),
         SettingsAction::RemoveSandboxInstance
     );
+    assert_eq!(settings.sandbox_confirm, None);
+    // Esc answers no as well.
+    settings.handle_key(key(KeyCode::Char('d')));
+    assert_eq!(settings.handle_key(key(KeyCode::Esc)), SettingsAction::None);
+    assert_eq!(settings.sandbox_confirm, None);
     // The add row stays inert.
     settings.handle_key(key(KeyCode::Down));
     assert_eq!(
@@ -209,34 +329,85 @@ fn sandbox_d_reports_the_removal_and_local_and_add_stay_inert() {
 }
 
 #[test]
-fn the_sandbox_dialog_picks_a_kind_and_stores_nothing_else() {
+fn the_sandbox_dialog_collects_a_kind_and_a_bwrap_posture() {
     let mut settings = sandbox_screen(
         SandboxAvailability::default(),
-        None,
         SandboxChoice::Local,
         rhema_config::Profile::default(),
     );
     settings.sandbox_dialog = Some(AddSandboxDialog::new());
-    // Arrows walk the ready kinds; enter reports the submit with
-    // the kind picked, and no value, ever: the concrete name is
-    // the workspace's to set, the app's to derive.
+    // The first kind is bubblewrap; enter opens its posture form.
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::None
+    );
+    {
+        let dialog = settings.sandbox_dialog.as_ref().expect("the form");
+        assert_eq!(dialog.stage, SandboxDialogStage::Bwrap);
+        assert_eq!(
+            dialog.posture,
+            SandboxPosture {
+                host: rhema_sandbox_bwrap::HostAccess::ReadOnly,
+                network: true,
+            }
+        );
+    }
+    // Left and right still walk the values. Enter does the same on
+    // the row under the cursor; it submits only from the Ok row.
+    settings.handle_key(key(KeyCode::Right));
+    settings.handle_key(key(KeyCode::Left));
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::None
+    );
     settings.handle_key(key(KeyCode::Down));
     assert_eq!(
-        settings
-            .sandbox_dialog
-            .as_ref()
-            .expect("up")
-            .selected_kind(),
-        SandboxChoice::Lxd
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::None
     );
-    settings.handle_key(key(KeyCode::Up));
+    assert_eq!(
+        settings.sandbox_dialog.as_ref().expect("the form").posture,
+        SandboxPosture {
+            host: rhema_sandbox_bwrap::HostAccess::ReadWrite,
+            network: false,
+        }
+    );
+    settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
         SettingsAction::SubmitSandboxDialog
     );
-    // The screen keeps the dialog until the app acts on the
-    // submit; esc closes it.
-    assert!(settings.sandbox_dialog.is_some());
+    let picked = settings.sandbox_dialog.as_ref().expect("still up").picked();
+    assert_eq!(picked.kind, SandboxChoice::Bwrap);
+    assert_eq!(picked.stem, "bwrap");
+    assert_eq!(
+        picked.bwrap,
+        Some((rhema_sandbox_bwrap::HostAccess::ReadWrite, false))
+    );
+
+    // A non-bubblewrap kind submits from the list, no form.
+    settings.sandbox_dialog = Some(AddSandboxDialog::new());
+    settings.handle_key(key(KeyCode::Down));
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::SubmitSandboxDialog
+    );
+    let picked = settings.sandbox_dialog.as_ref().expect("still up").picked();
+    assert_eq!(picked.kind, SandboxChoice::Docker);
+    assert_eq!(picked.bwrap, None);
+
+    // Esc backs out of the form to the list, and closes from the list.
+    settings.sandbox_dialog = Some(AddSandboxDialog::new());
+    settings.handle_key(key(KeyCode::Enter));
+    settings.handle_key(key(KeyCode::Esc));
+    assert_eq!(
+        settings
+            .sandbox_dialog
+            .as_ref()
+            .expect("back at the list")
+            .stage,
+        SandboxDialogStage::Kind
+    );
     settings.handle_key(key(KeyCode::Esc));
     assert!(settings.sandbox_dialog.is_none());
 }
@@ -2439,12 +2610,14 @@ fn the_sandbox_palette_describes_instances_and_matches_their_text() {
             name: "dev".into(),
             kind: "docker".into(),
             target: Some("rhema-dev".into()),
+            description: "docker · rhema-dev".into(),
             active: true,
         },
         PaletteSandbox {
             name: "build".into(),
             kind: "lxd".into(),
             target: None,
+            description: "lxd".into(),
             active: false,
         },
     ];

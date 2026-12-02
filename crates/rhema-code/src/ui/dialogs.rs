@@ -384,54 +384,144 @@ pub(crate) fn render_deletion_confirm(frame: &mut Frame, what: &str, name: &str,
     );
 }
 
+/// The sandbox instance removal confirm: one small box asking about
+/// the selected instance, in the quit confirm's shape, `y` answers, `n`
+/// and esc leave the row alone.
+pub(crate) fn render_sandbox_confirm(frame: &mut Frame, theme: &Theme) {
+    const QUESTION: &str = "Are you sure you want to delete this instance?";
+    let area = centered((QUESTION.chars().count() + 4) as u16, 4, frame.area());
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.border_strong))
+        .style(Style::default().bg(theme.surface).fg(theme.text))
+        .title(" Confirmation ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [question_area, answer_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(QUESTION), question_area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw("y").bold(),
+            Span::raw("/"),
+            Span::raw("n").bold(),
+        ]))
+        .fg(theme.text3),
+        answer_area,
+    );
+}
+
 pub(crate) fn render_add_sandbox_dialog(
     frame: &mut Frame,
     dialog: &crate::screens::AddSandboxDialog,
     theme: &Theme,
 ) {
-    let body: u16 = 2 + crate::screens::SANDBOX_ADD_KINDS.len() as u16;
-    let area = centered(58, body + 2, frame.area());
+    use crate::screens::{
+        BWRAP_FORM_ROWS, BWRAP_OK_ROW, BWRAP_OK_SCREEN_ROW, KIND_FORM_ROWS, SANDBOX_ADD_OPTIONS,
+        SandboxDialogStage,
+    };
+    const WIDTH: u16 = 64;
+    let body = match dialog.stage {
+        SandboxDialogStage::Kind => KIND_FORM_ROWS,
+        SandboxDialogStage::Bwrap => BWRAP_FORM_ROWS,
+    };
+    let title = match dialog.stage {
+        SandboxDialogStage::Kind => " Add a sandbox instance · experimental ",
+        SandboxDialogStage::Bwrap => " Add a sandbox instance · bubblewrap ",
+    };
+    let footer = match dialog.stage {
+        SandboxDialogStage::Kind if dialog.selected_kind() == crate::args::SandboxChoice::Bwrap => {
+            "arrows choose · enter continues · esc cancels"
+        }
+        SandboxDialogStage::Kind => "arrows choose · enter stores · esc cancels",
+        SandboxDialogStage::Bwrap => "up/down choose · enter changes · Ok adds · esc back",
+    };
+    let area = centered(WIDTH, body + 5, frame.area());
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme.border))
         .style(Style::default().bg(theme.sunken).fg(theme.text))
-        .title(" add a sandbox instance · experimental ");
+        .padding(Padding::new(2, 2, 1, 1))
+        .title(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let [body_area, status_area] =
         Layout::vertical([Constraint::Length(body), Constraint::Length(1)]).areas(inner);
-    let rows: Vec<Line> = crate::screens::SANDBOX_ADD_KINDS
-        .iter()
-        .enumerate()
-        .map(|(index, kind)| {
-            let selected = index == dialog.selected;
-            let mark = if selected { "❯ " } else { "  " };
-            let what = match kind {
-                crate::args::SandboxChoice::Docker => "a container, named after this workspace",
-                crate::args::SandboxChoice::Lxd => "an LXD instance, named after this workspace",
-                crate::args::SandboxChoice::Ecrou => {
-                    "a microVM per command, named after this workspace"
-                }
-                crate::args::SandboxChoice::Ssh => "a remote box, by user@host",
-                crate::args::SandboxChoice::Local => "this host",
+    match dialog.stage {
+        SandboxDialogStage::Kind => {
+            let rows: Vec<Line> = SANDBOX_ADD_OPTIONS
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let selected = index == dialog.selected;
+                    let mark = if selected { "❯ " } else { "  " };
+                    Line::from(vec![
+                        Span::raw(mark).fg(theme.accent_text),
+                        Span::raw(option.label.to_owned()).fg(theme.text),
+                        Span::raw(format!("  {}", option.detail)).fg(theme.text3),
+                    ])
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(rows), body_area);
+        }
+        SandboxDialogStage::Bwrap => {
+            let values = [
+                ("host access", dialog.posture.host.label()),
+                ("network", if dialog.posture.network { "on" } else { "off" }),
+            ];
+            let rows: Vec<Line> = values
+                .into_iter()
+                .enumerate()
+                .map(|(index, (label, value))| {
+                    let selected = index == dialog.selected;
+                    let mark = if selected { "❯ " } else { "  " };
+                    Line::from(vec![
+                        Span::raw(mark).fg(theme.accent_text),
+                        Span::raw(format!("{label:<12}")).fg(theme.text),
+                        Span::raw(value).fg(theme.text3),
+                    ])
+                })
+                .collect();
+            let parameters = Rect {
+                x: body_area.x,
+                y: body_area.y,
+                width: body_area.width,
+                height: BWRAP_OK_ROW as u16,
             };
-            Line::from(vec![
-                Span::raw(mark).fg(theme.accent_text),
-                Span::raw(kind.stored_name().to_owned()).fg(theme.text),
-                Span::raw(format!("  {what}")).fg(theme.text3),
-            ])
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(rows), body_area);
-    frame.render_widget(
-        Paragraph::new("arrows choose · enter stores · esc cancels").fg(theme.text3),
-        status_area,
-    );
+            frame.render_widget(Paragraph::new(rows), parameters);
+            // The Ok button sits on the form's last row, centered in the
+            // content margin. The accent fill marks it selected; the
+            // outline keeps it visible while a parameter row is.
+            let selected = dialog.selected == BWRAP_OK_ROW;
+            let style = if selected {
+                Style::default()
+                    .fg(theme.on_accent)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(theme.accent_text)
+                    .add_modifier(Modifier::BOLD)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled("[ Ok ]", style)))
+                    .alignment(ratatui::layout::Alignment::Center),
+                Rect {
+                    x: body_area.x,
+                    y: body_area.y + BWRAP_OK_SCREEN_ROW,
+                    width: body_area.width,
+                    height: 1,
+                },
+            );
+        }
+    }
+    frame.render_widget(Paragraph::new(footer).fg(theme.text3), status_area);
 }
-
 /// The profile picker: same frame as the model picker, rows in the
 /// profile's own color, bold selected, the session's active profile
 /// marked.

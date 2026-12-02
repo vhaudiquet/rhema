@@ -153,7 +153,7 @@ pub enum SettingsAction {
     OpenSandboxDialog,
     /// Enter on a sandbox instance row: run `bash` in it.
     SelectSandboxInstance,
-    /// `d` on a sandbox instance row: remove it.
+    /// `y` on the sandbox instance removal confirm: remove it.
     RemoveSandboxInstance,
     /// The add-sandbox dialog accepted a kind and value: store it.
     SubmitSandboxDialog,
@@ -434,10 +434,11 @@ pub struct SettingsScreen {
     pub sandbox_offered: crate::sandbox::SandboxAvailability,
     /// The kind this session's `bash` runs under.
     pub sandbox_active: crate::args::SandboxChoice,
-    /// The kind this workspace last ran, when remembered.
-    pub sandbox_remembered: Option<crate::args::SandboxChoice>,
     /// The add-sandbox dialog, when it is up.
     pub sandbox_dialog: Option<AddSandboxDialog>,
+    /// The sandbox instance name awaiting its removal confirmation, the
+    /// `d` key arms it, `y` confirms, `n` and esc leave the row alone.
+    pub sandbox_confirm: Option<String>,
     // The MCP page's snapshot.
     /// The active profile's servers, muted flags included, synced
     /// from the config whenever the app mutates it.
@@ -543,6 +544,7 @@ impl SettingsScreen {
         self.dialog.is_some()
             || self.add_profile.is_some()
             || self.sandbox_dialog.is_some()
+            || self.sandbox_confirm.is_some()
             || self.mcp_dialog.is_some()
             || self.mcp_confirm.is_some()
             || self.websearch_dialog.is_some()
@@ -571,8 +573,8 @@ impl SettingsScreen {
             model_picker: ModelPicker::new(Vec::new()),
             sandbox_offered: crate::sandbox::SandboxAvailability::default(),
             sandbox_active: crate::args::SandboxChoice::Local,
-            sandbox_remembered: None,
             sandbox_dialog: None,
+            sandbox_confirm: None,
             mcp: Vec::new(),
             mcp_dialog: None,
             mcp_confirm: None,
@@ -731,24 +733,56 @@ impl SettingsScreen {
         rows
     }
 
-    /// The Sandbox page as rendered rows: the four kinds in the spec's
-    /// canonical order, then the add row. The detail names the kind's
-    /// stored fact; the marks say active, remembered, offered.
+    /// The Sandbox page as rendered rows: `local` and the built-in
+    /// bubblewrap posture pinned, the stored instances in name order,
+    /// then the add row. Every instance carries its own description,
+    /// what it allows and what it prevents; the detail line names the
+    /// kind's stored fact; the marks say active and offered.
     pub fn sandbox_rows(&self) -> Vec<SandboxRow<'_>> {
         let sandbox = self.stored.sandbox.as_ref();
         let active_name = sandbox.and_then(|s| s.active.as_deref());
-        // The host's own row is pinned: the local instance exists by
-        // doing nothing, and every stored instance lists after it, in
-        // the map's name order.
+        let active_bwrap_instance = active_name
+            .and_then(|name| self.stored.sandbox_instances.get(name))
+            .is_some_and(|instance| instance.kind == "bwrap");
+        let section_bwrap = sandbox.and_then(|s| s.bwrap.as_ref());
         let mut rows = vec![SandboxRow {
             name: "local",
             kind: crate::args::SandboxChoice::Local,
             detail: "this host".to_owned(),
+            description: "Complete access to your local machine.".to_owned(),
+            built_in: true,
             offered: true,
-            remembered: self.sandbox_remembered == Some(crate::args::SandboxChoice::Local),
             active: self.sandbox_active == crate::args::SandboxChoice::Local,
             add: false,
         }];
+        // The built-in bubblewrap posture: the one-enter choice for a
+        // user who wants light isolation without writing config. It
+        // runs the section's own `bwrap` block, else the standard
+        // posture, and is never a stored instance.
+        let bwrap_posture = rhema_sandbox_bwrap::Posture::from_parts(
+            section_bwrap.and_then(|settings| settings.host.as_deref()),
+            section_bwrap.and_then(|settings| settings.network),
+        );
+        let (bwrap_detail, bwrap_description) = match &bwrap_posture {
+            Ok(posture) => (posture.describe().to_owned(), bwrap_description(*posture)),
+            Err(err) => (
+                err.clone(),
+                format!("This instance's posture is invalid: {err}"),
+            ),
+        };
+        rows.push(SandboxRow {
+            name: "bubblewrap",
+            kind: crate::args::SandboxChoice::Bwrap,
+            detail: bwrap_detail,
+            description: bwrap_description,
+            built_in: true,
+            offered: self
+                .sandbox_offered
+                .offers(crate::args::SandboxChoice::Bwrap),
+            active: self.sandbox_active == crate::args::SandboxChoice::Bwrap
+                && !active_bwrap_instance,
+            add: false,
+        });
         rows.extend(
             self.stored
                 .sandbox_instances
@@ -756,10 +790,16 @@ impl SettingsScreen {
                 .map(|(name, instance)| {
                     let kind = crate::args::SandboxChoice::from_stored(Some(&instance.kind));
                     let vm = instance.vm.unwrap_or(false) && instance.kind == "lxd";
-                    SandboxRow {
-                        name,
-                        kind: kind.unwrap_or(crate::args::SandboxChoice::Local),
-                        detail: match (instance.target.as_deref(), vm) {
+                    let detail = if instance.kind == "bwrap" {
+                        match rhema_sandbox_bwrap::Posture::from_parts(
+                            instance.bwrap.as_ref().and_then(|s| s.host.as_deref()),
+                            instance.bwrap.as_ref().and_then(|s| s.network),
+                        ) {
+                            Ok(posture) => posture.describe().to_owned(),
+                            Err(err) => err,
+                        }
+                    } else {
+                        match (instance.target.as_deref(), vm) {
                             (Some(target), false) => target.to_owned(),
                             (Some(target), true) => format!("{target} · vm"),
                             (None, true) => "named after this workspace · vm".to_owned(),
@@ -769,11 +809,21 @@ impl SettingsScreen {
                                 "docker" | "lxd" => "named after this workspace".to_owned(),
                                 _ => "no target set".to_owned(),
                             },
-                        },
+                        }
+                    };
+                    SandboxRow {
+                        name,
+                        kind: kind.unwrap_or(crate::args::SandboxChoice::Local),
+                        detail,
+                        description: sandbox_description(
+                            &instance.kind,
+                            vm,
+                            instance.bwrap.as_ref(),
+                        ),
+                        built_in: false,
                         offered: kind
                             .map(|kind| self.sandbox_offered.offers(kind))
                             .unwrap_or(false),
-                        remembered: kind == self.sandbox_remembered,
                         active: active_name == Some(name.as_str()),
                         add: false,
                     }
@@ -784,8 +834,9 @@ impl SettingsScreen {
             name: "",
             kind: crate::args::SandboxChoice::Local,
             detail: String::new(),
+            description: String::new(),
+            built_in: false,
             offered: false,
-            remembered: false,
             active: false,
             add: true,
         });
@@ -823,24 +874,30 @@ impl SettingsScreen {
     /// answer [`Self::selected_sandbox_instance`] instead, and the add
     /// row answers neither.
     pub fn selected_sandbox(&self) -> Option<crate::args::SandboxChoice> {
-        if self.section != SettingsSection::Sandbox || self.sandbox_dialog.is_some() {
+        if self.section != SettingsSection::Sandbox
+            || self.sandbox_dialog.is_some()
+            || self.sandbox_confirm.is_some()
+        {
             return None;
         }
         self.sandbox_rows()
             .get(self.row)
-            .and_then(|row| (row.name == "local").then_some(row.kind))
+            .and_then(|row| row.built_in.then_some(row.kind))
     }
 
     /// The highlighted sandbox instance row's name; `None` on the
     /// local and add rows, with the dialog up, or anywhere but the
     /// Sandbox page.
     pub fn selected_sandbox_instance(&self) -> Option<&str> {
-        if self.section != SettingsSection::Sandbox || self.sandbox_dialog.is_some() {
+        if self.section != SettingsSection::Sandbox
+            || self.sandbox_dialog.is_some()
+            || self.sandbox_confirm.is_some()
+        {
             return None;
         }
         self.sandbox_rows()
             .get(self.row)
-            .and_then(|row| (!row.add && row.name != "local").then_some(row.name))
+            .and_then(|row| (!row.add && !row.built_in).then_some(row.name))
     }
 
     /// The highlighted subagent row; `None` anywhere but the Subagents
@@ -1058,6 +1115,21 @@ impl SettingsScreen {
                 SandboxDialogAction::Close => SettingsAction::CloseSandboxDialog,
             };
         }
+        if self.sandbox_confirm.is_some() {
+            // The removal confirm takes every key while it is up: esc
+            // must stay here, not back out of the screen behind it.
+            return match key.code {
+                KeyCode::Char('y' | 'Y') => {
+                    self.sandbox_confirm = None;
+                    SettingsAction::RemoveSandboxInstance
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.sandbox_confirm = None;
+                    SettingsAction::None
+                }
+                _ => SettingsAction::None,
+            };
+        }
         if let Some(action) = self
             .websearch_dialog
             .as_mut()
@@ -1236,7 +1308,12 @@ impl SettingsScreen {
                 SettingsAction::None
             }
             KeyCode::Char('d') if self.selected_sandbox_instance().is_some() => {
-                SettingsAction::RemoveSandboxInstance
+                // Removal asks first: the confirm modal arms here and
+                // the y that answers it carries the removal out.
+                if let Some(name) = self.selected_sandbox_instance() {
+                    self.sandbox_confirm = Some(name.to_owned());
+                }
+                SettingsAction::None
             }
             KeyCode::Char('c') if self.selected_profile().is_some() => {
                 SettingsAction::CycleProfileColor
@@ -1308,5 +1385,79 @@ impl SettingsScreen {
             }
             _ => SettingsAction::None,
         }
+    }
+}
+
+/// The second line under a `bwrap` row: what the posture allows and,
+/// the reason the row exists, what it stops a command from doing on
+/// the host.
+fn bwrap_description(posture: rhema_sandbox_bwrap::Posture) -> String {
+    let mut text = match posture.host {
+        rhema_sandbox_bwrap::HostAccess::ReadOnly => {
+            "Write access to your workspace, read-only to the rest of your machine. \
+             Light sandboxing: commands cannot change host files outside the workspace, \
+             see your other processes, or read credential files such as ~/.ssh and \
+             ~/.config/rhema/secrets.age."
+                .to_owned()
+        }
+        rhema_sandbox_bwrap::HostAccess::ReadWrite => {
+            "Write access to your workspace and the rest of your machine, except the \
+             credential files and directories this sandbox hides. Commands still cannot \
+             see your other processes."
+                .to_owned()
+        }
+        rhema_sandbox_bwrap::HostAccess::None => {
+            "Write access to your workspace, and only system binaries and libraries from \
+             the host. Commands cannot see your home directory, other processes, or your \
+             credentials."
+                .to_owned()
+        }
+    };
+    if posture.network {
+        text.push_str(" Network access is available.");
+    } else {
+        text.push_str(" No network access.");
+    }
+    text
+}
+
+/// The second line under a stored instance, by kind. A `bwrap` row
+/// describes its own posture; the rest name what the instance is and
+/// where the workspace lives.
+fn sandbox_description(
+    kind: &str,
+    vm: bool,
+    bwrap: Option<&rhema_config::BwrapSettings>,
+) -> String {
+    match kind {
+        "bwrap" => match rhema_sandbox_bwrap::Posture::from_parts(
+            bwrap.and_then(|settings| settings.host.as_deref()),
+            bwrap.and_then(|settings| settings.network),
+        ) {
+            Ok(posture) => bwrap_description(posture),
+            Err(err) => {
+                format!("This instance's posture is invalid, so it will not assemble: {err}")
+            }
+        },
+        "docker" => {
+            "A bind-mounted container: this workspace at its host path, with the container's \
+             own toolchain and no access to the rest of your home."
+                .to_owned()
+        }
+        "lxd" if vm => {
+            "An LXD virtual machine: the workspace is copied in, and the VM has its own \
+             kernel and filesystem."
+                .to_owned()
+        }
+        "lxd" => "A bind-mounted LXD container: this workspace at its host path, with the image's \
+             toolchain and no access to the rest of your home."
+            .to_owned(),
+        "ecrou" => "A microVM per command: the workspace is shared in, and nothing outside it \
+             survives between commands."
+            .to_owned(),
+        "ssh" => "A remote host over ssh: this workspace at its path on the far side, with \
+             nothing installed there."
+            .to_owned(),
+        other => format!("A stored sandbox instance of the unknown kind `{other}`."),
     }
 }

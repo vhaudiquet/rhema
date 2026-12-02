@@ -279,6 +279,183 @@ fn the_sandbox_page_marks_itself_experimental() {
     assert!(text.contains("Sandbox backends are experimental"), "{text}");
 }
 
+/// The Sandbox page's active mark leads the detail line, in the
+/// success green; the workspace memory is not a page mark.
+#[test]
+fn the_sandbox_page_puts_active_first_in_green() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Sandbox;
+    settings.sandbox_active = crate::args::SandboxChoice::Docker;
+    settings.stored = rhema_config::Profile::default();
+    settings.stored.sandbox = Some(rhema_config::SandboxSettings {
+        kind: Some("docker".to_owned()),
+        active: Some("dev".to_owned()),
+        ..rhema_config::SandboxSettings::default()
+    });
+    settings.stored.place_sandbox_instance(
+        "dev",
+        rhema_config::SandboxInstance {
+            kind: "docker".to_owned(),
+            target: Some("rhema-dev".to_owned()),
+            vm: None,
+            bwrap: None,
+        },
+    );
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal
+        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .unwrap();
+    let rows: Vec<String> = (0..40)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| row.contains("rhema-dev"))
+        .expect("the instance row");
+    assert!(row.contains("active · docker · rhema-dev"), "{row}");
+    assert!(!rows.join("\n").contains("last used here"));
+    let x = row.find("active").expect("the mark") as u16;
+    let y = rows
+        .iter()
+        .position(|row| row.contains("rhema-dev"))
+        .expect("the row's y") as u16;
+    assert_eq!(
+        terminal.backend().buffer()[(x, y)].fg,
+        DARK.ok,
+        "the active mark is the success green"
+    );
+}
+
+/// Bubblewrap's add flow is a second page: the posture form, not a
+/// pair of preset rows.
+#[test]
+fn the_sandbox_add_dialog_shows_the_bubblewrap_form() {
+    let mut dialog = crate::screens::AddSandboxDialog::new();
+    {
+        let mut settings = crate::screens::SettingsScreen::new();
+        settings.section = SettingsSection::Sandbox;
+        settings.sandbox_dialog = Some(crate::screens::AddSandboxDialog::new());
+        let mut hits = Vec::new();
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits)
+            })
+            .unwrap();
+        let lines: Vec<String> = (0..40)
+            .map(|y| {
+                (0..80)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        let text = lines.join("\n");
+        assert!(
+            text.contains("Add a sandbox instance · experimental"),
+            "{text}"
+        );
+        assert!(text.contains("ecrou"), "{text}");
+        assert!(text.contains("named per workspace"), "{text}");
+        assert!(text.contains("esc cancels"), "{text}");
+        // The kind data and the footer have a blank line between them.
+        let first = lines
+            .iter()
+            .position(|line| line.contains("namespaces, then choose"))
+            .expect("the first kind row");
+        let footer = lines
+            .iter()
+            .position(|line| line.contains("esc cancels"))
+            .expect("the footer");
+        assert_eq!(footer, first + 5, "{text}");
+    }
+    assert_eq!(
+        dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
+        crate::screens::SandboxDialogAction::None
+    );
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Sandbox;
+    settings.sandbox_dialog = Some(dialog);
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal
+        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .unwrap();
+    let lines: Vec<String> = (0..40)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Add a sandbox instance · bubblewrap"),
+        "{text}"
+    );
+    assert!(text.contains("host access"), "{text}");
+    assert!(text.contains("read-only"), "{text}");
+    assert!(text.contains("network"), "{text}");
+    assert!(text.contains("on"), "{text}");
+    assert!(text.contains("enter changes"), "{text}");
+    assert!(text.contains("Ok adds"), "{text}");
+    assert!(text.contains("esc back"), "{text}");
+    assert!(text.contains("[ Ok ]"), "{text}");
+    let button = lines
+        .iter()
+        .find(|line| line.contains("[ Ok ]"))
+        .expect("the Ok button rendered");
+    let x = button.chars().take_while(|c| *c != '[').count();
+    assert_eq!(x, 37, "the button is centered in the dialog: {button:?}");
+    // Parameter data, a gap, Ok, a gap, then the footer.
+    let host = lines
+        .iter()
+        .position(|line| line.contains("host access"))
+        .expect("the host row");
+    let ok = lines
+        .iter()
+        .position(|line| line.contains("[ Ok ]"))
+        .expect("the Ok row");
+    let footer = lines
+        .iter()
+        .position(|line| line.contains("up/down choose"))
+        .expect("the footer");
+    assert_eq!(ok, host + 3, "{text}");
+    assert_eq!(footer, host + 5, "{text}");
+}
+
+/// The sandbox instance removal confirm: the question says "this
+/// instance", the answer is y over n.
+#[test]
+fn the_sandbox_confirm_asks_about_this_instance() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Sandbox;
+    settings.sandbox_confirm = Some("dev".to_owned());
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal
+        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .unwrap();
+    let lines: Vec<String> = (0..40)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    let text = lines.join("\n");
+    assert!(text.contains(" Confirmation "), "{text}");
+    assert!(
+        text.contains("Are you sure you want to delete this instance?"),
+        "{text}"
+    );
+    assert!(text.contains("y/n"), "{text}");
+}
+
 /// The provider removal confirm: titled, the question names the
 /// instance, the answer is y over n, all over the dimmed page.
 #[test]
@@ -2610,6 +2787,7 @@ mod scroll_tests {
         app.sandboxed = Some(crate::sandbox::Sandboxed {
             choice: crate::args::SandboxChoice::Docker,
             target: "rhema-dev".to_owned(),
+            label: "dev".to_owned(),
             tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/workspace")),
             workspace: "/workspace".to_owned(),
             skills: Vec::new(),
@@ -2634,6 +2812,7 @@ mod scroll_tests {
                     kind: "docker".to_owned(),
                     target: Some("rhema-dev".to_owned()),
                     vm: None,
+                    bwrap: None,
                 },
             );
         });

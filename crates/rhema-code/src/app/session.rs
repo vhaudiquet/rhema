@@ -975,8 +975,9 @@ impl App {
     }
 
     /// The sandbox instances the input palette completes `/sandbox`
-    /// with: the session profile's configured instances, the one the
-    /// session currently runs `bash` in marked.
+    /// with: the built-ins (local always, bubblewrap when the machine
+    /// offers it) and the session profile's configured instances, the
+    /// one the session currently runs `bash` in marked.
     pub fn palette_sandboxes(&self) -> Vec<crate::screens::PaletteSandbox> {
         let effective = self.config.effective(self.session_profile.as_deref());
         let active_name = effective
@@ -984,21 +985,62 @@ impl App {
             .as_ref()
             .and_then(|sandbox| sandbox.active.clone());
         let running = self.active_sandbox();
-        effective
-            .sandbox_instances
-            .iter()
-            .map(|(name, instance)| crate::screens::PaletteSandbox {
+        let mut rows = Vec::new();
+        if !effective.sandbox_instances.contains_key("local") {
+            rows.push(crate::screens::PaletteSandbox {
+                name: "local".to_owned(),
+                kind: "local".to_owned(),
+                target: None,
+                description: "this host".to_owned(),
+                active: active_name.is_none() && running == SandboxChoice::Local,
+            });
+        }
+        if self.sandbox_offered.offers(SandboxChoice::Bwrap)
+            && !effective.sandbox_instances.contains_key("bubblewrap")
+        {
+            // The built-in bwrap runs the section's own posture, the
+            // standard one when the config names nothing.
+            let posture = effective
+                .sandbox
+                .as_ref()
+                .and_then(|sandbox| sandbox.bwrap.as_ref())
+                .map(|bwrap| {
+                    rhema_sandbox_bwrap::Posture::from_parts(bwrap.host.as_deref(), bwrap.network)
+                })
+                .unwrap_or_else(|| rhema_sandbox_bwrap::Posture::from_parts(None, None));
+            let description = match posture {
+                Ok(posture) => posture.describe().to_owned(),
+                Err(err) => format!("invalid posture: {err}"),
+            };
+            rows.push(crate::screens::PaletteSandbox {
+                name: "bubblewrap".to_owned(),
+                kind: "bwrap".to_owned(),
+                target: None,
+                description,
+                active: active_name.is_none() && running == SandboxChoice::Bwrap,
+            });
+        }
+        rows.extend(effective.sandbox_instances.iter().map(|(name, instance)| {
+            let target = instance
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|target| !target.is_empty())
+                .map(str::to_owned);
+            let mut description = instance.kind.clone();
+            if let Some(target) = &target {
+                description.push_str(&format!(" · {target}"));
+            }
+            crate::screens::PaletteSandbox {
                 name: name.clone(),
                 kind: instance.kind.clone(),
-                target: instance
-                    .target
-                    .clone()
-                    .map(|target| target.trim().to_owned())
-                    .filter(|target| !target.is_empty()),
+                target,
+                description,
                 active: active_name.as_deref() == Some(name.as_str())
                     && SandboxChoice::from_stored(Some(&instance.kind)) == Some(running),
-            })
-            .collect()
+            }
+        }));
+        rows
     }
 
     /// The active profile's name and display color: the `--profile` flag

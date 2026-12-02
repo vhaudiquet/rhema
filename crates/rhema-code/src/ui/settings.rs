@@ -4,9 +4,10 @@
 use super::dialogs::{
     render_add_decision_dialog, render_add_dialog, render_add_mcp_dialog,
     render_add_profile_dialog, render_add_sandbox_dialog, render_add_websearch_dialog,
-    render_deletion_confirm, render_mcp_confirm,
+    render_deletion_confirm, render_mcp_confirm, render_sandbox_confirm,
 };
 use super::*;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The page's air: cells of padding on each side of its text, and rows
 /// above its title, so a page reads as a page and not as a wall of text
@@ -198,6 +199,7 @@ pub(crate) fn render_settings(
     let modal = settings.dialog.is_some()
         || settings.add_profile.is_some()
         || settings.sandbox_dialog.is_some()
+        || settings.sandbox_confirm.is_some()
         || settings.mcp_dialog.is_some()
         || settings.mcp_confirm.is_some()
         || settings.websearch_confirm.is_some()
@@ -215,6 +217,9 @@ pub(crate) fn render_settings(
     }
     if let Some(dialog) = &settings.sandbox_dialog {
         render_add_sandbox_dialog(frame, dialog, theme);
+    }
+    if settings.sandbox_confirm.is_some() {
+        render_sandbox_confirm(frame, theme);
     }
     if let Some(dialog) = &settings.websearch_dialog {
         render_add_websearch_dialog(frame, dialog, theme);
@@ -296,6 +301,46 @@ pub(crate) fn settings_row(line: Line<'static>, selected: bool, theme: &Theme) -
     } else {
         line
     }
+}
+
+/// Word-wraps plain prose to `width` display cells. The settings
+/// pages carry descriptions longer than their column; a long word is
+/// split rather than allowed to overflow, and an empty string yields
+/// no line, so the caller can skip the paragraph.
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let word_width = word.width();
+        if word_width > width {
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            let mut chunk = String::new();
+            for ch in word.chars() {
+                if chunk.width() + ch.width().unwrap_or(0) > width {
+                    lines.push(std::mem::take(&mut chunk));
+                }
+                chunk.push(ch);
+            }
+            current = chunk;
+            continue;
+        }
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.width() + 1 + word_width <= width {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 /// The view's shape: a bar of the block's estimated tokens against the
@@ -515,46 +560,64 @@ pub(crate) fn settings_page(
             let mut row_hits = Vec::new();
             for (index, row) in settings.sandbox_rows().iter().enumerate() {
                 let selected = index == settings.row;
-                row_hits.push((lines.len(), SettingsHit::PageRow(index)));
-                let line = if row.add {
-                    Line::from(vec![
-                        Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
-                        Span::raw("+ Add a sandbox instance...").fg(theme.text2),
-                    ])
+                let start = lines.len();
+                if row.add {
+                    row_hits.push((start, SettingsHit::PageRow(index)));
+                    lines.push(settings_row(
+                        Line::from(vec![
+                            Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
+                            Span::raw("+ Add a sandbox instance...").fg(theme.text2),
+                        ]),
+                        selected,
+                        theme,
+                    ));
+                    continue;
+                }
+                let mut detail = if row.built_in {
+                    row.detail.clone()
                 } else {
-                    let mut detail = if row.name == "local" {
-                        row.detail.clone()
-                    } else {
-                        format!("{} · {}", row.kind.stored_name(), row.detail)
-                    };
-                    if row.active {
-                        detail.push_str(" · active");
-                    }
-                    if row.remembered {
-                        detail.push_str(" · last used here");
-                    }
-                    if !row.offered {
-                        detail.push_str(" · not offered here");
-                    }
-                    let name_style = if row.active {
-                        Style::default().fg(theme.text).bold()
-                    } else {
-                        Style::default().fg(theme.text)
-                    };
-                    Line::from(vec![
-                        Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
-                        Span::styled(row.name.to_owned(), name_style),
-                        Span::raw(format!("  {detail}")).fg(theme.text3),
-                    ])
+                    format!("{} · {}", row.kind.stored_name(), row.detail)
                 };
-                lines.push(settings_row(line, selected, theme));
+                if !row.offered {
+                    detail.push_str(" · not offered");
+                }
+                let name_style = if row.active {
+                    Style::default().fg(theme.text).bold()
+                } else {
+                    Style::default().fg(theme.text)
+                };
+                let mut title = vec![
+                    Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
+                    Span::styled(row.name.to_owned(), name_style),
+                    Span::raw("  ").fg(theme.text3),
+                ];
+                if row.active {
+                    title.push(Span::styled("active", Style::default().fg(theme.ok)));
+                    title.push(Span::raw(" · ").fg(theme.text3));
+                }
+                title.push(Span::raw(detail).fg(theme.text3));
+                row_hits.push((start, SettingsHit::PageRow(index)));
+                lines.push(settings_row(Line::from(title), selected, theme));
+                // The instance's own line: what it allows, and what it
+                // prevents. Every rendered line is a hit for the same
+                // row, so clicking the description selects it too.
+                for part in wrap_text(&row.description, width.saturating_sub(4)) {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    row_hits.push((lines.len(), SettingsHit::PageRow(index)));
+                    lines.push(settings_row(
+                        Line::from(vec![Span::raw("    "), Span::raw(part).fg(theme.text3)]),
+                        selected,
+                        theme,
+                    ));
+                }
+                lines.push(Line::default());
             }
             lines.push(Line::default());
             (
                 lines,
-                footer(
-                    "enter runs bash here · d removes the instance · docker, lxd, ecrou can be added",
-                ),
+                footer("enter runs bash · d removes · + add a sandbox"),
                 row_hits,
             )
         }

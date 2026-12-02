@@ -306,3 +306,35 @@ fn a_decision_entry_round_trips_and_rejects_unknown_fields() {
         serde_yaml::from_str("provider: jev\nbase_url: http://localhost:30000\n").unwrap();
     assert_eq!(routed.base_url.as_deref(), Some("http://localhost:30000"));
 }
+
+#[test]
+fn a_bwrap_posture_round_trips_and_refuses_unknown_keys() {
+    let raw = "\
+kind: bwrap
+bwrap:
+  host: none
+  network: false
+";
+    let instance: SandboxInstance = serde_yaml::from_str(raw).expect("the instance parses");
+    let posture = instance.bwrap.as_ref().expect("the posture is stored");
+    assert_eq!(posture.host.as_deref(), Some("none"));
+    assert_eq!(posture.network, Some(false));
+    let back = serde_yaml::to_string(&instance).expect("the instance writes");
+    assert!(back.contains("host: none"), "{back}");
+    assert!(back.contains("network: false"), "{back}");
+    // The section's kind-only form carries the same block.
+    let section: SandboxSettings = serde_yaml::from_str(
+        "\
+kind: bwrap
+bwrap:
+  host: rw
+",
+    )
+    .expect("the section parses");
+    assert_eq!(
+        section.bwrap.and_then(|posture| posture.host).as_deref(),
+        Some("rw")
+    );
+    // A typo is refused at the schema, not silently ignored.
+    assert!(serde_yaml::from_str::<BwrapSettings>("host: ro\ncaps: all\n").is_err());
+}

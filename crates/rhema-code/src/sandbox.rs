@@ -31,6 +31,7 @@ use rhema_host_agent::HostAgentConfig;
 use rhema_prompt::Skill;
 use rhema_sandbox::kit::SharedRoot;
 use rhema_sandbox::{FsRoot, InstanceLock, OutputOnly, Sandbox, ShellSandbox, seed_workspace};
+use rhema_sandbox_bwrap::{BwrapSandbox, HostAccess as BwrapHost};
 use rhema_sandbox_docker::DockerSandbox;
 use rhema_sandbox_ecrou::{DEFAULT_IMAGE, EcrouSandbox};
 use rhema_sandbox_lxd::LxdSandbox;
@@ -74,11 +75,16 @@ pub struct Sandboxed {
     /// once the result lands on the app.
     pub choice: SandboxChoice,
     /// What the choice resolved to and bound to: the container, the LXD
-    /// instance, the ssh host, or the ecrou image. A
-    /// profile switch compares this against its own resolution to keep
-    /// a session that would land in the very same place from paying for
-    /// a re-assembly.
+    /// instance, the ssh host, the ecrou image, or the bwrap identity
+    /// (the instance's name and posture). A profile switch compares
+    /// this against its own resolution to keep a session that would
+    /// land in the very same place from paying for a re-assembly.
     pub target: String,
+    /// The footer's name for this assembly: the stored instance's name
+    /// when one is selected, the kind's own label otherwise (the
+    /// container name for a derived docker instance, `bubblewrap` for
+    /// the built-in posture).
+    pub label: String,
     /// The shell whose commands run in the sandbox; the subagents'
     /// inner shell inherits its executor.
     pub tools: Arc<ShellTools>,
@@ -527,6 +533,42 @@ pub async fn assemble(
     let sandbox: Arc<dyn Sandbox> = match choice {
         // The caller skips this arm; the fast path constructs nothing.
         SandboxChoice::Local => anyhow::bail!("the local sandbox needs no assembly"),
+        SandboxChoice::Bwrap => {
+            // The fs-sharing member with namespaces: the workspace is
+            // the host directory itself, so the file routes stay plain
+            // fs and only exec crosses the boundary.
+            target = bwrap_identity(profile);
+            let posture = bwrap_posture(profile)?;
+            let root = FsRoot::new(workspace.to_path_buf())
+                .map_err(|err| anyhow::anyhow!("bwrap sandbox root: {err}"))?;
+            let runtime = mounted_runtime();
+            let mut sandbox = BwrapSandbox::new(root, posture);
+            if let Some(runtime) = &runtime {
+                sandbox = sandbox.with_runtime(runtime.clone());
+            }
+            // The user's service bus goes in every posture; a posture
+            // that maps the host also hides the credential directories
+            // and the session store behind its root.
+            let uid = workspace_owner(workspace)?.0;
+            let masks = if posture.host == BwrapHost::None {
+                bwrap_service_masks(uid)
+            } else {
+                match rhema_config::Home::discover() {
+                    Ok(home) => bwrap_masks(&home, uid),
+                    Err(err) => {
+                        eprintln!("warning: bwrap has no home to mask: {err}");
+                        bwrap_service_masks(uid)
+                    }
+                }
+            };
+            sandbox = sandbox.with_masks(masks);
+            // A posture that maps the host can read the user's skills
+            // where they live; the `none` posture has no home, so the
+            // bodies ride the seed into the workspace instead.
+            mounted_skills = posture.host != BwrapHost::None;
+            shared = runtime.map(SharedRoot::new);
+            Arc::new(sandbox)
+        }
         SandboxChoice::Docker => {
             let stored = sandbox_target(profile, "docker");
             let container = stored
@@ -689,6 +731,19 @@ pub async fn assemble(
             Arc::new(sandbox)
         }
     };
+    // The footer's label: the stored instance's name when one is
+    // selected. bwrap's kind-only default must not pick up the first
+    // stored instance the generic fallback would find, so it reads its
+    // active pointer directly.
+    let label = match choice {
+        SandboxChoice::Bwrap => bwrap_active_instance(profile)
+            .map(|(name, _)| name.to_owned())
+            .unwrap_or_else(|| "bubblewrap".to_owned()),
+        _ => profile
+            .sandbox_instance_for(choice.stored_name())
+            .map(|(name, _)| name.to_owned())
+            .unwrap_or_else(|| target.clone()),
+    };
     // The mount and ssh postures see the workspace at its own path.
     let workspace_string = host_workspace;
     let home = rhema_config::Home::discover().ok();
@@ -786,6 +841,7 @@ pub async fn assemble(
     Ok(Sandboxed {
         choice,
         target,
+        label,
         tools,
         workspace: workspace_string,
         skills,
@@ -1008,12 +1064,112 @@ fn stop_instance(program: &str, argv: &[String]) -> std::io::Result<bool> {
         .map(|status| status.success())
 }
 
+/// The `bwrap` instance the section's active pointer names, only when
+/// it is a `bwrap` instance. The kind-only default must not fall back
+/// to the first stored instance the generic lookup would pick: it runs
+/// the built-in posture.
+fn bwrap_active_instance(profile: &Profile) -> Option<(&str, &rhema_config::SandboxInstance)> {
+    let active = profile.sandbox.as_ref()?.active.as_deref()?;
+    let instance = profile.sandbox_instances.get(active)?;
+    (instance.kind == "bwrap").then_some((active, instance))
+}
+
+/// The posture settings in force: the active instance's own block when
+/// one is selected, else the section's, else none (the defaults).
+fn bwrap_settings(profile: &Profile) -> Option<&rhema_config::BwrapSettings> {
+    match bwrap_active_instance(profile) {
+        Some((_, instance)) => instance.bwrap.as_ref(),
+        None => profile.sandbox_bwrap(),
+    }
+}
+
+/// The parsed posture, with an unknown `host` spelling an error that
+/// names the value: a config typo must not silently widen the sandbox.
+fn bwrap_posture(profile: &Profile) -> anyhow::Result<rhema_sandbox_bwrap::Posture> {
+    let settings = bwrap_settings(profile);
+    rhema_sandbox_bwrap::Posture::from_parts(
+        settings.and_then(|settings| settings.host.as_deref()),
+        settings.and_then(|settings| settings.network),
+    )
+    .map_err(|err| anyhow::anyhow!("the bwrap sandbox posture: {err}"))
+}
+
+/// The identity a profile switch compares: the instance's name (when
+/// one is selected) plus the stored posture. Two profiles naming the
+/// same instance with different postures must re-assemble.
+fn bwrap_identity(profile: &Profile) -> String {
+    let settings = bwrap_settings(profile);
+    let host = settings
+        .and_then(|settings| settings.host.as_deref())
+        .unwrap_or("ro");
+    let network = settings
+        .and_then(|settings| settings.network)
+        .unwrap_or(true);
+    match bwrap_active_instance(profile) {
+        Some((name, _)) => format!("{name}:{host}:{network}"),
+        None => format!("bwrap:{host}:{network}"),
+    }
+}
+
+/// The host paths the host-mapping postures hide: the settings and secret
+/// store, the session cache and state, and the well-known credential
+/// directories. Paths that do not exist are skipped by the backend.
+fn bwrap_masks(home: &rhema_config::Home, uid: u32) -> Vec<PathBuf> {
+    let mut masks = vec![
+        home.config_file(),
+        home.secrets_file(),
+        home.secrets_key(),
+        home.cache.clone(),
+        home.state.clone(),
+    ];
+    for relative in [
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".azure",
+        ".kube",
+        ".docker",
+        ".netrc",
+        ".git-credentials",
+        ".npmrc",
+        ".pypirc",
+        ".cargo/credentials.toml",
+        ".password-store",
+        ".local/share/keyrings",
+        ".config/gh",
+        ".config/gcloud",
+        ".mozilla",
+        ".config/google-chrome",
+        ".config/chromium",
+        ".config/BraveSoftware",
+    ] {
+        masks.push(home.home.join(relative));
+    }
+    masks.extend(bwrap_service_masks(uid));
+    masks
+}
+
+/// The host services no command needs: the per-user runtime tree (the
+/// session bus, pipewire, the user's systemd sockets) and the system
+/// bus. The runtime root the backend shares is re-bound after the mask.
+fn bwrap_service_masks(uid: u32) -> Vec<PathBuf> {
+    vec![
+        PathBuf::from(format!("/run/user/{uid}")),
+        PathBuf::from("/run/dbus/system_bus_socket"),
+    ]
+}
+
 /// The target a non-local `kind` execs in: the named instance's first
 ///, the active pointer or the first stored of the kind, then the
 /// section's own single-instance fact, the shape the map grew out of.
 /// `None` means neither place has one and the caller derives or
 /// refuses.
 pub(crate) fn sandbox_target(profile: &Profile, kind: &str) -> Option<String> {
+    // bwrap's identity is its posture, not a host target: a stored
+    // `target` on the instance is not the thing the session binds to.
+    if kind == "bwrap" {
+        return Some(bwrap_identity(profile));
+    }
     profile
         .sandbox_instance_for(kind)
         .and_then(|(_, instance)| instance.target.clone())

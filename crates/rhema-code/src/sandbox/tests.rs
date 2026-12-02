@@ -552,6 +552,7 @@ fn local_is_offered_on_a_machine_that_offers_nothing_else() {
 #[test]
 fn the_offered_list_keeps_the_canonical_order() {
     let all = SandboxAvailability {
+        bwrap: true,
         docker: true,
         lxd: true,
         ecrou: true,
@@ -561,6 +562,7 @@ fn the_offered_list_keeps_the_canonical_order() {
         all.offered(),
         vec![
             SandboxChoice::Local,
+            SandboxChoice::Bwrap,
             SandboxChoice::Docker,
             SandboxChoice::Lxd,
             SandboxChoice::Ecrou,
@@ -570,20 +572,127 @@ fn the_offered_list_keeps_the_canonical_order() {
 }
 
 #[test]
+fn bwrap_is_offered_only_when_the_probe_answers() {
+    let bare = sandbox_profile(None);
+    assert!(
+        SandboxAvailability::from_parts(true, false, false, false, false, &bare)
+            .offers(SandboxChoice::Bwrap)
+    );
+    assert!(
+        !SandboxAvailability::from_parts(false, false, false, false, false, &bare)
+            .offers(SandboxChoice::Bwrap)
+    );
+}
+
+#[test]
+fn bwrap_kind_only_runs_the_builtin_posture_not_a_stored_instance() {
+    // A stored instance must not be picked up by the fallback: the
+    // kind-only selection is the pinned default, and the active
+    // pointer is what names an instance.
+    let mut profile = sandbox_profile(None);
+    profile.sandbox = Some(rhema_config::SandboxSettings {
+        kind: Some("bwrap".to_owned()),
+        ..rhema_config::SandboxSettings::default()
+    });
+    profile.place_sandbox_instance(
+        "strict",
+        rhema_config::SandboxInstance {
+            kind: "bwrap".to_owned(),
+            target: None,
+            vm: None,
+            bwrap: Some(rhema_config::BwrapSettings {
+                host: Some("none".to_owned()),
+                network: Some(false),
+            }),
+        },
+    );
+    assert_eq!(
+        sandbox_target(&profile, "bwrap").as_deref(),
+        Some("bwrap:ro:true"),
+        "no active pointer: the built-in posture wins"
+    );
+    // The pointer names the instance: its own posture is the identity.
+    profile.sandbox.as_mut().unwrap().active = Some("strict".to_owned());
+    assert_eq!(
+        sandbox_target(&profile, "bwrap").as_deref(),
+        Some("strict:none:false")
+    );
+    assert_eq!(
+        bwrap_posture(&profile).expect("the posture parses").host,
+        rhema_sandbox_bwrap::HostAccess::None
+    );
+}
+
+#[test]
+fn bwrap_section_settings_feed_the_kind_only_posture() {
+    let mut profile = sandbox_profile(None);
+    profile.sandbox = Some(rhema_config::SandboxSettings {
+        kind: Some("bwrap".to_owned()),
+        bwrap: Some(rhema_config::BwrapSettings {
+            host: Some("none".to_owned()),
+            network: Some(false),
+        }),
+        ..rhema_config::SandboxSettings::default()
+    });
+    assert_eq!(
+        sandbox_target(&profile, "bwrap").as_deref(),
+        Some("bwrap:none:false")
+    );
+    let posture = bwrap_posture(&profile).expect("the posture parses");
+    assert_eq!(posture.host, rhema_sandbox_bwrap::HostAccess::None);
+    assert!(!posture.network);
+}
+
+#[test]
+fn an_unknown_bwrap_host_is_an_error_not_a_wider_sandbox() {
+    let mut profile = sandbox_profile(None);
+    profile.sandbox = Some(rhema_config::SandboxSettings {
+        kind: Some("bwrap".to_owned()),
+        bwrap: Some(rhema_config::BwrapSettings {
+            host: Some("everything".to_owned()),
+            network: None,
+        }),
+        ..rhema_config::SandboxSettings::default()
+    });
+    let err = bwrap_posture(&profile).expect_err("the typo is refused");
+    assert!(err.to_string().contains("everything"), "{err}");
+}
+
+#[test]
+fn bwrap_masks_cover_the_settings_the_secrets_and_the_session_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = rhema_config::Home::at(dir.path().to_path_buf(), dir.path().join("config"));
+    let masks = bwrap_masks(&home, 1000);
+    for expected in [
+        home.config_file(),
+        home.secrets_file(),
+        home.secrets_key(),
+        home.cache.clone(),
+        home.state.clone(),
+        home.home.join(".ssh"),
+        home.home.join(".aws"),
+        PathBuf::from("/run/user/1000"),
+    ] {
+        assert!(masks.contains(&expected), "missing {}", expected.display());
+    }
+}
+
+#[test]
 fn ssh_needs_both_the_binary_and_a_host() {
     let host = sandbox_profile(Some("deploy@box"));
     assert!(
-        SandboxAvailability::from_parts(true, false, false, true, &host).offers(SandboxChoice::Ssh)
+        SandboxAvailability::from_parts(false, true, false, false, true, &host)
+            .offers(SandboxChoice::Ssh)
     );
     // A configured host with no ssh binary is not offered.
     assert!(
-        !SandboxAvailability::from_parts(true, false, false, false, &host)
+        !SandboxAvailability::from_parts(false, true, false, false, false, &host)
             .offers(SandboxChoice::Ssh)
     );
     // A binary with nothing configured is not either.
     let bare = sandbox_profile(None);
     assert!(
-        !SandboxAvailability::from_parts(true, false, false, true, &bare)
+        !SandboxAvailability::from_parts(false, true, false, false, true, &bare)
             .offers(SandboxChoice::Ssh)
     );
 }
@@ -608,6 +717,7 @@ fn the_instance_map_outranks_the_section_fact_for_a_target() {
             kind: "docker".to_owned(),
             target: Some(" map-dev ".to_owned()),
             vm: None,
+            bwrap: None,
         },
     );
     assert_eq!(
@@ -631,11 +741,11 @@ fn the_instance_map_outranks_the_section_fact_for_a_target() {
 fn docker_passes_its_machine_fact_through_untouched() {
     let bare = sandbox_profile(None);
     assert!(
-        SandboxAvailability::from_parts(true, false, false, false, &bare)
+        SandboxAvailability::from_parts(false, true, false, false, false, &bare)
             .offers(SandboxChoice::Docker)
     );
     assert!(
-        !SandboxAvailability::from_parts(false, false, false, false, &bare)
+        !SandboxAvailability::from_parts(false, false, false, false, false, &bare)
             .offers(SandboxChoice::Docker)
     );
 }
@@ -648,6 +758,7 @@ fn the_assembly_applies_tools_before_and_workspace_after_the_wire_order() {
     let assembled = Sandboxed {
         choice: SandboxChoice::Ssh,
         target: "deploy@box".to_owned(),
+        label: "deploy@box".to_owned(),
         tools: Arc::new(ShellTools::new("/srv/ws")),
         workspace: "/srv/ws".to_owned(),
         skills: vec![Skill {

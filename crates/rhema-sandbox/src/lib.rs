@@ -12,7 +12,9 @@
 //! the process-spawning family's shared machinery
 //! ([`exec_util`], [`fsroot`]). The backends are sibling crates: the
 //! process family, `rhema-sandbox-local`, the commands as host
-//! processes rooted at one host directory; `rhema-sandbox-docker`, the
+//! processes rooted at one host directory; `rhema-sandbox-bwrap`, the
+//! same process body behind bubblewrap's mount, pid, and network
+//! namespaces; `rhema-sandbox-docker`, the
 //! bind-mounted container driven through the `docker` CLI;
 //! `rhema-sandbox-ssh`, the daemonless remote over `ssh`, plus
 //! `rhema-sandbox-http`, the protocol's HTTPS client, and

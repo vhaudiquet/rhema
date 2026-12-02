@@ -46,17 +46,20 @@ pub struct PaletteProfile {
 }
 
 /// One completable sandbox row, built from the session profile's
-/// configured instances: the palette reads it, `/sandbox <name>` runs
-/// `bash` in it.
+/// configured instances and the built-ins: the palette reads it,
+/// `/sandbox <name>` runs `bash` in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteSandbox {
     /// The instance's name, the value completion inserts.
     pub name: String,
-    /// The kind the instance runs: `docker`, `lxd`, `ssh`, `ecrou`,
-    /// stored as configured.
+    /// The kind the instance runs: `local`, `bwrap`, `docker`, `lxd`,
+    /// `ssh`, `ecrou`, stored as configured.
     pub kind: String,
     /// What the kind names its instance by, when configured.
     pub target: Option<String>,
+    /// The row's second column: the kind and target, or the built-in's
+    /// short fact.
+    pub description: String,
     /// Whether the session currently runs `bash` in this instance.
     pub active: bool,
 }
@@ -199,10 +202,9 @@ pub fn palette_rows(
             return rows;
         }
     }
-    // `/sandbox` completes from the profile's configured instances
-    // alone. A bare kind still runs (`/sandbox <name>` falls back to
-    // parsing the word as a kind), but the palette names nothing the
-    // profile does not.
+    // `/sandbox` completes the built-ins and the profile's configured
+    // instances. A bare kind still runs (`/sandbox <name>` falls back
+    // to parsing the word as a kind).
     if let Some(needle) = input.strip_prefix("/sandbox ") {
         let needle = needle.to_lowercase();
         let rows: Vec<PaletteRow> = sandboxes
@@ -435,14 +437,11 @@ pub(crate) fn profile_description(profile: &PaletteProfile) -> String {
     detail
 }
 
-/// A sandbox instance's palette description: the kind with its target,
-/// the way the settings Sandbox page says them, with the active marker
+/// A sandbox instance's palette description: the row's own detail,
+/// the way the settings Sandbox page says it, with the active marker
 /// last.
 pub(crate) fn sandbox_description(instance: &PaletteSandbox) -> String {
-    let mut detail = instance.kind.clone();
-    if let Some(target) = &instance.target {
-        detail.push_str(&format!(" · {target}"));
-    }
+    let mut detail = instance.description.clone();
     if instance.active {
         detail.push_str(" · active");
     }

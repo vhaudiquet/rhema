@@ -105,6 +105,10 @@ pub enum SandboxChoice {
     /// This host's processes rooted at the workspace, today's path,
     /// and the fallback for anything unset or unparseable.
     Local,
+    /// The local process family inside bubblewrap's mount, pid, ipc,
+    /// uts, and network namespaces: the workspace writable, the rest
+    /// of the machine read-only or absent, per the instance's posture.
+    Bwrap,
     /// A bind-mounted container, driven through the `docker` CLI.
     Docker,
     /// An LXD instance, container or `--vm`, one driver and a launch
@@ -124,6 +128,7 @@ impl SandboxChoice {
     pub fn from_stored(value: Option<&str>) -> Option<Self> {
         match value {
             Some("local") => Some(Self::Local),
+            Some("bwrap") | Some("bubblewrap") => Some(Self::Bwrap),
             Some("docker") => Some(Self::Docker),
             Some("lxd") => Some(Self::Lxd),
             Some("ecrou") => Some(Self::Ecrou),
@@ -137,6 +142,7 @@ impl SandboxChoice {
     pub fn stored_name(self) -> &'static str {
         match self {
             Self::Local => "local",
+            Self::Bwrap => "bwrap",
             Self::Docker => "docker",
             Self::Lxd => "lxd",
             Self::Ecrou => "ecrou",
@@ -555,6 +561,7 @@ mod tests {
         // persists back as exactly the spelling that parses to it.
         for (name, expected) in [
             ("local", SandboxChoice::Local),
+            ("bwrap", SandboxChoice::Bwrap),
             ("docker", SandboxChoice::Docker),
             ("lxd", SandboxChoice::Lxd),
             ("ssh", SandboxChoice::Ssh),

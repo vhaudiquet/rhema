@@ -3980,6 +3980,7 @@ fn sandbox_kind_profile(kind: &str) -> rhema_config::Profile {
 /// What this machine offers, spelled per test.
 fn offered(docker: bool, lxd: bool, ecrou: bool, ssh: bool) -> crate::sandbox::SandboxAvailability {
     crate::sandbox::SandboxAvailability {
+        bwrap: false,
         docker,
         lxd,
         ecrou,
@@ -4169,6 +4170,7 @@ fn choosing_a_sandbox_stores_the_kind_notes_the_workspace_and_rebuilds() {
     h.app.sandboxed = Some(crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
         target: "rhema-sandbox-proj".to_owned(),
+        label: "rhema-sandbox-proj".to_owned(),
         tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/workspace")),
         workspace: "/workspace".to_owned(),
         skills: Vec::new(),
@@ -4224,6 +4226,7 @@ fn choosing_a_non_local_sandbox_assembles_through_an_effect() {
     let assembled = crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
         target: "rhema-sandbox-proj".to_owned(),
+        label: "rhema-sandbox-proj".to_owned(),
         tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/host/ws")),
         workspace: "/host/ws".to_owned(),
         skills: Vec::new(),
@@ -4316,6 +4319,7 @@ fn slash_sandbox_with_an_instance_name_runs_bash_in_it() {
                 kind: "docker".to_owned(),
                 target: Some("rhema-dev".to_owned()),
                 vm: None,
+                bwrap: None,
             },
         );
     });
@@ -4383,6 +4387,7 @@ fn a_profile_switch_moves_bash_to_the_new_profiles_sandbox() {
     h.app.sandboxed = Some(crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
         target: "work-box".to_owned(),
+        label: "docker".to_owned(),
         tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/workspace")),
         workspace: "/workspace".to_owned(),
         skills: Vec::new(),
@@ -4429,6 +4434,7 @@ fn a_profile_switch_assembles_the_profile_moving_in() {
             kind: "docker".to_owned(),
             target: Some("work-box".to_owned()),
             vm: None,
+            bwrap: None,
         },
     );
     h.app.config.profiles.insert("work".to_owned(), work);
@@ -4456,6 +4462,7 @@ fn a_switch_keeps_a_sandbox_the_new_profile_resolves_to() {
     h.app.sandboxed = Some(crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
         target: "work-box".to_owned(),
+        label: "work-box".to_owned(),
         tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/workspace")),
         workspace: "/workspace".to_owned(),
         skills: Vec::new(),
@@ -4482,6 +4489,7 @@ fn a_switch_keeps_a_sandbox_the_new_profile_resolves_to() {
             kind: "docker".to_owned(),
             target: Some("work-box".to_owned()),
             vm: None,
+            bwrap: None,
         },
     );
     h.app.config.profiles.insert("work".to_owned(), work);
@@ -4524,6 +4532,7 @@ fn the_sandbox_badge_names_the_kind_or_the_instance() {
     h.app.sandboxed = Some(crate::sandbox::Sandboxed {
         choice: SandboxChoice::Docker,
         target: "work-box".to_owned(),
+        label: "docker".to_owned(),
         tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/workspace")),
         workspace: "/workspace".to_owned(),
         skills: Vec::new(),
@@ -4552,9 +4561,13 @@ fn the_sandbox_badge_names_the_kind_or_the_instance() {
                 kind: "docker".to_owned(),
                 target: Some("rhema-dev".to_owned()),
                 vm: None,
+                bwrap: None,
             },
         );
     });
+    // The badge reads the assembly's label, set when the instance's
+    // assembly landed.
+    h.app.sandboxed.as_mut().expect("assembled").label = "dev".to_owned();
     assert_eq!(h.app.sandbox_badge().as_deref(), Some("dev"));
 }
 
@@ -4594,7 +4607,7 @@ fn slash_sandbox_opens_the_settings_sandbox_page() {
             .iter()
             .map(|row| (row.name, row.offered))
             .collect::<Vec<_>>(),
-        vec![("local", true), ("", false)]
+        vec![("local", true), ("bubblewrap", false), ("", false)]
     );
 }
 
@@ -4609,13 +4622,15 @@ fn enter_on_a_sandbox_instance_row_runs_it() {
                 kind: "docker".to_owned(),
                 target: Some("rhema-dev".to_owned()),
                 vm: None,
+                bwrap: None,
             },
         );
     });
     h.store.save(&h.app.config).unwrap();
     crate::commands::dispatch(&mut h.app, "/sandbox");
-    // Down to the dev row, then enter: the assembly effect fires
-    // and the page closes.
+    // Down past the built-in bwrap row to the dev row, then enter:
+    // the assembly effect fires and the page closes.
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Down));
     let effects = h.app.on_key(key(KeyCode::Enter));
     assert_eq!(
@@ -4646,6 +4661,7 @@ fn sandbox_d_removes_the_instance_and_keeps_the_kind() {
                 kind: "docker".to_owned(),
                 target: Some("rhema-dev".to_owned()),
                 vm: None,
+                bwrap: None,
             },
         );
         profile.sandbox = Some(rhema_config::SandboxSettings {
@@ -4657,9 +4673,28 @@ fn sandbox_d_removes_the_instance_and_keeps_the_kind() {
     });
     h.store.save(&h.app.config).unwrap();
     crate::commands::dispatch(&mut h.app, "/sandbox");
-    // One down to the dev row, then d.
+    // Two downs to the dev row. D arms the confirm; n leaves the
+    // instance stored, d and y remove it.
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Char('d')));
+    let stored = h.store.load().unwrap();
+    let profile = stored.effective(Some("personal"));
+    assert!(
+        profile.sandbox_instances.contains_key("dev"),
+        "d asks before removing"
+    );
+    h.app.on_key(key(KeyCode::Char('n')));
+    let stored = h.store.load().unwrap();
+    assert!(
+        stored
+            .effective(Some("personal"))
+            .sandbox_instances
+            .contains_key("dev"),
+        "n keeps the instance"
+    );
+    h.app.on_key(key(KeyCode::Char('d')));
+    h.app.on_key(key(KeyCode::Char('y')));
     let stored = h.store.load().unwrap();
     let profile = stored.effective(Some("personal"));
     assert!(
@@ -4686,6 +4721,7 @@ fn sandbox_d_removes_the_instance_and_keeps_the_kind() {
     );
     // d on local does nothing: there is no instance there.
     h.app.on_key(key(KeyCode::Up));
+    h.app.on_key(key(KeyCode::Up));
     let notices = h.app.transcript.lines().len();
     h.app.on_key(key(KeyCode::Char('d')));
     assert_eq!(
@@ -4699,11 +4735,14 @@ fn sandbox_d_removes_the_instance_and_keeps_the_kind() {
 fn the_sandbox_add_dialog_stores_the_kinds_instance() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     crate::commands::dispatch(&mut h.app, "/sandbox");
-    // One down: local, add row. Enter opens the dialog; enter
-    // again stores docker, no name asked, the concrete one is
-    // the workspace's to set at assembly time.
+    // Down past local and bwrap to the add row. Enter opens the
+    // dialog; one down reaches docker, enter stores it, no name
+    // asked, the concrete one is the workspace's to set at
+    // assembly time.
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Enter)); // store docker
     let stored = h.store.load().unwrap();
     let profile = stored.effective(Some("personal"));
@@ -4735,13 +4774,16 @@ fn the_sandbox_add_dialog_stores_the_kinds_instance() {
             .any(|line| matches!(line, Line::Notice(text) if text.contains("docker"))),
         "the notice names the instance"
     );
-    // Same flow, lxd picked, two downs now, docker's row sits
-    // between local and the add row. Its launch flag stays unset
+    // Same flow with lxd picked: three downs reach the add row past
+    // local, bwrap, and the stored docker; two more in the dialog
+    // pass bubblewrap and docker. Its launch flag stays unset
     // (config.yaml's call).
     crate::commands::dispatch(&mut h.app, "/sandbox");
     h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Enter)); // store lxd
     let stored = h.store.load().unwrap();
@@ -4756,6 +4798,81 @@ fn the_sandbox_add_dialog_stores_the_kinds_instance() {
 }
 
 #[test]
+fn the_sandbox_add_dialog_stores_a_bwrap_posture() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    crate::commands::dispatch(&mut h.app, "/sandbox");
+    // Local, the built-in bwrap row, then the add row.
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Enter));
+    // The dialog's first row is bubblewrap; enter opens the form.
+    // Two downs reach the Ok row, where enter stores the default
+    // read-only, networked posture.
+    h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Enter));
+    let stored = h.store.load().unwrap();
+    let profile = stored.effective(Some("personal"));
+    let instance = profile
+        .sandbox_instances
+        .get("bwrap")
+        .expect("the default posture stored");
+    assert_eq!(instance.kind, "bwrap");
+    let posture = instance
+        .bwrap
+        .as_ref()
+        .expect("the instance carries a posture");
+    assert_eq!(posture.host.as_deref(), Some("ro"));
+    assert_eq!(posture.network, Some(true));
+
+    // The next instance takes the next free stem. Its form walks the
+    // host access to none and turns the network off.
+    crate::commands::dispatch(&mut h.app, "/sandbox");
+    for _ in 0..3 {
+        h.app.on_key(key(KeyCode::Down));
+    }
+    h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Left));
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Right));
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Enter));
+    let stored = h.store.load().unwrap();
+    let profile = stored.effective(Some("personal"));
+    let instance = profile
+        .sandbox_instances
+        .get("bwrap-2")
+        .expect("the second posture stored");
+    assert_eq!(instance.kind, "bwrap");
+    let posture = instance
+        .bwrap
+        .as_ref()
+        .expect("the instance carries a posture");
+    assert_eq!(posture.host.as_deref(), Some("none"));
+    assert_eq!(posture.network, Some(false));
+}
+
+#[test]
+fn the_sandbox_palette_offers_the_built_ins_without_config() {
+    let mut h = harness(None, None, Session::default());
+    h.app.sandbox_offered.bwrap = true;
+    let rows = h.app.palette_sandboxes();
+    let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["local", "bubblewrap"]);
+    assert_eq!(rows[0].description, "this host");
+    assert!(rows[0].active, "local is the starting home");
+    assert_eq!(rows[1].description, "read-only host · network");
+    assert!(!rows[1].active);
+    // A machine whose probe does not offer bwrap lists local alone.
+    h.app.sandbox_offered.bwrap = false;
+    let rows = h.app.palette_sandboxes();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "local");
+}
+
+#[test]
 fn the_sandbox_palette_completes_the_instances() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app.config.set_for_profile(Some("personal"), |profile| {
@@ -4765,6 +4882,7 @@ fn the_sandbox_palette_completes_the_instances() {
                 kind: "docker".to_owned(),
                 target: Some("rhema-dev".to_owned()),
                 vm: None,
+                bwrap: None,
             },
         );
         profile.place_sandbox_instance(
@@ -4773,9 +4891,11 @@ fn the_sandbox_palette_completes_the_instances() {
                 kind: "lxd".to_owned(),
                 target: None,
                 vm: Some(true),
+                bwrap: None,
             },
         );
     });
+    h.app.sandbox_offered.bwrap = true;
     let sandboxes = h.app.palette_sandboxes();
     let rows = |input: &str| {
         crate::screens::palette_rows(
@@ -4787,8 +4907,9 @@ fn the_sandbox_palette_completes_the_instances() {
             &crate::icons::UNICODE,
         )
     };
-    // The empty argument lists the configured instances and
-    // nothing else: the bare kinds never join the rows.
+    // The empty argument lists the built-ins first, then the
+    // configured instances. Map order: sandbox_instances is a
+    // BTreeMap, alphabetical.
     let names: Vec<String> = rows("/sandbox ")
         .into_iter()
         .filter_map(|row| match row {
@@ -4796,8 +4917,51 @@ fn the_sandbox_palette_completes_the_instances() {
             _ => None,
         })
         .collect();
-    // Map order: sandbox_instances is a BTreeMap, alphabetical.
-    assert_eq!(names, ["build".to_owned(), "dev".to_owned()]);
+    assert_eq!(
+        names,
+        [
+            "local".to_owned(),
+            "bubblewrap".to_owned(),
+            "build".to_owned(),
+            "dev".to_owned()
+        ]
+    );
+    // The active local row says so; the built-in bwrap names its
+    // default posture; the configured rows keep their kind and target.
+    let descriptions: Vec<String> = rows("/sandbox ")
+        .into_iter()
+        .filter_map(|row| match row {
+            crate::screens::PaletteRow::Sandbox { description, .. } => Some(description),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        descriptions,
+        [
+            "this host · active".to_owned(),
+            "read-only host · network".to_owned(),
+            "lxd".to_owned(),
+            "docker · rhema-dev".to_owned()
+        ]
+    );
+    // The built-ins narrow by name as well as the configured rows.
+    for (needle, expected) in [
+        ("local", "local"),
+        ("bubble", "bubblewrap"),
+        ("rhema", "dev"),
+    ] {
+        assert_eq!(
+            rows(&format!("/sandbox {needle}"))
+                .into_iter()
+                .filter_map(|row| match row {
+                    crate::screens::PaletteRow::Sandbox { value, .. } => Some(value),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec![expected.to_owned()],
+            "the {needle} stem"
+        );
+    }
     // A stem narrows across the name, the kind, and the target.
     assert_eq!(
         rows("/sandbox dev")
@@ -4840,6 +5004,25 @@ fn the_sandbox_palette_completes_the_instances() {
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "/sandbox dev");
+    // The same tab fills the built-in bubblewrap row.
+    let mut chat = crate::screens::ChatState::new();
+    for c in "/sandbox bubb".chars() {
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &sandboxes,
+            &crate::icons::UNICODE,
+        );
+    }
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &sandboxes,
+        &crate::icons::UNICODE,
+    );
+    assert_eq!(chat.input, "/sandbox bubblewrap");
 }
 
 #[test]

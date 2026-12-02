@@ -31,9 +31,10 @@ pub use decision::{
     DecisionKind, DecisionRow, decision_rows,
 };
 pub use dialogs::{
-    API_CHOICES, AddInstanceDialog, AddProfileDialog, AddSandboxDialog, DialogAction, DialogStage,
-    DialogStatus, PendingInstance, ProfileDialogAction, SANDBOX_ADD_KINDS, SandboxDialogAction,
-    SandboxRow,
+    API_CHOICES, AddInstanceDialog, AddProfileDialog, AddSandboxDialog, BWRAP_FORM_ROWS,
+    BWRAP_OK_ROW, BWRAP_OK_SCREEN_ROW, DialogAction, DialogStage, DialogStatus, KIND_FORM_ROWS,
+    PendingInstance, ProfileDialogAction, SANDBOX_ADD_OPTIONS, SandboxAddChoice, SandboxAddOption,
+    SandboxDialogAction, SandboxDialogStage, SandboxPosture, SandboxRow,
 };
 pub use mcp::{
     AddMcpServerDialog, MCP_TRANSPORTS, McpDialogAction, McpDialogStage, McpServerRow, PairLines,

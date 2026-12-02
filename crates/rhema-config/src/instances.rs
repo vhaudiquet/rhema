@@ -386,6 +386,24 @@ impl DecisionSettings {
         Some((name, &self.instances[name]))
     }
 }
+/// The `bwrap` instance's posture: how much of the host the sandbox
+/// sees and whether it keeps a network. Stored as written, the
+/// consumer parses; unset is the standard posture (`host: ro`, network
+/// on).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
+pub struct BwrapSettings {
+    /// How much of the host the sandbox maps: `none` for the system
+    /// tree only and a private home, `ro` for the whole host read-only
+    /// (the secret masks still apply), or `rw` for the whole host
+    /// read-write with the same masks. Unset is `ro`.
+    pub host: Option<String>,
+    /// Whether the sandbox shares the host network. Unset is on;
+    /// `false` gives the instance its own network namespace with no
+    /// route out.
+    pub network: Option<bool>,
+}
+
 /// One named place `bash` can run: a user-chosen name over a kind and
 /// whatever that kind needs, the sandbox twin of
 /// [`ProviderInstance`]. `local` needs no record: the local instance
@@ -393,8 +411,8 @@ impl DecisionSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SandboxInstance {
-    /// Which kind runs here: `docker`, `lxd`, `ssh`, `http`, or
-    /// `ecrou`. Stored as given, unknown spellings are the
+    /// Which kind runs here: `bwrap`, `docker`, `lxd`, `ssh`, `http`,
+    /// or `ecrou`. Stored as given, unknown spellings are the
     /// consumer's to resolve or reject.
     pub kind: String,
     /// What the kind names its instance by: the docker container, the
@@ -405,10 +423,15 @@ pub struct SandboxInstance {
     /// flag the assembly stands it up with. Unset is a container, and
     /// every other kind ignores it.
     pub vm: Option<bool>,
+    /// The `bwrap` instance's posture. Unset is the standard posture,
+    /// the same defaults the `bwrap` kind runs with when no instance
+    /// is named.
+    pub bwrap: Option<BwrapSettings>,
 }
 /// Where `bash` runs when a frontend honors the stored choice: the
-/// [`crate::profile::Profile`] section behind the sandbox kinds `local`, `docker`,
-/// `ssh`, and `http`. Every field is stored as a string and validated
+/// [`crate::profile::Profile`] section behind the sandbox kinds `local`,
+/// `bwrap`, `docker`, `lxd`, `ssh`, `http`, and `ecrou`. Every field is
+/// stored as a string and validated
 /// by the consumer, the same stance as every stored name:
 /// rhema-config stores, the frontend parses. A profile
 /// without this section and a `kind: local` section are the same
@@ -416,8 +439,8 @@ pub struct SandboxInstance {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct SandboxSettings {
-    /// The stored choice: `local`, `docker`, `lxd`, `ssh`, `http`, or
-    /// `ecrou`. The name is stored as given, unknown spellings are
+    /// The stored choice: `local`, `bwrap`, `docker`, `lxd`, `ssh`,
+    /// `http`, or `ecrou`. The name is stored as given, unknown spellings are
     /// the consumer's to resolve or reject.
     pub kind: Option<String>,
     /// The name of the active sandbox instance in
@@ -466,6 +489,10 @@ pub struct SandboxSettings {
     /// in the sandbox is readable by every command the model runs, so
     /// turning it on is a deliberate trust decision.
     pub inject_credentials: bool,
+    /// The `bwrap` kind's posture when the section names the kind
+    /// itself, with no instance selected. Unset is the standard
+    /// posture.
+    pub bwrap: Option<BwrapSettings>,
 }
 
 impl fmt::Debug for SandboxSettings {
@@ -481,6 +508,7 @@ impl fmt::Debug for SandboxSettings {
             .field("instance", &self.instance)
             .field("vm", &self.vm)
             .field("image", &self.image)
+            .field("bwrap", &self.bwrap)
             .finish()
     }
 }

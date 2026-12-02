@@ -474,7 +474,7 @@ decision, and a client-chosen sandbox URL would be an SSRF on a machine
 that executes commands.
 
 The same crate is what lets `rhema-code` choose where its `bash` runs:
-`local | docker | lxd | ecrou | ssh`, stored, remembered per workspace
+`local | bwrap | docker | lxd | ecrou | ssh`, stored, remembered per workspace
 beside the remembered profile, pickable in the TUI, probed for
 availability. The `HttpSandbox` client stays in the seam family for
 the cloud frontends; `rhema-code` does not link it, because its picker
@@ -482,7 +482,9 @@ never offered the kind. The choice is profile state like the provider and the
 model: a profile switch re-resolves `bash`'s home from the profile
 moving in and re-assembles it, so work and personal never share a
 sandbox by accident. Backends sort into two families, fs-sharing (`FsRoot`
-plus an exec prefix: local direct, bubblewrap, a bind-mounted container)
+plus an exec prefix: local direct, bubblewrap (`rhema-sandbox-bwrap`,
+the local exec body behind `bwrap`'s namespaces, three host-access
+modes and an optional network), a bind-mounted container)
 and fs-disjoint (copied containers, VMs, SSH, the protocol family), and
 a VM costs no client code at all: an image running `sandboxd` is
 packaging. The falsification test from the provider family repeats

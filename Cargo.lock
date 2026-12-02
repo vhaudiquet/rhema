@@ -4384,6 +4384,7 @@ dependencies = [
  "rhema-provider-openrouter",
  "rhema-provider-registry",
  "rhema-sandbox",
+ "rhema-sandbox-bwrap",
  "rhema-sandbox-docker",
  "rhema-sandbox-ecrou",
  "rhema-sandbox-lxd",
@@ -4798,6 +4799,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "rhema-sandbox-bwrap"
+version = "0.5.3"
+dependencies = [
+ "async-trait",
+ "rhema-sandbox",
+ "rhema-sandbox-local",
+ "tempfile",
  "tokio",
 ]
 

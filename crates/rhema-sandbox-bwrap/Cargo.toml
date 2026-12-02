@@ -1,0 +1,25 @@
+[package]
+name = "rhema-sandbox-bwrap"
+description = "Bubblewrap sandbox backend for the rhema `Sandbox` seam: the local process family wrapped in mount, pid, and network namespaces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# The seam and the process family's shared machinery (`spawn`): the
+# timeout prefix, the stream pump, the fs routes, `FsRoot`
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.5.3", features = ["spawn"] }
+# The direct path's exec body, reused through the command-wrapper seam:
+# one spawn, one pump, one exit classification for both backends
+rhema-sandbox-local = { path = "../rhema-sandbox-local", version = "0.5.3" }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = "3"
+
+[lints]
+workspace = true
