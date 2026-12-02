@@ -562,10 +562,26 @@ pub async fn assemble(
                 }
             };
             sandbox = sandbox.with_masks(masks);
-            // A posture that maps the host can read the user's skills
-            // where they live; the `none` posture has no home, so the
-            // bodies ride the seed into the workspace instead.
-            mounted_skills = posture.host != BwrapHost::None;
+            // The `none` posture maps no host home, so bind the two
+            // skill trees the prompt names at their host paths. The
+            // host-mapping postures already carry them through the
+            // root bind.
+            let skill_mounts = if posture.host == BwrapHost::None {
+                match rhema_config::Home::discover() {
+                    Ok(home) => [home.skills(), home.agents_skills()]
+                        .into_iter()
+                        .filter(|path| path.is_dir())
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            sandbox = sandbox.with_skill_mounts(skill_mounts);
+            // Every bwrap posture now exposes the skill trees: the
+            // host-mapping postures through the root bind, `none`
+            // through the read-only mounts above.
+            mounted_skills = true;
             shared = runtime.map(SharedRoot::new);
             Arc::new(sandbox)
         }
@@ -760,7 +776,12 @@ pub async fn assemble(
         .iter()
         .map(|(name, body)| (name.as_str(), body.as_str()))
         .collect();
-    if let Err(err) = ensure_seeded(&*sandbox, &workspace_string, &bodies, base_system).await {
+    // The mounted postures carry the skills themselves. Seeding them
+    // would only write the marker, and a SYSTEM.md copy, into a
+    // workspace that already sees them.
+    if !mounted_skills
+        && let Err(err) = ensure_seeded(&*sandbox, &workspace_string, &bodies, base_system).await
+    {
         // The instance this assembly derived is already up, and no
         // `Sandboxed` exists to stop it on the way out.
         abandon_instance(managed.as_ref(), instance_lock.as_ref());

@@ -23,8 +23,9 @@
 //!   tree are writable; the masked credential paths stay hidden.
 //! - [`HostAccess::None`] mounts the system tree (`/usr`, `/etc`,
 //!   `/lib*`, `/run`, and friends) read-only and gives the sandbox a
-//!   private, empty home under `/tmp`. It has none of the user's data
-//!   and no host home at all.
+//!   private, empty home under `/tmp`. The two skill trees the prompt
+//!   names ride a read-only bind at their host paths; no other host
+//!   home is visible.
 //!
 //! `network: false` removes the shared network namespace, so the
 //! command sees only a loopback interface. The sandbox is a process
@@ -56,8 +57,9 @@ pub const PROBE_BUDGET: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HostAccess {
     /// The system tree only (`/usr`, `/etc`, `/lib*`, `/run`, and
-    /// friends), read-only, with a private home under `/tmp`. No host
-    /// home, no user data.
+    /// friends), read-only, with a private home under `/tmp`. The two
+    /// skill trees are bound read-only at their host paths; no host
+    /// home is visible.
     None,
     /// The whole host, read-only, with the caller's masks applied.
     /// The workspace and the runtime root are the writable exceptions.
@@ -159,6 +161,11 @@ pub struct BwrapSandbox {
     /// Host paths hidden inside the sandbox: files become
     /// `/dev/null` binds, directories become empty tmpfs mounts.
     masks: Vec<PathBuf>,
+    /// Skill trees bound read-only at their host paths. The `none`
+    /// posture maps no host home, so these are how the prompt's global
+    /// and cross-agent skills stay visible without copying them into
+    /// the workspace.
+    skill_mounts: Vec<PathBuf>,
 }
 
 impl BwrapSandbox {
@@ -170,6 +177,7 @@ impl BwrapSandbox {
             posture,
             runtime: None,
             masks: Vec::new(),
+            skill_mounts: Vec::new(),
         }
     }
 
@@ -183,6 +191,14 @@ impl BwrapSandbox {
     /// host are emitted, so a machine without `~/.aws` pays nothing.
     pub fn with_masks(mut self, masks: Vec<PathBuf>) -> Self {
         self.masks = masks;
+        self
+    }
+
+    /// Binds `mounts` read-only at their host paths. The `none`
+    /// posture uses this for the skill trees the host tree does not
+    /// carry, so discovery's paths are readable without a seed.
+    pub fn with_skill_mounts(mut self, mounts: Vec<PathBuf>) -> Self {
+        self.skill_mounts = mounts;
         self
     }
 
@@ -201,6 +217,7 @@ impl BwrapSandbox {
                 posture: self.posture,
                 runtime: self.runtime.clone(),
                 masks: self.masks.clone(),
+                skill_mounts: self.skill_mounts.clone(),
             }),
         )
     }
@@ -243,6 +260,7 @@ struct BwrapCommand {
     posture: Posture,
     runtime: Option<PathBuf>,
     masks: Vec<PathBuf>,
+    skill_mounts: Vec<PathBuf>,
 }
 
 impl CommandWrapper for BwrapCommand {
@@ -297,6 +315,13 @@ impl CommandWrapper for BwrapCommand {
                 }
                 Err(_) => {}
             }
+        }
+
+        // The `none` posture has no host home, so the skill trees the
+        // prompt names are bound at their host paths. `--ro-bind-try`
+        // keeps a machine without one of them working.
+        for path in &self.skill_mounts {
+            bind_pair(&mut args, "--ro-bind-try", path, path);
         }
 
         bind_pair(&mut args, "--bind", workspace, workspace);
@@ -509,6 +534,7 @@ mod tests {
             posture,
             runtime: None,
             masks: Vec::new(),
+            skill_mounts: Vec::new(),
         };
         let spec = command
             .command(&request("true"), &root)
@@ -638,6 +664,73 @@ mod tests {
     }
 
     #[test]
+    fn the_none_posture_binds_the_skill_trees_read_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = FsRoot::new(dir.path().to_path_buf()).expect("root");
+        let skills = dir.path().join("skills");
+        std::fs::create_dir_all(&skills).expect("skills");
+        let command = BwrapCommand {
+            posture: Posture {
+                host: HostAccess::None,
+                network: true,
+            },
+            runtime: None,
+            masks: Vec::new(),
+            skill_mounts: vec![skills.clone()],
+        };
+        let spec = command
+            .command(&request("true"), &root)
+            .expect("the command builds");
+        let args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            pair(&args, "--ro-bind-try", &skills.to_string_lossy()),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn the_none_posture_reads_a_skill_tree_without_seeding_a_home() {
+        if !probe() {
+            eprintln!("bwrap is not available here; the skill mount test skips");
+            return;
+        }
+        let ws = tempfile::tempdir().expect("workspace");
+        let home = tempfile::tempdir().expect("home");
+        let skills = home.path().join("skills");
+        std::fs::create_dir_all(&skills).expect("skills");
+        let skill = skills.join("SKILL.md");
+        std::fs::write(&skill, "from the host").expect("skill");
+        let root = FsRoot::new(ws.path().to_path_buf()).expect("root");
+        let sandbox = BwrapSandbox::new(
+            root,
+            Posture {
+                host: HostAccess::None,
+                network: true,
+            },
+        )
+        .with_skill_mounts(vec![skills]);
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let command = format!("cat '{}'", skill.display());
+        let outcome = runtime
+            .block_on(sandbox.run(
+                request(&command),
+                &std::sync::atomic::AtomicBool::new(false),
+                &mut rhema_sandbox::OutputOnly(|_| {}),
+            ))
+            .expect("the command runs");
+        assert_eq!(outcome.code, Some(0));
+        assert!(
+            String::from_utf8_lossy(&outcome.stdout).contains("from the host"),
+            "stdout={:?}",
+            String::from_utf8_lossy(&outcome.stdout)
+        );
+    }
+
+    #[test]
     fn the_workspace_is_bound_writable_after_the_masks() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = FsRoot::new(dir.path().to_path_buf()).expect("root");
@@ -647,6 +740,7 @@ mod tests {
             posture: Posture::default(),
             runtime: None,
             masks: vec![secret.clone()],
+            skill_mounts: Vec::new(),
         };
         let spec = command
             .command(&request("true"), &root)
@@ -684,6 +778,7 @@ mod tests {
             posture: Posture::default(),
             runtime: None,
             masks: Vec::new(),
+            skill_mounts: Vec::new(),
         };
         let mut req = request("true");
         req.cwd = workspace.clone();
