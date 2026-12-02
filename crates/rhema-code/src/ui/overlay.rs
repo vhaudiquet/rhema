@@ -96,12 +96,12 @@ pub(crate) fn render_command_palette(
 }
 
 /// The palette row's name column: the command's name, the model's
-/// provider-prefixed id, the same shape the picker's rows carry, the
+/// namespace-qualified id, the same shape the picker's rows carry, the
 /// profile's name, the sandbox word, or the path entry's name.
 pub(crate) fn palette_row_name(row: &crate::screens::PaletteRow) -> String {
     match row {
         crate::screens::PaletteRow::Command(spec) => spec.name.to_owned(),
-        crate::screens::PaletteRow::Model { provider, id, .. } => format!("{provider}/{id}"),
+        crate::screens::PaletteRow::Model { namespace, id, .. } => format!("{namespace}/{id}"),
         crate::screens::PaletteRow::Profile { name, .. } => name.clone(),
         crate::screens::PaletteRow::Choice { value, .. } => (*value).to_owned(),
         crate::screens::PaletteRow::Sandbox { value, .. } => value.clone(),

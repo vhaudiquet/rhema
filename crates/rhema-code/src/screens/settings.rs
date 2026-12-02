@@ -648,10 +648,11 @@ impl SettingsScreen {
     fn current_model_index(&self) -> Option<usize> {
         let provider = self.stored.provider_name()?;
         let id = self.stored.model.clone()?;
+        let namespace = crate::screens::model_namespace(self.stored.instance.as_deref(), &provider);
         self.model_picker
             .rows()
             .iter()
-            .position(|row| row.provider() == provider && row.id() == id)
+            .position(|row| row.namespace() == namespace && row.id() == id)
     }
 
     /// Puts the Models page's cursor on the row of the model in use.

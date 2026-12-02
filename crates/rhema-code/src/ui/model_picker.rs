@@ -89,18 +89,28 @@ fn render_rows(
     // selected row's `❯ ` and a blank on the rest; the columns fill what
     // is left.
     let text_width = width.saturating_sub(2);
-    let current = picker
-        .current
+    let current_owner = picker.current.as_ref().map(|current| {
+        (
+            crate::screens::model_namespace(current.instance.as_deref(), &current.provider),
+            current.id.clone(),
+        )
+    });
+    let current = current_owner
         .as_ref()
-        .map(|current| (current.provider.as_str(), current.id.as_str()));
+        .map(|(namespace, id)| (namespace.as_str(), id.as_str()));
     // The columns are measured over the whole catalog, not over the rows
     // a filter left: a table whose columns moved as you typed would be
     // unreadable, and "no match" would lose the titles that say what it
     // has no match for.
-    let cards: Vec<(&str, &ModelCard)> = picker
+    let namespaces: Vec<String> = picker
         .catalog()
         .iter()
-        .map(|entry| (entry.provider, &entry.model))
+        .map(crate::screens::CatalogModel::namespace)
+        .collect();
+    let cards: Vec<(&str, &ModelCard)> = namespaces
+        .iter()
+        .map(String::as_str)
+        .zip(picker.catalog().iter().map(|entry| &entry.model))
         .collect();
     let titled = !cards.is_empty();
     let columns = Columns::of(&cards, current, icons, text_width);
@@ -390,17 +400,18 @@ fn row_line(
     icons: &crate::icons::Icons,
     theme: &Theme,
 ) -> Line<'static> {
+    let namespace = row.namespace();
     let Some(model) = row.card() else {
         // The profile's own model, offered when the catalog names none.
         let line = Line::from(vec![
-            Span::raw(format!("{}/", row.provider())).fg(theme.text3),
+            Span::raw(format!("{namespace}/")).fg(theme.text3),
             Span::raw(row.id().to_owned()).bold(),
             Span::raw("  · in use").fg(theme.ok),
         ]);
         return truncate_line(line, columns.model);
     };
-    let in_use = current.is_some_and(|(provider, id)| provider == row.provider() && id == row.id());
-    model_row_marked(row.provider(), model, in_use, icons, theme, columns)
+    let in_use = current.is_some_and(|(name, id)| namespace == name && id == row.id());
+    model_row_marked(&namespace, model, in_use, icons, theme, columns)
 }
 
 /// A catalog row on its own, for the tests that check a cell's text.

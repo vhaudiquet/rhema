@@ -1607,6 +1607,59 @@ fn slash_model_with_a_unique_prefix_resolves_and_an_unknown_needle_says_so() {
 }
 
 #[test]
+fn slash_model_names_one_of_several_instances_of_a_kind() {
+    let mut h = harness(Some("g"), Some("m-a"), Session::default());
+    // Two Google logins beside each other: the kind alone cannot say
+    // which one a model comes from.
+    h.app.config.set_for_profile(Some("personal"), |profile| {
+        for (name, key) in [("Google Gemini", "g"), ("Google Backup", "g2")] {
+            profile.upsert_instance(
+                name,
+                rhema_config::ProviderInstance {
+                    provider: "google".into(),
+                    api_key: Some(key.into()),
+                    ..rhema_config::ProviderInstance::default()
+                },
+            );
+        }
+        profile.instance = Some("Google Backup".into());
+    });
+    let fetch = |instance: &str, ids: Vec<ModelCard>| crate::events::CatalogFetch {
+        provider: "google",
+        instance: Some(instance.to_owned()),
+        result: Ok(ids),
+    };
+    h.app.on_event(UiEvent::ModelsLoaded {
+        why: FetchWhy::Bootstrap,
+        remaining: 0,
+        result: vec![
+            fetch("Google Gemini", vec![model("m-a"), model("m-b")]),
+            fetch("Google Backup", vec![model("m-b")]),
+        ],
+    });
+    // The older kind spelling still resolves: with several instances of
+    // that kind the active one wins, which is what it did before the
+    // namespace existed.
+    crate::commands::dispatch(&mut h.app, "/model google/m-b");
+    assert_eq!(
+        h.store.load().unwrap().effective(None).instance.as_deref(),
+        Some("Google Backup")
+    );
+    // The instance namespace names the login the kind cannot.
+    crate::commands::dispatch(&mut h.app, "/model google-gemini/m-b");
+    assert_eq!(
+        h.store.load().unwrap().effective(None).instance.as_deref(),
+        Some("Google Gemini")
+    );
+    assert!(
+        h.app
+            .transcript
+            .lines()
+            .contains(&Line::Notice("model switched to google-gemini/m-b".into()))
+    );
+}
+
+#[test]
 fn slash_switch_changes_the_model_for_the_session_only() {
     let mut h = harness(Some("g"), Some("m-a"), Session::default());
     h.app.on_event(UiEvent::ModelsLoaded {

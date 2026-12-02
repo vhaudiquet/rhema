@@ -91,10 +91,10 @@ fn completion_input(row: &PaletteRow) -> Option<String> {
         PaletteRow::Command(spec) => Some(spec.name.to_owned()),
         PaletteRow::Model {
             command,
-            provider,
+            namespace,
             id,
             ..
-        } => Some(format!("{command} {provider}/{id}")),
+        } => Some(format!("{command} {namespace}/{id}")),
         PaletteRow::Profile { name, .. } => Some(format!("/profile {name}")),
         PaletteRow::Choice { command, value, .. } => Some(format!("{command} {value}")),
         PaletteRow::Sandbox { value, .. } => Some(format!("/sandbox {value}")),

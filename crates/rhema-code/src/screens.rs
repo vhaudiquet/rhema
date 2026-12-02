@@ -42,6 +42,7 @@ pub use mcp::{
 };
 pub use model_picker::{
     CatalogModel, CurrentModel, ModelPicker, ModelPickerAction, ModelPickerStatus, PickerRow,
+    model_namespace, normalize_instance_name,
 };
 pub(crate) use palette::format_tokens;
 pub use palette::{

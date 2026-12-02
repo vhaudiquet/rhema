@@ -17,9 +17,9 @@ const KEEP_RELEASES: usize = 2;
 const MAX_AGE_DAYS: i32 = 365;
 
 /// One pickable model, tagged with its provider's config name and the
-/// instance it came from: the row prefix, the filter's provider match,
-/// and the switch target on choose. A profile may hold several logins,
-/// including several of one provider, so a catalog spans both.
+/// instance it came from: the row prefix, the filter's match, and the
+/// switch target on choose. A profile may hold several logins, including
+/// several of one provider, so a catalog spans both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogModel {
     /// The provider's config name (`google`, `openrouter`, ...).
@@ -28,6 +28,36 @@ pub struct CatalogModel {
     pub instance: Option<String>,
     /// The normalized model.
     pub model: ModelCard,
+}
+
+impl CatalogModel {
+    /// The name its fully-qualified id carries: the instance's name,
+    /// normalized, or the provider's kind for an environment-only
+    /// fetch. Two instances of one provider therefore get two
+    /// namespaces, which is what lets `/model` name one of them.
+    pub fn namespace(&self) -> String {
+        model_namespace(self.instance.as_deref(), self.provider)
+    }
+}
+
+/// The namespace a model's qualified name carries: `instance` when the
+/// row came from one, else the provider's kind.
+pub fn model_namespace(instance: Option<&str>, provider: &str) -> String {
+    match instance {
+        Some(name) => normalize_instance_name(name),
+        None => provider.to_owned(),
+    }
+}
+
+/// The spelling `/model` takes for an instance name: lowercased, with
+/// each run of whitespace turned into one dash. `OpenCode Go Backup`
+/// becomes `opencode-go-backup`.
+pub fn normalize_instance_name(name: &str) -> String {
+    name.trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// The model the profile already runs, offered as a row when the
@@ -93,6 +123,17 @@ impl<'a> PickerRow<'a> {
         match self {
             PickerRow::Current(current) => &current.provider,
             PickerRow::Catalog(entry) => entry.provider,
+        }
+    }
+
+    /// The namespace the row is drawn and typed under: its instance's
+    /// normalized name, else the provider's kind.
+    pub fn namespace(&self) -> String {
+        match self {
+            PickerRow::Current(current) => {
+                model_namespace(current.instance.as_deref(), &current.provider)
+            }
+            PickerRow::Catalog(entry) => entry.namespace(),
         }
     }
 
@@ -267,8 +308,9 @@ impl ModelPicker {
 
     /// The models matching the filter: the rows the age and family
     /// rules hide are left out unless [`Self::show_all`], and the rest
-    /// match a case-insensitive substring of `provider/id`, the
-    /// instance name, or the display name, in the sorted order.
+    /// match a case-insensitive substring of `namespace/id`, the raw
+    /// instance name, the provider kind, or the display name, in the
+    /// sorted order.
     pub fn filtered(&self) -> Vec<&CatalogModel> {
         let needle = self.filter.to_lowercase();
         self.models
@@ -277,7 +319,8 @@ impl ModelPicker {
             .filter(|(index, _)| self.show_all || !self.hidden.contains(index))
             .map(|(_, entry)| entry)
             .filter(|entry| {
-                let mut haystack = format!("{}/{}", entry.provider, entry.model.id);
+                let mut haystack = format!("{}/{}", entry.namespace(), entry.model.id);
+                haystack.push_str(&format!(" {}", entry.provider));
                 if let Some(instance) = &entry.instance {
                     haystack.push_str(&format!(" {instance}"));
                 }

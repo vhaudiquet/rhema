@@ -1321,6 +1321,92 @@ fn catalog(provider: &'static str, models: Vec<ModelCard>) -> Vec<CatalogModel> 
         .collect()
 }
 
+#[test]
+fn an_instance_name_normalizes_to_the_model_namespace() {
+    assert_eq!(
+        crate::screens::normalize_instance_name("OpenCode Go"),
+        "opencode-go"
+    );
+    assert_eq!(
+        crate::screens::normalize_instance_name("  OpenCode   Go Backup "),
+        "opencode-go-backup"
+    );
+    let entry = CatalogModel {
+        provider: "opencode",
+        instance: Some("OpenCode Go Backup".into()),
+        model: model("glm-5.3-flash", "GLM 5.3 Flash", true),
+    };
+    assert_eq!(entry.namespace(), "opencode-go-backup");
+    let bare = CatalogModel {
+        provider: "google",
+        instance: None,
+        model: model("gemini-3.8-pro", "Gemini 3.8 Pro", true),
+    };
+    assert_eq!(
+        bare.namespace(),
+        "google",
+        "no instance falls back to the kind"
+    );
+}
+
+#[test]
+fn the_models_page_marks_only_the_instance_that_runs() {
+    let mut screen = crate::screens::SettingsScreen::new();
+    screen.section = crate::screens::SettingsSection::Models;
+    screen.stored.provider = Some("opencode".into());
+    screen.stored.instance = Some("OpenCode Go Backup".into());
+    screen.stored.model = Some("glm-5.3-flash".into());
+    screen.model_picker.set_models(vec![
+        CatalogModel {
+            provider: "opencode",
+            instance: Some("OpenCode Go".into()),
+            model: model("glm-5.3-flash", "GLM 5.3 Flash", true),
+        },
+        CatalogModel {
+            provider: "opencode",
+            instance: Some("OpenCode Go Backup".into()),
+            model: model("glm-5.3-flash", "GLM 5.3 Flash", true),
+        },
+    ]);
+    screen.sync_current_model();
+    // Both rows carry the same kind and id; only the instance tells them
+    // apart, so the cursor lands on the backup, not on the first row.
+    assert_eq!(screen.model_picker.selected, 1);
+    assert_eq!(
+        screen
+            .model_picker
+            .current
+            .as_ref()
+            .map(|c| c.instance.as_deref()),
+        Some(Some("OpenCode Go Backup"))
+    );
+}
+
+#[test]
+fn a_model_row_completes_under_its_instance_namespace() {
+    let models = vec![CatalogModel {
+        provider: "opencode",
+        instance: Some("OpenCode Go Backup".into()),
+        model: model("glm-5.3-flash", "GLM 5.3 Flash", true),
+    }];
+    let input = "/model opencode-go-b";
+    let rows = crate::screens::palette_rows(
+        input,
+        input.chars().count(),
+        &models,
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    assert!(
+        matches!(
+            rows.as_slice(),
+            [PaletteRow::Model { namespace, .. }] if namespace == "opencode-go-backup"
+        ),
+        "the row is named by the instance: {rows:?}"
+    );
+}
+
 fn picker() -> PickerScreen {
     PickerScreen::new(catalog(
         "google",

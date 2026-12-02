@@ -663,25 +663,23 @@ impl App {
     }
 
     /// Resolves a `/model` or `/switch` needle against the cached
-    /// catalog's fully-qualified rows, `provider/id`, the shape the
-    /// palette completes and the picker displays, exact match first,
-    /// then a unique prefix. A bare id matches nothing on purpose:
-    /// several providers can serve one id, so the name carries its
-    /// provider (`opencode/glm-5.3-flash`, never just
-    /// `glm-5.3-flash`). The active instance wins ties: the same model
-    /// id may be served by several instances of one provider. `Err` is
-    /// the notice to show.
+    /// catalog's qualified rows, `namespace/id`: the instance's
+    /// normalized name (`opencode-go-backup/glm-5.3-flash`), else the
+    /// provider kind. Exact match first, then a unique prefix. A
+    /// provider-kind needle still resolves when no instance namespace
+    /// matches, so `/model opencode/glm-5.3-flash` keeps working; with
+    /// several instances of that kind the active one wins the tie, and
+    /// `/model opencode-go/...` is how one names the other. A bare id
+    /// matches nothing on purpose: several providers can serve one id.
+    /// `Err` is the notice to show.
     fn resolve_model(
         &self,
         needle: &str,
     ) -> Result<(&'static str, Option<String>, String), String> {
         let active = self.effective().instance;
-        let qualified =
-            |entry: &crate::screens::CatalogModel| format!("{}/{}", entry.provider, entry.model.id);
-        let mut tag: Vec<(&'static str, Option<String>, String)> = self
+        let rows: Vec<ModelRow> = self
             .models
             .iter()
-            .filter(|entry| qualified(entry) == needle)
             .map(|entry| {
                 (
                     entry.provider,
@@ -690,41 +688,31 @@ impl App {
                 )
             })
             .collect();
-        let prefix: Vec<(&'static str, Option<String>, String)> = self
+        let namespaces: Vec<String> = self
             .models
             .iter()
-            .filter(|entry| qualified(entry).starts_with(needle))
-            .map(|entry| {
-                (
-                    entry.provider,
-                    entry.instance.clone(),
-                    entry.model.id.clone(),
-                )
-            })
+            .map(|entry| format!("{}/{}", entry.namespace(), entry.model.id))
             .collect();
-        let (exact_count, prefix_count) = (tag.len(), prefix.len());
-        let resolved = if exact_count == 1 {
-            tag.pop()
-        } else if exact_count > 1 {
-            tag.into_iter().find(|(_, instance, _)| *instance == active)
-        } else if prefix_count == 1 {
-            prefix.into_iter().next()
-        } else if prefix_count > 1 {
-            prefix
-                .into_iter()
-                .find(|(_, instance, _)| *instance == active)
-        } else {
-            None
-        };
-        match resolved {
-            Some(found) => Ok(found),
-            None if exact_count > 1 || prefix_count > 1 => Err(format!(
-                "{} models match {needle:?}; name one fully or use /model",
-                exact_count.max(prefix_count)
-            )),
-            None => Err(format!(
-                "no model matches {needle:?} in the cached catalog; /model lists them"
-            )),
+        match pick_matching(&rows, &namespaces, needle, active.as_deref()) {
+            ModelMatch::One(found) => Ok(found),
+            ModelMatch::Ambiguous(count) => Err(ambiguous(needle, count)),
+            ModelMatch::None => {
+                // A kind-qualified needle is the older spelling: keep it
+                // working, and let the active instance win when several
+                // instances of one provider carry the model.
+                let kinds: Vec<String> = self
+                    .models
+                    .iter()
+                    .map(|entry| format!("{}/{}", entry.provider, entry.model.id))
+                    .collect();
+                match pick_matching(&rows, &kinds, needle, active.as_deref()) {
+                    ModelMatch::One(found) => Ok(found),
+                    ModelMatch::Ambiguous(count) => Err(ambiguous(needle, count)),
+                    ModelMatch::None => Err(format!(
+                        "no model matches {needle:?} in the cached catalog; /model lists them"
+                    )),
+                }
+            }
         }
     }
 
@@ -756,8 +744,9 @@ impl App {
                 // chat, or a `/model <needle>` typed there, says where
                 // it landed; the login auto-selects stay quiet.
                 if from_chat {
+                    let namespace = crate::screens::model_namespace(instance, provider);
                     self.transcript
-                        .push_notice(&format!("model switched to {provider}/{id}"));
+                        .push_notice(&format!("model switched to {namespace}/{id}"));
                 }
                 self.screen = Screen::Chat;
                 effects
@@ -785,8 +774,9 @@ impl App {
         }
         match self.apply_session_model_choice(provider, instance, id) {
             Ok(effects) => {
+                let namespace = crate::screens::model_namespace(instance, provider);
                 self.transcript.push_notice(&format!(
-                    "model switched to {provider}/{id} for this session; the profile keeps its stored model"
+                    "model switched to {namespace}/{id} for this session; the profile keeps its stored model"
                 ));
                 self.screen = Screen::Chat;
                 effects
@@ -1043,5 +1033,70 @@ impl App {
         let agent = HostAgent::from_session(agent_config, session)?;
         self.applied_vision = supports_vision == Some(false);
         Ok((agent, subagents, missing))
+    }
+}
+
+/// One catalog row's identity: the provider kind, the instance name when
+/// the row came from one, and the model id.
+type ModelRow = (&'static str, Option<String>, String);
+
+/// What a needle resolved to under one qualified spelling.
+enum ModelMatch {
+    /// Exactly one row, with the active instance's tie-break applied.
+    One(ModelRow),
+    /// Several rows matched and none was the active instance.
+    Ambiguous(usize),
+    /// Nothing matched.
+    None,
+}
+
+/// The notice an ambiguous needle earns.
+fn ambiguous(needle: &str, count: usize) -> String {
+    format!("{count} models match {needle:?}; name one fully or use /model")
+}
+
+/// Picks the row `needle` names under one qualified spelling: an exact
+/// match first, then a unique prefix. Ties prefer the active instance,
+/// because several instances of one provider can serve the same model.
+fn pick_matching(
+    rows: &[ModelRow],
+    qualified: &[String],
+    needle: &str,
+    active: Option<&str>,
+) -> ModelMatch {
+    let exact: Vec<usize> = qualified
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| key.as_str() == needle)
+        .map(|(index, _)| index)
+        .collect();
+    let prefix: Vec<usize> = qualified
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| key.starts_with(needle))
+        .map(|(index, _)| index)
+        .collect();
+    let (exact_count, prefix_count) = (exact.len(), prefix.len());
+    let chosen = if exact_count == 1 {
+        exact.first().copied()
+    } else if exact_count > 1 {
+        exact
+            .into_iter()
+            .find(|&index| rows[index].1.as_deref() == active)
+    } else if prefix_count == 1 {
+        prefix.first().copied()
+    } else if prefix_count > 1 {
+        prefix
+            .into_iter()
+            .find(|&index| rows[index].1.as_deref() == active)
+    } else {
+        None
+    };
+    match chosen {
+        Some(index) => ModelMatch::One(rows[index].clone()),
+        None if exact_count > 1 || prefix_count > 1 => {
+            ModelMatch::Ambiguous(exact_count.max(prefix_count))
+        }
+        None => ModelMatch::None,
     }
 }

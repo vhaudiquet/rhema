@@ -74,13 +74,14 @@ pub enum PaletteRow {
     /// argument, the space that opens the argument rows.
     Command(&'static crate::commands::CommandSpec),
     /// A model under `/model` or `/switch`; completing fills the
-    /// argument. The provider's config name prefixes the row and rides
-    /// on the switch.
+    /// argument. The instance's normalized name prefixes the row, and
+    /// the resolver reads the same spelling back.
     Model {
         /// The command the row completes under.
         command: &'static str,
-        /// The provider's config name.
-        provider: &'static str,
+        /// The namespace before the slash: the instance's normalized
+        /// name, else the provider kind.
+        namespace: String,
         /// The model id, the value completion inserts.
         id: String,
         /// What the row says about the model, after the id.
@@ -159,7 +160,8 @@ pub fn palette_rows(
         let rows: Vec<PaletteRow> = models
             .iter()
             .filter(|entry| {
-                let mut haystack = format!("{}/{}", entry.provider, entry.model.id);
+                let namespace = entry.namespace();
+                let mut haystack = format!("{namespace}/{} {}", entry.model.id, entry.provider);
                 if let Some(instance) = &entry.instance {
                     haystack.push_str(&format!(" {instance}"));
                 }
@@ -169,7 +171,7 @@ pub fn palette_rows(
             })
             .map(|entry| PaletteRow::Model {
                 command,
-                provider: entry.provider,
+                namespace: entry.namespace(),
                 id: entry.model.id.clone(),
                 description: model_description(&entry.model, icons),
             })

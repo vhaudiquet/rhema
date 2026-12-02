@@ -1339,8 +1339,9 @@ impl App {
                     settings.model_picker.filter.clear();
                     settings.sync_current_model();
                 }
+                let namespace = crate::screens::model_namespace(instance, provider);
                 self.transcript
-                    .push_notice(&format!("model switched to {provider}/{id}"));
+                    .push_notice(&format!("model switched to {namespace}/{id}"));
                 effects
             }
             Err(err) => {

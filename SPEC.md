@@ -823,7 +823,13 @@ settles.
 **A model is a setting.** The Models page
 (`SettingsSection::Models`) is where a model pick persists, and
 `/model` and Ctrl-P redirect there instead of opening a screen of
-their own: one place picks and one page is written, the profile. The
+their own: one place picks and one page is written, the profile.
+The `/model` argument is `namespace/id`, where the namespace is the
+instance's name lowercased with each run of spaces turned into a dash
+(`opencode-go-backup/glm-5.3-flash`). A row fetched without an instance
+uses its provider kind instead. A kind-only argument still resolves,
+with the active instance winning a tie, so the older spelling keeps
+working while two logins of one provider get one name each. The
 page has one cursor, the settings screen's own: the picker takes every
 key but the sidebar's (tabs and the horizontal arrows still move the
 sections), so printable keys filter, the vertical arrows walk the
