@@ -24,10 +24,6 @@ It consists of multiple components, going from `rhema-code`, a terminal-based co
 
 ## Components
 
-<img align="center" src=".github/img/graph.png">
-
-Each crate under `crates/` has its own README with its scope and usage; the workspace manifest lists the members.
-
 ### Rhema Code (Terminal UI)
 
 <img align="center" src=".github/img/rhema-code.png">
@@ -47,15 +43,6 @@ banner; the Update page of `/settings` and `/update` install it without
 leaving the terminal.
 
 See <a href="./crates/rhema-code/README.md">Rhema Code README.md</a> for more.
-
-### Rhema Claw
-
-Still work in progress.
-Rhema Claw is the resident tier of the framework: a claw-shaped daemon
-that watches forges and calendar feeds, dispatches work to its agents,
-and serves chat over HTTP, with a web UI and an Android
-client talking to it. It lives in its own repository:
-<https://git.vhaudiquet.fr/vhaudiquet/rhema-claw>.
 
 ## rhema-host-agent
 
