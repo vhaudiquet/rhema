@@ -22,10 +22,11 @@ rhema-provider-openrouter = { path = "../rhema-provider-openrouter", version = "
 rhema-provider-opencode = { path = "../rhema-provider-opencode", version = "0.5.3" }
 # The facts decorator over every listing this crate assembles
 rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.5.3" }
+# The upstream routing the openrouter row forwards, already serialized
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 # The test-install hook points the catalog cache at the mock endpoint
 rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.5.3", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

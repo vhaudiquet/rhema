@@ -24,6 +24,13 @@
 //!   `prompt_tokens_details.cached_tokens` (chat) /
 //!   `input_tokens_details.cached_tokens` (Responses) either way, and
 //!   the shared mapping reads both.
+//! - The upstream routing rides as the request-root `provider` object,
+//!   the aggregator's own field, on both request shapes. A preference
+//!   is `{"order": [...]}`; a pin is
+//!   `{"only": ["anthropic"], "allow_fallbacks": false}`. The field is
+//!   set per instance (`ProviderInstance::upstream`, stored as
+//!   `UpstreamRouting`) and forwarded by the registry. Unset, the body
+//!   carries no field and OpenRouter routes by price and availability.
 //! - The conversation id rides as the request-root `session_id`
 //!   whenever the request carries one ([`ChatParams::session_id`]).
 //!   The key is OpenRouter's sticky-routing opt-in: with it, the

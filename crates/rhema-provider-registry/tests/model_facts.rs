@@ -63,7 +63,8 @@ async fn the_listing_gains_the_catalog_facts_and_keeps_its_own() {
     );
     assert!(install_for_tests(Arc::new(cache)), "first install");
 
-    let built = build("zai", Some("key"), None, Some(&server.uri()), None).expect("zai builds");
+    let built =
+        build("zai", Some("key"), None, Some(&server.uri()), None, None).expect("zai builds");
 
     let models = built
         .listing

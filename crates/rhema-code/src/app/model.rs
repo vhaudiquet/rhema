@@ -83,7 +83,16 @@ impl App {
                 // decides.
                 api: pending.api,
             },
-            crate::screens::LoginProvider::OpenRouter => Backend::OpenRouter { api_key: input },
+            crate::screens::LoginProvider::OpenRouter => Backend::OpenRouter {
+                api_key: input,
+                // A re-login keeps the routing the instance already
+                // stored; a fresh name has none.
+                upstream: self
+                    .effective()
+                    .instances
+                    .get(&pending.name)
+                    .and_then(|instance| instance.upstream.clone()),
+            },
             crate::screens::LoginProvider::Anthropic => Backend::Anthropic { api_key: input },
             crate::screens::LoginProvider::DeepSeek => Backend::DeepSeek { api_key: input },
             crate::screens::LoginProvider::Zai => Backend::Zai {
@@ -225,13 +234,16 @@ impl App {
         activate: bool,
     ) -> Result<bool, String> {
         let provider = backend.config_name();
-        let (api_key, base_url, api) = match backend {
-            Backend::LlamaCpp { url, api_key } => (api_key.clone(), Some(url.clone()), None),
+        let (api_key, base_url, api, upstream) = match backend {
+            Backend::LlamaCpp { url, api_key } => (api_key.clone(), Some(url.clone()), None, None),
             Backend::OpenAi {
                 api_key,
                 base_url,
                 api,
-            } => (Some(api_key.clone()), base_url.clone(), *api),
+            } => (Some(api_key.clone()), base_url.clone(), *api, None),
+            Backend::OpenRouter { api_key, upstream } => {
+                (Some(api_key.clone()), None, None, upstream.clone())
+            }
             Backend::Zai {
                 api_key, base_url, ..
             }
@@ -240,16 +252,15 @@ impl App {
             }
             | Backend::Mistral { api_key, base_url }
             | Backend::MistralVibe { api_key, base_url } => {
-                (Some(api_key.clone()), base_url.clone(), None)
+                (Some(api_key.clone()), base_url.clone(), None, None)
             }
             Backend::Google { api_key }
-            | Backend::OpenRouter { api_key }
             | Backend::Anthropic { api_key }
             | Backend::DeepSeek { api_key }
             | Backend::Copilot { api_key }
             | Backend::ChatGpt {
                 credential: api_key,
-            } => (Some(api_key.clone()), None, None),
+            } => (Some(api_key.clone()), None, None, None),
         };
         let secrets = self.secrets.as_deref();
         let mut secret_delete_failure: Option<String> = None;
@@ -286,6 +297,7 @@ impl App {
                     secret_ref: None,
                     base_url,
                     api: api.filter(|_| provider == "openai"),
+                    upstream,
                 },
             );
             if let Some(key) = api_key.as_deref() {

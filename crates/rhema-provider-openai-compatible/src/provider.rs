@@ -30,6 +30,7 @@ use rhema_core::output::ModelOutput;
 use rhema_core::provider::{ModelProvider, ProviderError};
 use rhema_core::request::ModelRequest;
 use rhema_provider::{Allowance, ModelCard, ModelListing, Pricing, SseDecoder};
+use serde_json::Value;
 
 use crate::responses::{ResponsesAssembler, WireStreamEvent};
 use crate::wire::{ChatCompletionChunk, ChunkAssembler, WireBalance, WireErrorBody, is_text};
@@ -84,6 +85,11 @@ pub struct OpenAiCompatibleProvider {
     /// Extra headers every request carries, routing metadata,
     /// editor identification, whatever the service demands.
     extra_headers: reqwest::header::HeaderMap,
+    /// The request-root `provider` object, when the caller narrowed the
+    /// upstream set. OpenRouter reads it; every other dialect ignores a
+    /// field no server of its family documents, and the caller leaves
+    /// it unset.
+    upstream: Option<Value>,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleProvider {
@@ -111,6 +117,7 @@ impl OpenAiCompatibleProvider {
             dialect: crate::wire::OPENAI_COMPATIBLE,
             api: Api::Chat,
             extra_headers: reqwest::header::HeaderMap::new(),
+            upstream: None,
         }
     }
 
@@ -147,6 +154,14 @@ impl OpenAiCompatibleProvider {
     /// maps merge; later values win per header name.
     pub fn with_extra_headers(mut self, headers: reqwest::header::HeaderMap) -> Self {
         self.extra_headers.extend(headers);
+        self
+    }
+
+    /// Sets the request-root `provider` object a routing aggregator
+    /// reads, OpenRouter's upstream preference. `None` leaves the body
+    /// without the field, the default for every other server family.
+    pub fn with_upstream(mut self, upstream: Option<Value>) -> Self {
+        self.upstream = upstream;
         self
     }
 
@@ -637,13 +652,18 @@ impl ModelProvider for OpenAiCompatibleProvider {
         let req = req.normalized();
         match self.api {
             Api::Chat => {
-                let body = crate::wire::request_body(&req, &self.dialect);
+                let body =
+                    crate::wire::request_body_with(&req, &self.dialect, self.upstream.as_ref());
                 let url = format!("{}/chat/completions", self.base_url);
                 let response = self.post_stream(&url, &body).await?;
                 drain_chat_stream(response, &self.dialect, sink).await
             }
             Api::Responses => {
-                let body = crate::responses::request_body(&req, &self.dialect);
+                let body = crate::responses::request_body_with(
+                    &req,
+                    &self.dialect,
+                    self.upstream.as_ref(),
+                );
                 let url = format!("{}/responses", self.base_url);
                 let response = self.post_stream(&url, &body).await?;
                 drain_responses_stream(response, sink).await

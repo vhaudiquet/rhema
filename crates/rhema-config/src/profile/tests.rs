@@ -16,6 +16,7 @@ fn debug_prints_presence_never_the_key() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         )]),
         sandbox: Some(SandboxSettings {
@@ -66,6 +67,7 @@ fn anthropic_and_openai_profiles_need_their_own_key_to_serve() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         profile
@@ -239,6 +241,7 @@ fn the_active_instance_resolves_through_instance_name_then_provider() {
                     secret_ref: None,
                     base_url: Some("http://gpu:8080".into()),
                     api: None,
+                    upstream: None,
                 },
             ),
             (
@@ -249,6 +252,7 @@ fn the_active_instance_resolves_through_instance_name_then_provider() {
                     secret_ref: None,
                     base_url: Some("http://home:8080".into()),
                     api: None,
+                    upstream: None,
                 },
             ),
         ]),
@@ -302,6 +306,7 @@ fn two_instances_of_one_provider_hold_their_own_keys() {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     profile.upsert_instance(
@@ -312,6 +317,7 @@ fn two_instances_of_one_provider_hold_their_own_keys() {
             secret_ref: None,
             base_url: Some("http://localhost:1234/v1".into()),
             api: None,
+            upstream: None,
         },
     );
     assert_eq!(
@@ -361,6 +367,7 @@ fn a_zai_instance_honors_its_stored_base_url() {
             secret_ref: None,
             base_url: Some("https://proxy.example/api/anthropic".into()),
             api: None,
+            upstream: None,
         },
     );
     assert_eq!(profile.api_key("zai", None).as_deref(), Some("zkey"));
@@ -379,6 +386,7 @@ fn a_zai_instance_honors_its_stored_base_url() {
             secret_ref: None,
             base_url: Some("   ".into()),
             api: None,
+            upstream: None,
         },
     );
     assert_eq!(profile.instance_url_for("zai"), None);
@@ -399,6 +407,7 @@ fn an_opencode_instance_honors_its_stored_route() {
             secret_ref: None,
             base_url: Some("https://opencode.ai/inference/go/openai/v1".into()),
             api: None,
+            upstream: None,
         },
     );
     assert_eq!(profile.api_key("opencode", None).as_deref(), Some("ockey"));
@@ -424,6 +433,7 @@ fn the_store_tier_serves_before_the_literal() {
             secret_ref: Some("ref-1".into()),
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     let key_of = |profile: &Profile, secrets: Option<&dyn SecretStore>| {
@@ -463,6 +473,7 @@ fn place_key_prefers_the_chain_and_falls_back_to_the_file() {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     // With a working store the key lives in the chain and the
@@ -521,6 +532,7 @@ fn clearing_a_key_drops_its_stale_store_entry() {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     let store = VolatileSecretStore::new();
@@ -551,6 +563,7 @@ fn a_file_fallback_drops_a_stale_store_ref() {
             secret_ref: Some("old-ref".into()),
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     let store = VolatileSecretStore::new();
@@ -903,6 +916,7 @@ fn the_named_instance_serves_the_override_provider() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
     }

@@ -268,6 +268,7 @@ fn store_key(profile: &mut rhema_config::Profile, provider: &str, key: &str) {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
 }
@@ -384,6 +385,7 @@ fn harness_inner(
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
     }
@@ -1145,6 +1147,7 @@ fn a_zai_profile_builds_its_own_backend_from_a_stored_route() {
             secret_ref: None,
             base_url: Some("https://proxy.example/api/anthropic".into()),
             api: None,
+            upstream: None,
         },
     );
     let backend = Backend::from_profile(&profile, None).expect("a keyed zai profile serves turns");
@@ -1191,6 +1194,7 @@ fn a_cross_provider_backend_keeps_the_stored_route() {
             secret_ref: None,
             base_url: Some("http://localhost:8000/v1".into()),
             api: Some(rhema_config::ProviderApi::Chat),
+            upstream: None,
         },
     );
 
@@ -1205,6 +1209,27 @@ fn a_cross_provider_backend_keeps_the_stored_route() {
                     && base_url.as_deref() == Some("http://localhost:8000/v1")
         ),
         "a subagent's cross-provider backend keeps the instance route"
+    );
+}
+
+#[test]
+fn an_openrouter_profile_keeps_its_stored_upstream_routing() {
+    let mut profile = keyed_profile("openrouter", "k-or");
+    let routing = rhema_config::UpstreamRouting {
+        only: vec!["anthropic".into()],
+        allow_fallbacks: Some(false),
+        ..rhema_config::UpstreamRouting::default()
+    };
+    profile
+        .instances
+        .get_mut("openrouter")
+        .expect("the keyed instance")
+        .upstream = Some(routing.clone());
+
+    let backend = Backend::from_profile(&profile, None).expect("the stored key serves turns");
+    assert!(
+        matches!(backend, Backend::OpenRouter { upstream: Some(ref stored), .. } if stored == &routing),
+        "the profile's routing rides the backend"
     );
 }
 
@@ -1237,6 +1262,7 @@ fn an_opencode_profile_keeps_its_stored_go_route() {
             secret_ref: None,
             base_url: Some("https://opencode.ai/inference/go/openai/v1".into()),
             api: None,
+            upstream: None,
         },
     );
     let backend =
@@ -1354,6 +1380,7 @@ fn candidates_name_every_stored_instance_and_put_the_active_one_first() {
                     secret_ref: None,
                     base_url: Some("http://gpu:8080".into()),
                     api: None,
+                    upstream: None,
                 },
             ),
             (
@@ -1364,6 +1391,7 @@ fn candidates_name_every_stored_instance_and_put_the_active_one_first() {
                     secret_ref: None,
                     base_url: Some("http://home:8080".into()),
                     api: None,
+                    upstream: None,
                 },
             ),
             (
@@ -1374,6 +1402,7 @@ fn candidates_name_every_stored_instance_and_put_the_active_one_first() {
                     secret_ref: None,
                     base_url: None,
                     api: None,
+                    upstream: None,
                 },
             ),
         ]),
@@ -2082,7 +2111,7 @@ fn slash_profile_switches_to_a_named_profile() {
     assert_eq!(h.app.session_profile.as_deref(), Some("work"));
     assert!(matches!(
         h.app.backend,
-        Some(Backend::OpenRouter { ref api_key }) if api_key == "o"
+        Some(Backend::OpenRouter { ref api_key, .. }) if api_key == "o"
     ));
 }
 
@@ -2114,7 +2143,7 @@ fn choosing_from_another_provider_switches_the_backend() {
     ));
     assert!(matches!(
         h.app.backend,
-        Some(Backend::OpenRouter { ref api_key }) if api_key == "o"
+        Some(Backend::OpenRouter { ref api_key, .. }) if api_key == "o"
     ));
     let effective = h.store.load().unwrap().effective(None);
     assert_eq!(effective.provider.as_deref(), Some("openrouter"));
@@ -2262,6 +2291,7 @@ fn enter_on_a_stored_instance_activates_it() {
                 secret_ref: None,
                 base_url: Some("http://home:8080".into()),
                 api: None,
+                upstream: None,
             },
         );
         settings.upsert_instance(
@@ -2272,6 +2302,7 @@ fn enter_on_a_stored_instance_activates_it() {
                 secret_ref: None,
                 base_url: Some("http://gpu:8080".into()),
                 api: None,
+                upstream: None,
             },
         );
     });
@@ -2313,6 +2344,7 @@ fn activating_across_providers_drops_the_foreign_model() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         settings.upsert_instance(
@@ -2323,6 +2355,7 @@ fn activating_across_providers_drops_the_foreign_model() {
                 secret_ref: None,
                 base_url: Some("http://home:8080".into()),
                 api: None,
+                upstream: None,
             },
         );
     });
@@ -2359,6 +2392,7 @@ fn d_asks_then_y_forgets_the_highlighted_instance() {
                 secret_ref: None,
                 base_url: Some("http://home:8080".into()),
                 api: None,
+                upstream: None,
             },
         );
     });
@@ -3851,7 +3885,7 @@ fn slash_profile_with_a_name_switches_the_backend() {
     assert_eq!(h.app.session_profile.as_deref(), Some("work"));
     assert!(matches!(h.app.screen, Screen::Chat), "stays in the chat");
     match &h.app.backend {
-        Some(Backend::OpenRouter { api_key }) => assert_eq!(api_key, "work-key"),
+        Some(Backend::OpenRouter { api_key, .. }) => assert_eq!(api_key, "work-key"),
         other => panic!("expected the openrouter backend, got {other:?}"),
     }
     // The profiles' sections are untouched, but the explicit choice
@@ -5335,6 +5369,7 @@ fn an_openrouter_login_offers_only_the_decision_question() {
             "OpenRouter",
             &Backend::OpenRouter {
                 api_key: "or-key".into(),
+                upstream: None,
             },
             &[],
             true,
@@ -7086,6 +7121,7 @@ fn a_rerun_shows_the_existing_configuration() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         wizard.stored = stored;

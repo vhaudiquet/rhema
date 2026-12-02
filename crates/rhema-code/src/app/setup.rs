@@ -76,6 +76,9 @@ pub enum Backend {
     OpenRouter {
         /// The resolved key (`env` first, stored second).
         api_key: String,
+        /// The instance's stored upstream routing, when it narrowed
+        /// the aggregator's provider choice.
+        upstream: Option<rhema_config::UpstreamRouting>,
     },
     /// Anthropic, by API key.
     Anthropic {
@@ -271,12 +274,26 @@ impl Backend {
     /// blank reading as unset.
     fn wired(&self) -> rhema_provider_registry::Built {
         match self {
-            Backend::Google { api_key } => build("google", Some(api_key), None, None, None),
+            Backend::Google { api_key } => build("google", Some(api_key), None, None, None, None),
             Backend::LlamaCpp { url, api_key } => {
-                build("llama-cpp", api_key.as_deref(), Some(url), None, None)
+                build("llama-cpp", api_key.as_deref(), Some(url), None, None, None)
             }
-            Backend::OpenRouter { api_key } => build("openrouter", Some(api_key), None, None, None),
-            Backend::Anthropic { api_key } => build("anthropic", Some(api_key), None, None, None),
+            Backend::OpenRouter { api_key, upstream } => {
+                let upstream = upstream
+                    .as_ref()
+                    .and_then(rhema_config::UpstreamRouting::provider_object);
+                build(
+                    "openrouter",
+                    Some(api_key),
+                    None,
+                    None,
+                    None,
+                    upstream.as_ref(),
+                )
+            }
+            Backend::Anthropic { api_key } => {
+                build("anthropic", Some(api_key), None, None, None, None)
+            }
             Backend::OpenAi {
                 api_key,
                 base_url,
@@ -287,10 +304,13 @@ impl Backend {
                 None,
                 base_url.as_deref(),
                 api.map(rhema_config::ProviderApi::as_str),
+                None,
             ),
-            Backend::DeepSeek { api_key } => build("deepseek", Some(api_key), None, None, None),
+            Backend::DeepSeek { api_key } => {
+                build("deepseek", Some(api_key), None, None, None, None)
+            }
             Backend::Zai { api_key, base_url } => {
-                build("zai", Some(api_key), None, base_url.as_deref(), None)
+                build("zai", Some(api_key), None, base_url.as_deref(), None, None)
             }
             Backend::OpenCode {
                 api_key,
@@ -301,16 +321,24 @@ impl Backend {
                 base_url.as_deref(),
                 Some(session_id),
             )),
-            Backend::Copilot { api_key } => build("copilot", Some(api_key), None, None, None),
-            Backend::ChatGpt { credential } => build("chatgpt", Some(credential), None, None, None),
-            Backend::Mistral { api_key, base_url } => {
-                build("mistral", Some(api_key), None, base_url.as_deref(), None)
+            Backend::Copilot { api_key } => build("copilot", Some(api_key), None, None, None, None),
+            Backend::ChatGpt { credential } => {
+                build("chatgpt", Some(credential), None, None, None, None)
             }
+            Backend::Mistral { api_key, base_url } => build(
+                "mistral",
+                Some(api_key),
+                None,
+                base_url.as_deref(),
+                None,
+                None,
+            ),
             Backend::MistralVibe { api_key, base_url } => build(
                 "mistral-vibe",
                 Some(api_key),
                 None,
                 base_url.as_deref(),
+                None,
                 None,
             ),
         }
@@ -472,9 +500,14 @@ impl Backend {
                     .unwrap_or_else(|| profile.llama_cpp_url()),
                 api_key: profile.instance_api_key(instance, secrets),
             }),
-            "openrouter" => profile
-                .instance_api_key(instance, secrets)
-                .map(|api_key| Backend::OpenRouter { api_key }),
+            "openrouter" => {
+                profile
+                    .instance_api_key(instance, secrets)
+                    .map(|api_key| Backend::OpenRouter {
+                        api_key,
+                        upstream: instance.upstream.clone(),
+                    })
+            }
             "anthropic" => profile
                 .instance_api_key(instance, secrets)
                 .map(|api_key| Backend::Anthropic { api_key }),
@@ -547,9 +580,16 @@ impl Backend {
                 url: profile.llama_cpp_url(),
                 api_key: profile.api_key("llama-cpp", secrets),
             }),
-            "openrouter" => profile
-                .api_key("openrouter", secrets)
-                .map(|api_key| Backend::OpenRouter { api_key }),
+            "openrouter" => {
+                profile
+                    .api_key("openrouter", secrets)
+                    .map(|api_key| Backend::OpenRouter {
+                        api_key,
+                        upstream: profile
+                            .instance_for_provider("openrouter")
+                            .and_then(|(_, instance)| instance.upstream.clone()),
+                    })
+            }
             "anthropic" => profile
                 .api_key("anthropic", secrets)
                 .map(|api_key| Backend::Anthropic { api_key }),
@@ -602,7 +642,7 @@ impl Backend {
     /// just never shows their badge.
     pub async fn subscription_usage(&self) -> Result<Option<Allowance>, String> {
         match self {
-            Backend::OpenRouter { api_key } => {
+            Backend::OpenRouter { api_key, .. } => {
                 rhema_provider_openrouter::OpenRouterProvider::new(api_key.clone())
                     .allowance()
                     .await

@@ -441,6 +441,7 @@ fn keyed_profile(provider: &str, key: &str) -> rhema_config::Profile {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     profile
@@ -599,6 +600,7 @@ fn settings_rows_move_within_the_providers_page_and_wrap() {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     // Rows: google, openrouter, the add row.
@@ -1216,6 +1218,7 @@ fn the_name_suggestion_skips_taken_names() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
     }

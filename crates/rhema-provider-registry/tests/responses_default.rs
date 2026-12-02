@@ -64,7 +64,15 @@ async fn deepseek_defaults_to_the_responses_route() {
         .respond_with(sse(&responses_sse()))
         .mount(&server)
         .await;
-    let built = build("deepseek", Some("key"), None, Some(&server.uri()), None).expect("builds");
+    let built = build(
+        "deepseek",
+        Some("key"),
+        None,
+        Some(&server.uri()),
+        None,
+        None,
+    )
+    .expect("builds");
     let mut sink = Collector::new();
     let out = built
         .provider
@@ -117,6 +125,7 @@ async fn an_explicit_responses_choice_lifts_the_override_default() {
         None,
         Some(&server.uri()),
         Some("responses"),
+        None,
     )
     .expect("builds");
     let mut sink = Collector(vec![]);
@@ -140,7 +149,8 @@ async fn an_openai_route_override_stays_on_chat_completions() {
         .respond_with(sse(&chat_sse()))
         .mount(&server)
         .await;
-    let built = build("openai", Some("key"), None, Some(&server.uri()), None).expect("builds");
+    let built =
+        build("openai", Some("key"), None, Some(&server.uri()), None, None).expect("builds");
     let mut sink = Collector::new();
     let out = built
         .provider
@@ -169,7 +179,8 @@ async fn both_mistral_kinds_default_to_the_responses_route() {
             .expect(1)
             .mount(&server)
             .await;
-        let built = build(kind, Some("key"), None, Some(&server.uri()), None).expect("builds");
+        let built =
+            build(kind, Some("key"), None, Some(&server.uri()), None, None).expect("builds");
         let mut sink = Collector::new();
         let out = built
             .provider
@@ -195,7 +206,8 @@ async fn an_openai_base_override_keeps_the_loosest_dialect() {
         .respond_with(sse(&chat_sse()))
         .mount(&server)
         .await;
-    let built = build("openai", Some("key"), None, Some(&server.uri()), None).expect("builds");
+    let built =
+        build("openai", Some("key"), None, Some(&server.uri()), None, None).expect("builds");
     let mut req = request();
     req.params.session_id = Some("20261120120000-00".into());
     let mut sink = Collector::new();
@@ -227,6 +239,7 @@ async fn an_explicit_chat_choice_pins_a_mistral_instance_back() {
         None,
         Some(&server.uri()),
         Some("chat"),
+        None,
     )
     .expect("builds");
     let mut sink = Collector::new();
@@ -240,4 +253,36 @@ async fn an_explicit_chat_choice_pins_a_mistral_instance_back() {
         vec![Content::Text("ok".into())],
         "the stored choice beats the Responses default"
     );
+}
+
+#[tokio::test]
+async fn the_openrouter_upstream_routing_reaches_the_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(sse(&responses_sse()))
+        .mount(&server)
+        .await;
+    let upstream = serde_json::json!({ "only": ["anthropic"], "allow_fallbacks": false });
+    let built = build(
+        "openrouter",
+        Some("key"),
+        None,
+        Some(&server.uri()),
+        None,
+        Some(&upstream),
+    )
+    .expect("builds");
+    let mut sink = Collector::new();
+    built
+        .provider
+        .complete(request(), &mut sink)
+        .await
+        .expect("the routed call answers");
+    let received = server
+        .received_requests()
+        .await
+        .expect("request recording is on");
+    let body: serde_json::Value = serde_json::from_slice(&received[0].body).expect("json body");
+    assert_eq!(body["provider"], upstream);
 }

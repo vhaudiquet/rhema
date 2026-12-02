@@ -107,12 +107,18 @@ where
 /// server's `/responses` route is newer than its tool handling and its
 /// default dialect is the one every build serves. ChatGPT needs no
 /// choice, the Codex backend it drives is Responses-only.
+///
+/// `upstream` is the request-root `provider` object OpenRouter's
+/// routing reads, the stored `UpstreamRouting` already serialized.
+/// `None` lets the aggregator route freely; every other kind ignores
+/// it.
 pub fn build(
     name: &str,
     api_key: Option<&str>,
     llama_url: Option<&str>,
     base_url: Option<&str>,
     api: Option<&str>,
+    upstream: Option<&serde_json::Value>,
 ) -> Result<Built, BuildError> {
     let keyed = || {
         api_key
@@ -138,6 +144,9 @@ pub fn build(
             let mut provider = OpenRouterProvider::new(keyed()?);
             if let Some(base_url) = non_blank(base_url) {
                 provider = provider.with_base_url(base_url);
+            }
+            if let Some(upstream) = upstream {
+                provider = provider.with_upstream(Some(upstream.clone()));
             }
             assembled(provider)
         }
@@ -364,7 +373,7 @@ mod tests {
             "mistral",
             "mistral-vibe",
         ] {
-            let built = build(kind, Some("k"), None, None, None).expect("the kind builds");
+            let built = build(kind, Some("k"), None, None, None, None).expect("the kind builds");
             // One instance behind both seams: dropping either half
             // leaves the other alive, the same provider.
             let _ = built.provider;
@@ -375,7 +384,7 @@ mod tests {
     #[test]
     fn a_keyed_kind_without_a_key_is_an_error_naming_the_kind() {
         assert_eq!(
-            build("anthropic", None, None, None, None)
+            build("anthropic", None, None, None, None, None)
                 .err()
                 .expect("a keyed kind without a key fails"),
             BuildError::MissingKey("anthropic".to_owned())
@@ -385,7 +394,7 @@ mod tests {
     #[test]
     fn an_unknown_spelling_is_an_error_not_a_default() {
         assert_eq!(
-            build("cohere", Some("k"), None, None, None)
+            build("cohere", Some("k"), None, None, None, None)
                 .err()
                 .expect("an unknown spelling fails"),
             BuildError::Unknown("cohere".to_owned())
@@ -395,18 +404,26 @@ mod tests {
     #[test]
     fn llama_cpp_needs_a_url_and_takes_an_optional_key() {
         assert_eq!(
-            build("llama-cpp", None, None, None, None)
+            build("llama-cpp", None, None, None, None, None)
                 .err()
                 .expect("llama-cpp needs a url"),
             BuildError::MissingLlamaUrl
         );
-        let built = build("llama-cpp", None, Some("http://localhost:8080"), None, None)
-            .expect("the url builds");
+        let built = build(
+            "llama-cpp",
+            None,
+            Some("http://localhost:8080"),
+            None,
+            None,
+            None,
+        )
+        .expect("the url builds");
         let _ = built.provider;
         let built = build(
             "llama-cpp",
             Some("k"),
             Some("http://localhost:8080"),
+            None,
             None,
             None,
         )
@@ -416,12 +433,20 @@ mod tests {
 
     #[test]
     fn route_overrides_replace_defaults_and_blanks_read_as_unset() {
-        let deepseek = build("deepseek", Some("k"), None, None, None).expect("deepseek builds");
+        let deepseek =
+            build("deepseek", Some("k"), None, None, None, None).expect("deepseek builds");
         let _ = deepseek;
-        let zai = build("zai", Some("k"), None, Some("  "), None).expect("zai builds");
+        let zai = build("zai", Some("k"), None, Some("  "), None, None).expect("zai builds");
         let _ = zai;
-        let zai = build("zai", Some("k"), None, Some("https://proxy.internal"), None)
-            .expect("the override builds");
+        let zai = build(
+            "zai",
+            Some("k"),
+            None,
+            Some("https://proxy.internal"),
+            None,
+            None,
+        )
+        .expect("the override builds");
         let _ = zai;
     }
 }
@@ -435,17 +460,24 @@ mod route_override_tests {
     #[test]
     fn a_minted_endpoint_rejects_a_stored_base_url() {
         for kind in ["copilot", "chatgpt"] {
-            let err = build(kind, Some("tok"), None, Some("http://localhost:1234"), None)
-                .err()
-                .unwrap_or_else(|| panic!("{kind} built over a stored base url"));
+            let err = build(
+                kind,
+                Some("tok"),
+                None,
+                Some("http://localhost:1234"),
+                None,
+                None,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{kind} built over a stored base url"));
             assert!(
                 matches!(err, BuildError::UnsupportedBaseUrl(ref name) if name == kind),
                 "{kind}: {err}"
             );
             // Unset and blank still build: the override check never
             // fires on the value every stored profile has by default.
-            assert!(build(kind, Some("tok"), None, None, None).is_ok());
-            assert!(build(kind, Some("tok"), None, Some("  "), None).is_ok());
+            assert!(build(kind, Some("tok"), None, None, None, None).is_ok());
+            assert!(build(kind, Some("tok"), None, Some("  "), None, None).is_ok());
         }
     }
 
@@ -459,6 +491,7 @@ mod route_override_tests {
                     Some("tok"),
                     None,
                     Some("http://localhost:1234/v1"),
+                    None,
                     None
                 )
                 .is_ok(),

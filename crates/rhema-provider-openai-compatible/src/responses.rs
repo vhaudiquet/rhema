@@ -126,6 +126,12 @@ pub struct ResponsesRequest {
     /// conversation id again, under the OpenAI spelling.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// The request-root `provider` object an aggregator reads as its
+    /// upstream routing, when the driver narrowed the set. OpenRouter's
+    /// spelling of the preference; no other server family documents it,
+    /// and their drivers leave it unset.
+    #[serde(rename = "provider", skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Value>,
     /// The thinking level, when the request sets a non-default one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<WireReasoning>,
@@ -253,6 +259,17 @@ pub struct WireReasoningSummary {
 /// from the system prompts, one input item per content block, images
 /// riding their turn or their tool result as content parts.
 pub fn request_body(req: &ModelRequest, dialect: &Dialect) -> ResponsesRequest {
+    request_body_with(req, dialect, None)
+}
+
+/// [`request_body`] with the request-root `provider` object an
+/// aggregator reads, OpenRouter's upstream routing. `None` leaves the
+/// field off the body.
+pub fn request_body_with(
+    req: &ModelRequest,
+    dialect: &Dialect,
+    upstream: Option<&Value>,
+) -> ResponsesRequest {
     let mut instructions: Vec<String> = Vec::new();
     if let Some(system) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
         instructions.push(system.to_owned());
@@ -304,6 +321,7 @@ pub fn request_body(req: &ModelRequest, dialect: &Dialect) -> ResponsesRequest {
             .responses()
             .then(|| req.params.session_id.clone())
             .flatten(),
+        upstream: upstream.cloned(),
         reasoning: reasoning(req.params.thinking),
     }
 }

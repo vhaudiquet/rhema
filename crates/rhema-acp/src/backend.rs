@@ -123,12 +123,13 @@ fn catalog_fetch(
         .map(str::to_owned)
         .unwrap_or_else(|| profile.llama_cpp_url());
     let route = stored_route(&profile, kind);
+    let upstream = stored_upstream(&profile, kind);
     let key = profile.api_key(kind, secrets);
     let built = match kind {
         // The server address is optional to guard with a key; every
         // other kind is keyed, and no credential means nothing to
         // fetch, `None`, the same answer an unresolvable turn gets.
-        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None),
+        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
         _ => {
             let key = key.as_deref()?;
             build(
@@ -137,6 +138,7 @@ fn catalog_fetch(
                 None,
                 route.as_deref(),
                 stored_api(&profile, kind),
+                upstream.as_ref(),
             )
         }
     }
@@ -171,6 +173,19 @@ fn stored_api(profile: &Profile, kind: &str) -> Option<&'static str> {
         .instance_for_provider(kind)
         .and_then(|(_, instance)| instance.api)
         .map(rhema_config::ProviderApi::as_str)
+}
+
+/// The OpenRouter upstream routing the instance stored, already in the
+/// request-root `provider` shape the registry forwards. Other kinds
+/// have no such choice.
+fn stored_upstream(profile: &Profile, kind: &str) -> Option<serde_json::Value> {
+    if kind != "openrouter" {
+        return None;
+    }
+    profile
+        .instance_for_provider(kind)
+        .and_then(|(_, instance)| instance.upstream.as_ref())
+        .and_then(rhema_config::UpstreamRouting::provider_object)
 }
 
 /// Resolves the backend the profile's settings call for. `provider`
@@ -235,9 +250,10 @@ pub fn provider_for(
         .map(str::to_owned)
         .unwrap_or_else(|| profile.llama_cpp_url());
     let route = stored_route(profile, kind);
+    let upstream = stored_upstream(profile, kind);
     let key = profile.api_key(kind, secrets);
     let built = match kind {
-        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None),
+        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
         _ => {
             let Some(key) = key.as_deref() else {
                 // No key, no provider, `auth_required` to the client.
@@ -249,6 +265,7 @@ pub fn provider_for(
                 None,
                 route.as_deref(),
                 stored_api(profile, kind),
+                upstream.as_ref(),
             )
         }
     }
@@ -397,6 +414,7 @@ mod tests {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         let resolved = resolve(&profile, None, None, None, None)
@@ -420,6 +438,7 @@ mod tests {
                 secret_ref: None,
                 base_url: Some("https://proxy.example/api/anthropic".into()),
                 api: None,
+                upstream: None,
             },
         );
         let resolved = resolve(&profile, None, None, None, None)
@@ -441,6 +460,7 @@ mod tests {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         assert!(
@@ -466,6 +486,7 @@ mod tests {
                 secret_ref: None,
                 base_url: Some("https://opencode.ai/inference/go/openai/v1".into()),
                 api: None,
+                upstream: None,
             },
         );
         assert_eq!(
@@ -490,6 +511,7 @@ mod tests {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         let err = match provider_for("nonsense", &keyed, None, None) {

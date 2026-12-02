@@ -108,6 +108,7 @@ fn config_round_trips_through_disk_as_yaml() {
                             secret_ref: None,
                             base_url: Some("http://localhost:8080".into()),
                             api: None,
+                            upstream: None,
                         },
                     ),
                     (
@@ -118,6 +119,7 @@ fn config_round_trips_through_disk_as_yaml() {
                             secret_ref: None,
                             base_url: None,
                             api: None,
+                            upstream: None,
                         },
                     ),
                     (
@@ -128,6 +130,7 @@ fn config_round_trips_through_disk_as_yaml() {
                             secret_ref: None,
                             base_url: None,
                             api: None,
+                            upstream: None,
                         },
                     ),
                     (
@@ -138,6 +141,7 @@ fn config_round_trips_through_disk_as_yaml() {
                             secret_ref: None,
                             base_url: None,
                             api: None,
+                            upstream: None,
                         },
                     ),
                 ]),
@@ -248,6 +252,7 @@ fn profiles_are_isolated_from_each_other() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         profile
@@ -307,6 +312,7 @@ fn set_for_profile_writes_the_named_section() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
     });
@@ -339,6 +345,7 @@ fn migration_moves_literals_into_the_store_and_round_trips() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         profile
@@ -388,6 +395,7 @@ fn a_store_that_refuses_everything_keeps_the_literals() {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
     });
@@ -503,6 +511,7 @@ fn old_keyring_refs_are_copied_without_touching_the_config() {
             secret_ref: Some("ref-provider".into()),
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     profile.instances.insert(
@@ -513,6 +522,7 @@ fn old_keyring_refs_are_copied_without_touching_the_config() {
             secret_ref: Some("ref-missing".into()),
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     let mut web = websearch_instance("exa");
@@ -563,6 +573,7 @@ fn an_unreachable_old_keyring_leaves_every_ref_alone() {
                 secret_ref: Some("ref-1".into()),
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
     });
@@ -587,6 +598,7 @@ fn a_ref_the_file_store_has_never_reaches_the_keyring() {
                     secret_ref: Some(id.into()),
                     base_url: None,
                     api: None,
+                    upstream: None,
                 },
             );
         }

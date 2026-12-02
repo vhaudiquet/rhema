@@ -791,6 +791,7 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     settings.stored.provider = Some("google".into());
@@ -1962,6 +1963,7 @@ mod scroll_tests {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         let config = crate::store::Config {
@@ -2552,6 +2554,7 @@ mod scroll_tests {
                 secret_ref: None,
                 base_url: Some("http://home:8080".into()),
                 api: None,
+                upstream: None,
             },
         );
         settings.stored.instances.insert(
@@ -2562,6 +2565,7 @@ mod scroll_tests {
                 secret_ref: None,
                 base_url: None,
                 api: None,
+                upstream: None,
             },
         );
         settings.stored.provider = Some("copilot".into());
@@ -2857,6 +2861,7 @@ mod scroll_tests {
         };
         app.backend = Some(crate::app::Backend::OpenRouter {
             api_key: "k".into(),
+            upstream: None,
         });
         let screen = draw(&mut app);
         assert!(screen.contains("¤ $4.12"), "badge shows: {screen}");
@@ -5027,6 +5032,7 @@ fn a_short_providers_page_scrolls_to_its_selected_row() {
                 secret_ref: None,
                 base_url: Some(format!("http://{name}:8080")),
                 api: None,
+                upstream: None,
             },
         );
     }

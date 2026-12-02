@@ -184,6 +184,13 @@ Requested work has a durable record too. `rhema-submissions` keeps one ledger un
   onto every command, so an inherited var reaches every generated init in a chain and an outer
   one re-sources itself until the shell dies by signal. The MCP provision carries the same fix.
 - ~~**Which request shape a custom OpenAI-compatible endpoint speaks**~~, **decided:** the `openai` kind defaults by route, Responses at OpenAI itself, chat completions under a stored base override, and a per-instance `api` field (`chat` / `responses`, persisted as `ProviderApi`) overrides the rule, because a user who knows their endpoint serves Responses should not be told otherwise. The reference frontend asks it on the add-instance flow's choice stage, inserted between the base-URL and key prompts for the custom-endpoint row only (chat highlighted: enter-without-looking keeps the route rule's answer); the ACP resolver and claw's params honor the same field; every other kind's dialect stays its endpoint's own decision (deepseek/opencode/openrouter always Responses, llama.cpp chat). Unknown spellings fall back to the rule.
+- ~~**Which upstream serves an OpenRouter model**~~, **decided:** a per-instance `upstream` object
+  (`UpstreamRouting`: `only`, `order`, `ignore`, `allow_fallbacks`), sent verbatim at the request
+  root as OpenRouter's `provider` object on both the Responses and chat-completions shapes, because
+  the routing belongs to the credential's route, not to one conversation. A preference is `order`;
+  a hard pin is `only` plus `allow_fallbacks: false`. Unset, the field stays off the body and the
+  aggregator's price and availability rules decide. The add-instance flow does not ask for it yet,
+  the stored field is the first surface.
 - ~~**How a hosted Anthropic-compatible endpoint is served**~~, **decided:** the same `AnthropicProvider` under a base override and bearer auth, not a new adapter: Z.ai's GLM Coding Plan (`ZAI_BASE_URL`) speaks the Messages dialect and only the header scheme differs (`with_bearer_auth`). It is its own provider kind (`zai`, `ZAI_API_KEY`) with an overridable stored route, and its traffic identifies honestly as `rhema`, never another client's mark; quota multipliers are a vendor conversation, not a header.
 - ~~**Where the name-to-adapter construction lives**~~, **decided:**
   `rhema-provider-registry`, one `build` per rhema-config `PROVIDERS`

@@ -430,9 +430,16 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                     url: effective.llama_cpp_url(),
                     api_key: effective.api_key("llama-cpp", Some(&*secrets)),
                 }),
-                ProviderChoice::OpenRouter => effective
-                    .api_key("openrouter", Some(&*secrets))
-                    .map(|api_key| Backend::OpenRouter { api_key }),
+                ProviderChoice::OpenRouter => {
+                    effective
+                        .api_key("openrouter", Some(&*secrets))
+                        .map(|api_key| Backend::OpenRouter {
+                            api_key,
+                            upstream: effective
+                                .instance_for_provider("openrouter")
+                                .and_then(|(_, instance)| instance.upstream.clone()),
+                        })
+                }
                 ProviderChoice::Anthropic => effective
                     .api_key("anthropic", Some(&*secrets))
                     .map(|api_key| Backend::Anthropic { api_key }),

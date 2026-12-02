@@ -37,6 +37,7 @@ use rhema_provider_openai_compatible::provider::{
 };
 use rhema_provider_openai_compatible::wire::WireErrorBody;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::wire::{OPENROUTER, WireCredits, WireKey, WireModelsPage, is_text};
 
@@ -62,6 +63,10 @@ pub struct OpenRouterProvider {
     /// Which request shape completions speak; the default is the
     /// Responses API, OpenRouter's documented first dialect.
     api: Api,
+    /// The request-root `provider` object every completion carries,
+    /// when the caller narrowed the upstream set. Unset lets OpenRouter
+    /// route by its own price and availability rules.
+    upstream: Option<Value>,
     /// The dialect-core transport carrying OpenRouter's dialect and
     /// attribution headers; every completion goes through it.
     transport: OpenAiCompatibleProvider,
@@ -74,6 +79,7 @@ impl std::fmt::Debug for OpenRouterProvider {
             .field("base_url", &self.base_url)
             .field("api_key", &"<redacted>")
             .field("http", &self.http)
+            .field("upstream", &self.upstream)
             .finish()
     }
 }
@@ -89,11 +95,12 @@ impl OpenRouterProvider {
             .expect("the shared client builder is valid");
         let api_key = api_key.into();
         Self {
-            transport: transport_for(DEFAULT_BASE_URL, &api_key, Api::Responses),
+            transport: transport_for(DEFAULT_BASE_URL, &api_key, Api::Responses, None),
             base_url: DEFAULT_BASE_URL.to_owned(),
             api_key,
             http,
             api: Api::Responses,
+            upstream: None,
         }
     }
 
@@ -101,7 +108,12 @@ impl OpenRouterProvider {
     /// a mock server.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_owned();
-        self.transport = transport_for(&self.base_url, &self.api_key, self.api);
+        self.transport = transport_for(
+            &self.base_url,
+            &self.api_key,
+            self.api,
+            self.upstream.clone(),
+        );
         self
     }
 
@@ -113,7 +125,28 @@ impl OpenRouterProvider {
     /// rebuild of [`Self::with_base_url`] keeps it.
     pub fn with_api(mut self, api: Api) -> Self {
         self.api = api;
-        self.transport = transport_for(&self.base_url, &self.api_key, self.api);
+        self.transport = transport_for(
+            &self.base_url,
+            &self.api_key,
+            self.api,
+            self.upstream.clone(),
+        );
+        self
+    }
+
+    /// Narrows which of OpenRouter's serving providers may answer, the
+    /// request-root `provider` object. `None` lets the aggregator route
+    /// freely. A preference is `{"order": [...]}`; a pin is
+    /// `{"only": ["anthropic"], "allow_fallbacks": false}`. The object
+    /// rides verbatim, so the caller validates the spelling.
+    pub fn with_upstream(mut self, upstream: Option<Value>) -> Self {
+        self.upstream = upstream;
+        self.transport = transport_for(
+            &self.base_url,
+            &self.api_key,
+            self.api,
+            self.upstream.clone(),
+        );
         self
     }
 
@@ -195,8 +228,13 @@ fn network_error(err: reqwest::Error) -> ProviderError {
 }
 
 /// The dialect-core transport for one OpenRouter base: its dialect,
-/// its attribution headers, the bearer key.
-fn transport_for(base_url: &str, api_key: &str, api: Api) -> OpenAiCompatibleProvider {
+/// its attribution headers, the bearer key, and the upstream routing.
+fn transport_for(
+    base_url: &str,
+    api_key: &str,
+    api: Api,
+    upstream: Option<Value>,
+) -> OpenAiCompatibleProvider {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("HTTP-Referer", APP_REFERER.parse().expect("a header value"));
     headers.insert("X-Title", APP_TITLE.parse().expect("a header value"));
@@ -205,6 +243,7 @@ fn transport_for(base_url: &str, api_key: &str, api: Api) -> OpenAiCompatiblePro
         .with_dialect(OPENROUTER)
         .with_extra_headers(headers)
         .with_api(api)
+        .with_upstream(upstream)
 }
 
 #[async_trait]

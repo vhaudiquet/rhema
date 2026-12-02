@@ -291,6 +291,12 @@ pub struct ChatCompletionRequest {
     /// again, under the OpenAI spelling Mistral adopted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// The request-root `provider` object an aggregator reads as its
+    /// upstream routing, when the driver narrowed the set. OpenRouter's
+    /// spelling of the preference; no other server family documents it,
+    /// and their drivers leave it unset.
+    #[serde(rename = "provider", skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Value>,
     /// The dialect's effort field, one entry under the server family's
     /// own key. Flattened so the wire sees `{"…effort_key": …}` at the
     /// top level, exactly where each family looks for it.
@@ -761,6 +767,17 @@ pub fn is_text(model: &ModelCard) -> bool {
 /// `req` is expected to be normalized: [`ModelRequest::normalized`] has
 /// already folded any [`Role::System`] messages into [`ModelRequest::system`].
 pub fn request_body(req: &ModelRequest, dialect: &Dialect) -> ChatCompletionRequest {
+    request_body_with(req, dialect, None)
+}
+
+/// [`request_body`] with the request-root `provider` object an
+/// aggregator reads, OpenRouter's upstream routing. `None` leaves the
+/// field off the body.
+pub fn request_body_with(
+    req: &ModelRequest,
+    dialect: &Dialect,
+    upstream: Option<&Value>,
+) -> ChatCompletionRequest {
     let mut messages: Vec<WireMessage> = Vec::new();
     if let Some(system) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
         messages.push(WireMessage {
@@ -919,6 +936,7 @@ pub fn request_body(req: &ModelRequest, dialect: &Dialect) -> ChatCompletionRequ
             .chat()
             .then(|| req.params.session_id.clone())
             .flatten(),
+        upstream: upstream.cloned(),
         effort: effort_field(req.params.thinking, dialect),
     }
 }

@@ -214,6 +214,89 @@ async fn an_anthropic_model_requests_automatic_caching_on_both_routes() {
     }
 }
 
+#[tokio::test]
+async fn the_upstream_routing_rides_both_request_shapes() {
+    // The routing is set before the base URL and the API choice, the
+    // order a caller setting it from config uses: both transport
+    // rebuilds must carry it forward.
+    let routing = json!({ "only": ["anthropic"], "allow_fallbacks": false });
+    for route in ["/chat/completions", "/responses"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(if route == "/chat/completions" {
+                        sse_body()
+                    } else {
+                        responses_sse_body()
+                    }),
+            )
+            .mount(&server)
+            .await;
+
+        let openrouter = OpenRouterProvider::new("secret-key")
+            .with_upstream(Some(routing.clone()))
+            .with_base_url(server.uri())
+            .with_api(if route == "/chat/completions" {
+                Api::Chat
+            } else {
+                Api::Responses
+            });
+        let mut sink = Collector(vec![]);
+        openrouter
+            .complete(
+                request(vec![Message::text(Role::User, "hi")], vec![]),
+                &mut sink,
+            )
+            .await
+            .expect("the pinned call answers");
+
+        let received = server
+            .received_requests()
+            .await
+            .expect("request recording is on");
+        let body: Value = serde_json::from_slice(&received[0].body).expect("json body");
+        assert_eq!(body["provider"], routing, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn an_unset_upstream_routing_stays_off_the_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse_body()),
+        )
+        .mount(&server)
+        .await;
+
+    let mut sink = Collector(vec![]);
+    OpenRouterProvider::new("secret-key")
+        .with_api(Api::Chat)
+        .with_base_url(server.uri())
+        .complete(
+            request(vec![Message::text(Role::User, "hi")], vec![]),
+            &mut sink,
+        )
+        .await
+        .expect("the free-routing call answers");
+
+    let received = server
+        .received_requests()
+        .await
+        .expect("request recording is on");
+    let body: Value = serde_json::from_slice(&received[0].body).expect("json body");
+    assert!(
+        body.get("provider").is_none(),
+        "unset routing sends no field: {body}"
+    );
+}
+
 /// A Responses-API stream: one text delta, then the terminal event
 /// carrying usage.
 fn responses_sse_body() -> String {

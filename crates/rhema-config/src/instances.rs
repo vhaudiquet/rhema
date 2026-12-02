@@ -41,6 +41,53 @@ impl ProviderApi {
         }
     }
 }
+/// OpenRouter's upstream provider routing, sent at the request root as
+/// the `provider` object. The aggregator picks an upstream by price and
+/// availability unless the request narrows the set.
+///
+/// The two common shapes are a preference (`order`, which upstreams to
+/// try first) and a pin (`only` plus `allow_fallbacks: false`, which
+/// forbids any other upstream). An empty routing asks nothing and stays
+/// off the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
+pub struct UpstreamRouting {
+    /// The upstreams that may serve. OpenRouter still picks among them
+    /// unless `order` names one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    /// The upstreams to try first, in order. With fallbacks allowed, an
+    /// upstream outside the list may still serve when these cannot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    /// Upstreams never used for the request.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+    /// Whether OpenRouter may route past the named upstreams. Unset
+    /// leaves its default, which allows fallbacks; a pin sets `false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_fallbacks: Option<bool>,
+}
+
+impl UpstreamRouting {
+    /// Whether the routing names nothing. An empty object asks the
+    /// aggregator nothing, so consumers keep it off the wire.
+    pub fn is_empty(&self) -> bool {
+        self.only.is_empty()
+            && self.order.is_empty()
+            && self.ignore.is_empty()
+            && self.allow_fallbacks.is_none()
+    }
+
+    /// The request-root `provider` object, `None` when the routing is
+    /// empty. Serializes the stored spelling, so the wire carries the
+    /// same names the config holds.
+    pub fn provider_object(&self) -> Option<serde_json::Value> {
+        (!self.is_empty())
+            .then(|| serde_json::to_value(self).expect("the routing serializes as a JSON object"))
+    }
+}
+
 /// One logged-in provider instance: a named credential set for a single
 /// provider kind. A profile may hold any number of them, two llama.cpp
 /// servers, two OpenAI-compatible endpoints, a work and a personal
@@ -74,6 +121,11 @@ pub struct ProviderInstance {
     /// completions; Mistral: responses, the pin a deployment
     /// without the route sets back to chat completions).
     pub api: Option<ProviderApi>,
+    /// The upstream routing the openrouter kind sends with every
+    /// request: which of the aggregator's serving providers may answer,
+    /// pinned or ordered. Unset lets OpenRouter route freely. Other
+    /// kinds ignore it.
+    pub upstream: Option<UpstreamRouting>,
 }
 /// The two fields the literal-to-store migration touches, so the
 /// three instance kinds (provider, web search, decision) share one
@@ -160,6 +212,7 @@ impl fmt::Debug for ProviderInstance {
             .field("secret_ref", &self.secret_ref)
             .field("base_url", &self.base_url)
             .field("api", &self.api)
+            .field("upstream", &self.upstream)
             .finish()
     }
 }

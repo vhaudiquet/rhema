@@ -115,6 +115,7 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
                 secret_ref: None,
                 base_url: Some("http://proxy:1234/v1".into()),
                 api: Some(ProviderApi::Responses),
+                upstream: None,
             },
         )]),
         sandbox_instances: BTreeMap::new(),
@@ -337,4 +338,52 @@ bwrap:
     );
     // A typo is refused at the schema, not silently ignored.
     assert!(serde_yaml::from_str::<BwrapSettings>("host: ro\ncaps: all\n").is_err());
+}
+
+// ---- upstream routing -------------------------------------
+
+#[test]
+fn upstream_routing_round_trips_and_stays_off_the_wire_when_empty() {
+    let routing: UpstreamRouting = serde_yaml::from_str(
+        "only: [anthropic]\norder: [google-vertex]\nignore: [deepinfra]\nallow_fallbacks: false\n",
+    )
+    .expect("the routing parses");
+    assert_eq!(routing.only, ["anthropic"]);
+    assert_eq!(routing.allow_fallbacks, Some(false));
+    assert_eq!(
+        routing.provider_object().expect("a non-empty routing"),
+        serde_json::json!({
+            "only": ["anthropic"],
+            "order": ["google-vertex"],
+            "ignore": ["deepinfra"],
+            "allow_fallbacks": false,
+        })
+    );
+    // An empty object asks the aggregator nothing, so it is not sent.
+    assert!(UpstreamRouting::default().provider_object().is_none());
+    // The empty lists never serialize: the stored YAML stays short.
+    let stored = serde_yaml::to_string(&routing).expect("the routing stores");
+    assert!(!stored.contains("[]"), "{stored}");
+}
+
+#[test]
+fn a_stored_instance_carries_its_upstream_routing() {
+    let instance: ProviderInstance = serde_yaml::from_str(
+        "provider: openrouter\napi_key: k\nupstream:\n  only: [anthropic]\n  allow_fallbacks: false\n",
+    )
+    .expect("the instance parses");
+    assert_eq!(
+        instance.upstream,
+        Some(UpstreamRouting {
+            only: vec!["anthropic".into()],
+            allow_fallbacks: Some(false),
+            ..UpstreamRouting::default()
+        })
+    );
+    // A config written before the field existed still loads.
+    let old: ProviderInstance =
+        serde_yaml::from_str("provider: openrouter\napi_key: k\n").expect("the old config loads");
+    assert!(old.upstream.is_none());
+    // A typo inside the routing fails loudly, not silently unset.
+    assert!(serde_yaml::from_str::<UpstreamRouting>("pinned: anthropic").is_err());
 }

@@ -49,6 +49,7 @@ fn chat_app() -> App {
             secret_ref: None,
             base_url: None,
             api: None,
+            upstream: None,
         },
     );
     let config = Config {
