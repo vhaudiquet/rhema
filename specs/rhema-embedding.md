@@ -261,6 +261,12 @@ The claw owns the loop, in a task, never in a search:
 while warm_once(64).await? > 0 {}
 ```
 
+Boot starts it once and every tick asks again, so a record saved
+mid-session is observed and embedded by the next pass; the keyword
+order covers the window in between. The tick is the only trigger, not
+a search: embedding a batch is seconds of I/O, and a turn should not
+wait for it.
+
 `IndexStatus` is `Warming { ready, total }` or `Warm { total }`.
 "Off" is the claw's own state when no backend is configured, so the
 ranker does not model it. The settings card reads the status, the
