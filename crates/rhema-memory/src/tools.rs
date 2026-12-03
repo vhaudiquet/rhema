@@ -510,15 +510,17 @@ fn search_spec() -> ToolSpec {
         MEMORY_SEARCH,
         "Search durable memory that persists across sessions. Returns matching \
          records with their id, scope, tags, age, status, and body, stale \
-         records are marked STALE, so weigh them accordingly. An empty query \
-         returns the most recent records. Search here before saving so \
-         corrections supersede instead of duplicating.",
+         records are marked STALE, so weigh them accordingly. Matching is \
+         fuzzy: two or three distinctive words find more than a sentence, \
+         because common words are ignored and each term is weighted by how \
+         rare it is. An empty query returns the most recent records. Search \
+         here before saving so corrections supersede instead of duplicating.",
         json!({
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Keywords to match against bodies and tags; an empty string lists recent records."
+                    "description": "Keywords, not a sentence: two or three distinctive words. Common words are ignored, a record matching any term answers, and rarer terms weigh more. An empty string lists recent records."
                 },
                 "tags": {
                     "type": "array",

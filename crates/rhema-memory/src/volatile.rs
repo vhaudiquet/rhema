@@ -10,21 +10,46 @@ use crate::record::{
     IdCounter, MemoryDraft, MemoryRecord, Status, check_id, compose, normalize_tags,
 };
 use crate::review::ReviewItem;
-use crate::search::{MemoryQuery, select};
+use crate::search::{KeywordRanker, MemoryQuery, Ranker, select};
 use crate::store::{MemoryError, MemoryStore};
 
 /// An in-process [`MemoryStore`]. Shareable; every operation is
 /// serialized by an internal mutex, so all of its mutations are atomic.
-#[derive(Debug, Default)]
 pub struct VolatileStore {
     records: Mutex<BTreeMap<String, MemoryRecord>>,
     ids: IdCounter,
+    ranker: Box<dyn Ranker>,
+}
+
+impl std::fmt::Debug for VolatileStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolatileStore")
+            .field("records", &self.records)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for VolatileStore {
+    fn default() -> Self {
+        Self {
+            records: Mutex::new(BTreeMap::new()),
+            ids: IdCounter::default(),
+            ranker: Box::new(KeywordRanker),
+        }
+    }
 }
 
 impl VolatileStore {
     /// An empty store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same store with a different ranking policy. Visibility is not
+    /// the ranker's to change.
+    pub fn with_ranker(mut self, ranker: Box<dyn Ranker>) -> Self {
+        self.ranker = ranker;
+        self
     }
 }
 
@@ -77,6 +102,7 @@ impl MemoryStore for VolatileStore {
             records.values().cloned().collect(),
             &query,
             now_millis(SystemTime::now()),
+            &*self.ranker,
         ))
     }
 

@@ -56,7 +56,7 @@ use crate::record::{
     compose, normalize_tags, with_defaults,
 };
 use crate::review::ReviewItem;
-use crate::search::{MemoryQuery, select};
+use crate::search::{KeywordRanker, MemoryQuery, Ranker, select};
 use crate::store::{MemoryError, MemoryStore};
 
 /// The durable [`MemoryStore`] over a directory of markdown records.
@@ -66,6 +66,7 @@ pub struct FileMemoryStore {
     root: PathBuf,
     ids: IdCounter,
     lock: Mutex<()>,
+    ranker: Box<dyn Ranker>,
 }
 
 /// The frontmatter half of a record file; the body follows the second
@@ -106,7 +107,16 @@ impl FileMemoryStore {
             root,
             ids: IdCounter::default(),
             lock: Mutex::new(()),
+            ranker: Box::new(KeywordRanker),
         })
+    }
+
+    /// The same store with a different ranking policy, for example a
+    /// semantic one. Visibility is not the ranker's to change, so the
+    /// store keeps every other rule as it was.
+    pub fn with_ranker(mut self, ranker: Box<dyn Ranker>) -> Self {
+        self.ranker = ranker;
+        self
     }
 
     /// A record file's path: the id is the filename.
@@ -325,7 +335,12 @@ impl MemoryStore for FileMemoryStore {
                 Err(e) => return Err(e),
             }
         }
-        Ok(select(records, &query, now_millis(SystemTime::now())))
+        Ok(select(
+            records,
+            &query,
+            now_millis(SystemTime::now()),
+            &*self.ranker,
+        ))
     }
 
     fn forget(&self, id: &str) -> Result<bool, MemoryError> {

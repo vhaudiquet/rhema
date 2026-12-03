@@ -7,8 +7,9 @@
 //! through the [`MemoryStore`] contract and the tools on
 //! [`MemoryResolver`]. The contract promises ranked-best-first search and
 //! nothing about the ranking method, so a semantic ranker can replace the
-//! keyword one without a signature change, the framework spec §9
-//! requirement, restated as the trait's shape.
+//! keyword one without a signature change: visibility is applied before
+//! the [`Ranker`] runs, and the store takes one with `with_ranker`. That
+//! is the framework spec §9 requirement, restated as the trait's shape.
 //!
 //! Records carry their temporal facts: a validity window, a decay (how
 //! soon to doubt them), provenance, a subject overlap key, a status, and
@@ -32,8 +33,8 @@
 //!   types (`Decay`, `Source`, `Status`, `VerifyHint`), tags, ids, UTC
 //!   rendering
 //! - [`store`]: the `MemoryStore` contract and `MemoryError`
-//! - [`search`]: `MemoryQuery` (with `as_of` replay) and the v1
-//!   keyword+recency ranker under the validity rules
+//! - [`search`]: `MemoryQuery` (with `as_of` replay), the visibility
+//!   rules, and the [`Ranker`] seam the v1 keyword ranker implements
 //! - [`conflict`]: subject-overlap detection for the write path
 //! - [`review`]: the due-for-review sweep
 //! - [`volatile`]: the in-process `VolatileStore`
@@ -63,7 +64,7 @@ pub use record::{
     decay_from_tags, normalize_subject,
 };
 pub use review::{ReviewItem, due_for_review};
-pub use search::{MemoryQuery, SEARCH_LIMIT};
+pub use search::{KeywordRanker, MemoryQuery, Ranker, SEARCH_LIMIT, STOPWORDS};
 pub use store::{MemoryError, MemoryStore};
 pub use tools::{
     MEMORY_DUE, MEMORY_FORGET, MEMORY_RETRACT, MEMORY_SAVE, MEMORY_SEARCH, MEMORY_VERIFY,

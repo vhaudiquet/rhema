@@ -20,7 +20,8 @@ that expose them. It depends on `rhema-core` only.
 - The `MemoryStore` contract: `put`, `get`, `search`, `forget`.
 - Two implementations: `VolatileStore` (in-process, tests and embedders)
   and `FileMemoryStore` (markdown files, the durable default).
-- The v1 ranker: keyword match + recency. No embeddings.
+- The v1 ranker: keyword coverage weighted by rarity, plus recency, behind a
+  `Ranker` seam any policy can replace. No embeddings yet.
 - Three tools, `memory_search`, `memory_save`, `memory_forget`, as a
   `ToolResolver` for seam consumers, with reusable per-tool operations for
   the resident tier's registry shims.
@@ -161,9 +162,12 @@ impl ToolResolver for MemoryResolver { /* specs() = the three; resolve() dispatc
 ```
 
 The contract's load-bearing property: **`search` returns records ranked
-best-first and says nothing about how.** When embeddings arrive, they replace
-the internals of one implementation; no upstream signature changes. That is
-the framework spec §9 requirement, restated as the trait's shape.
+best-first and says nothing about how.** The visibility rules (window,
+status, freshness, scope, tags) are applied before any ranker sees the
+records; a ranker decides only which of those records answer and in what
+order, and a store takes one with `with_ranker`. A semantic ranker is
+therefore a policy, not a second store. That is the framework spec §9
+requirement, restated as the trait's shape.
 
 `get` earns its place on the trait: `memory_save` with an `id` must
 preserve the existing record's scope (a global preference corrected from a
@@ -199,11 +203,21 @@ workspace, never a *different* workspace's records. Global memory is small
 and travels everywhere; workspace memory stays home. Saves land in the
 active scope; updates preserve the record's existing scope (§3, `get`).
 
-**Ranking, v1.** Case-insensitive keyword match over body and tags (every
-query term must appear; a tag hit outranks a body hit), ties broken by
-`updated_at` descending, then id, deterministic. Empty query = recent.
-Result count capped. These constants are tuning knobs behind the trait, not
-contract.
+**Ranking, v1.** Case-insensitive keyword match over body and tags.
+`STOPWORDS` are dropped first, then a record answers when it contains at
+least one remaining term; each term it contains is weighted by inverse
+document frequency over the visible set, so a word most records share
+carries almost nothing, and a tag hit weighs double a body mention. Ties
+break by `updated_at` descending, then id, deterministic. Empty query, or
+one made only of stopwords, means recent. Result count capped. These
+constants are tuning knobs behind the ranker, not contract.
+
+**Why not "every term must appear."** Measured on a real store: natural
+language queries returned nothing because one stopword was absent. The v1
+rule also made the model write keyword queries against a matcher nothing
+told it about. Coverage plus rarity answers a partially matching record and
+ranks it below one that matches more, without letting a common word carry a
+result on its own.
 
 **Concurrency.** The store is `Send + Sync` and serializes mutations
 internally (the claw runs handlers across resource keys concurrently).
