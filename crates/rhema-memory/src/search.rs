@@ -11,6 +11,8 @@
 //! point of a semantic one: a record with none of the query's words is
 //! exactly what it exists to find.
 
+use std::sync::Arc;
+
 use crate::record::{MemoryRecord, Scope, normalize_tags};
 
 /// `search` returns at most this many records; [`MemoryQuery::with_limit`]
@@ -185,6 +187,19 @@ pub trait Ranker: Send + Sync {
     /// nothing; a ranker that maintains an index refreshes its stale
     /// entries here instead of hooking every write.
     fn observe(&self, _records: &[MemoryRecord]) {}
+}
+
+/// A store holds its ranker boxed; a frontend that also keeps the
+/// concrete ranker for its warm job or status card passes an `Arc`
+/// instead of writing a second implementation. `Arc<T>` ranks like `T`.
+impl<T: Ranker + ?Sized> Ranker for Arc<T> {
+    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord> {
+        (**self).rank(candidates, query)
+    }
+
+    fn observe(&self, records: &[MemoryRecord]) {
+        (**self).observe(records);
+    }
 }
 
 /// The v1 ranker: keyword coverage weighted by rarity, then recency.
