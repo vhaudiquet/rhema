@@ -1,0 +1,33 @@
+[package]
+name = "rhema-memory-semantic"
+description = "Semantic recall for rhema-memory: a vector index, a ranker, and a query bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# The Ranker seam this implements and the records it ranks
+rhema-memory = { path = "../rhema-memory", version = "0.5.3" }
+# The embedding seam it holds behind an Arc
+rhema-embedding = { path = "../rhema-embedding", version = "0.5.3" }
+# The staleness hash in each index entry
+blake3 = { workspace = true }
+# The query bridge runs the async provider on a dedicated thread
+tokio = { workspace = true, features = ["rt", "time"] }
+# Typed index errors
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The deterministic provider the tests drive
+rhema-embedding = { path = "../rhema-embedding", features = ["mock"] }
+# The scripted provider below implements the async seam
+async-trait = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+# Scratch index directories
+tempfile = "3"
+
+[lints]
+workspace = true

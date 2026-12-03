@@ -139,11 +139,12 @@ on first use. `f32` until a store passes 10^4 records; `f16` is a later
 flag, not a format.
 
 **Staleness.** `observe(records)` walks the raw set and compares
-`(id, updated_at)` against the entry. `updated_at` only moves on `put`,
-which is the only operation that can change body or tags; `verify`,
-`supersede`, and `retract` leave it alone and need no re-embed. When it
-moved, the ranker re-hashes and enqueues the id only if the text really
-changed.
+`(id, updated_at)` against the entry. `updated_at` moves on `put`, the
+only operation that can change body or tags, and also on supersede and
+retract, which change status only. When it moved, the ranker re-hashes
+the text and enqueues the id only if the hash changed; a supersede
+therefore costs one hash, not one embedding. `verify` moves neither
+stamp, so a re-confirmation costs nothing.
 
 **Rebuildability.** The index is derived. Delete it and the warm job
 rebuilds it from the records. It is not backed up, not merged, and not a
@@ -253,9 +254,11 @@ The claw owns the loop, in a task, never in a search:
 pending -> chunk by 64 -> provider.embed(Document, chunk) -> ingest
 ```
 
-`IndexStatus` is `Off`, `Warming { ready, total }`, or `Warm { total }`.
-The settings card reads it, the settings route reports it, and
-`memory_search` reports the mode in one line when it is not warm.
+`IndexStatus` is `Warming { ready, total }` or `Warm { total }`.
+"Off" is the claw's own state when no backend is configured, so the
+ranker does not model it. The settings card reads the status, the
+settings route reports it, and `memory_search` reports the mode in one
+line when it is not warm.
 
 ---
 
@@ -267,9 +270,11 @@ ranker sees anything. Truncate to `limit`, dead below live, ties by
 `updated_at` then id, exactly the keyword ranker's tail.
 
 No keyword fusion by default. A record with none of the query's words is
-supposed to win; that is the point. A tag-presence nudge (`+0.01` per
-matched tag, capped at `0.02`) sits behind a constant, off until the
-measurement says it helps.
+supposed to win; that is the point. A candidate whose cosine is zero or
+negative does not answer: orthogonal vectors are not a match, and
+without that rule unrelated records fill the limit on every query. A
+tag-presence nudge (`+0.01` per matched tag, capped at `0.02`) sits
+behind a constant, off until the measurement says it helps.
 
 If any candidate lacks a current vector, the ranker returns the keyword
 result for the whole set. Mixing cosine and keyword scores across
@@ -288,16 +293,19 @@ or the file passes 100 MB.
 to dimensions with a fixed hash and normalizes. It is deterministic
 across platforms and needs no network.
 
-The contract test is the important one:
+`run_all` is not the right suite here. Its search tests assume keyword
+candidacy: a query for a rare token must return exactly the records that
+contain it. Semantic recall returns a record that shares no word on
+purpose, so replaying `run_all` would assert the behaviour this ranker
+exists to change.
 
-```
-FileMemoryStore::with_ranker(SemanticRanker::new(MockEmbedder, index_dir))
-  -> store_contract::run_all
-```
-
-`run_all` must pass unchanged. Visibility is still `visible`'s job, and a
-semantic ranker that breaks the retract canary has changed the contract,
-not the ranking.
+The suite this crate ships instead asserts the guarantees that survive a
+candidacy change: a retracted record never answers; a superseded record
+is hidden by default and comes back widened, below the live ones; the
+scope and tag filters still hold; `limit` is the caller's; an empty
+query is recent and costs no provider call; and a record with no shared
+word answers once warm. `run_all` remains the keyword stores' contract,
+and the two move together if visibility ever changes.
 
 Unit tests: a stale `updated_at` re-embeds only the changed id, a dim
 mismatch refuses the index, a revision change starts a new file, a late
@@ -327,8 +335,9 @@ provider.
 ## 9. Sequencing
 
 1. `rhema-embedding` and `MockEmbedder`. No network, no memory types.
-2. `rhema-memory-semantic`: the index, the ranker, the bridge, and
-   `run_all` against the mock.
+2. `rhema-memory-semantic`: the index, the ranker, the bridge, and the
+   visibility suite above, driving `MockEmbedder` and a scripted
+   synonym provider.
 3. `rhema-embedding-openai` with a wiremock test, then try it against
    the opencode gateway.
 4. The claw: settings, the test route, the warm job, the status card.

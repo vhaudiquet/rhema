@@ -22,6 +22,10 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Typed library errors
 thiserror = "2"
+# Staleness hash for the semantic memory index: 32 bytes per record,
+# computed on every record whose updated_at moved. Faster than sha2 at
+# this size and one dependency, no system library.
+blake3 = "1"
 # Async traits must stay object-safe (dyn ModelProvider, dyn ToolResolver)
 async-trait = "0.1"
 # Config file format (flat scalar fields; see crates/rhema-config)

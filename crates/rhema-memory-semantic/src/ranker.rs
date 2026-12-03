@@ -1,0 +1,373 @@
+//! The ranking policy: cosine over stored vectors, keyword when the
+//! index is not ready, a hard deadline on the query embedding.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rhema_embedding::{EmbeddingProvider, ModelId};
+use rhema_memory::{KeywordRanker, MemoryQuery, MemoryRecord, MemoryStore, Ranker};
+
+use crate::bridge::Bridge;
+use crate::cache::{Failures, QueryCache};
+use crate::error::SemanticError;
+use crate::hash_text;
+use crate::index::{Entry, VectorIndex};
+
+/// Time a search waits for the query vector before it answers with the
+/// keyword order. One embedding call is typically 50 to 150 ms; a
+/// cold local model is slower, and the next identical query is served
+/// from the cache the worker fills anyway.
+pub const QUERY_BUDGET: Duration = Duration::from_millis(250);
+
+/// How long a failed provider is left alone. A dead endpoint costs one
+/// budget, not one per search.
+pub const ERROR_TTL: Duration = Duration::from_secs(30);
+
+/// Query vectors kept in memory, least recently used evicted first.
+pub const QUERY_CACHE: usize = 512;
+
+/// The knobs a caller can turn. The defaults are the constants above.
+#[derive(Clone, Debug)]
+pub struct SemanticConfig {
+    /// How long a search waits for the query embedding.
+    pub query_budget: Duration,
+    /// How long after a provider failure searches stop asking.
+    pub error_ttl: Duration,
+    /// How many query vectors to keep.
+    pub query_cache: usize,
+}
+
+impl Default for SemanticConfig {
+    fn default() -> Self {
+        Self {
+            query_budget: QUERY_BUDGET,
+            error_ttl: ERROR_TTL,
+            query_cache: QUERY_CACHE,
+        }
+    }
+}
+
+/// How much of the index is current. The settings card reads this; the
+/// ranker answers with keywords until every record has a vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexStatus {
+    /// Some records still need a vector: `ready` of `total`.
+    Warming {
+        /// Records with a current vector.
+        ready: usize,
+        /// Records seen by the last `observe`.
+        total: usize,
+    },
+    /// Every record has a current vector.
+    Warm {
+        /// Records in the index.
+        total: usize,
+    },
+}
+
+impl IndexStatus {
+    /// Whether every record has a vector.
+    pub fn is_warm(&self) -> bool {
+        matches!(self, Self::Warm { .. })
+    }
+}
+
+/// A record waiting for its vector.
+#[derive(Clone)]
+struct Pending {
+    text: String,
+    hash: [u8; 32],
+    updated_at: u64,
+}
+
+struct State {
+    index: VectorIndex,
+    pending: BTreeMap<String, Pending>,
+    total: usize,
+    ready: usize,
+}
+
+/// Semantic recall over a [`rhema_memory::MemoryStore`].
+///
+/// It implements [`Ranker`], so it composes with any store through
+/// `with_ranker`. Visibility stays the store's: the ranker only sees
+/// the records that already passed the window, status, freshness,
+/// scope, and tag rules.
+pub struct SemanticRanker {
+    id: ModelId,
+    config: SemanticConfig,
+    state: Mutex<State>,
+    cache: Arc<Mutex<QueryCache>>,
+    failures: Arc<Failures>,
+    bridge: Option<Bridge>,
+}
+
+impl SemanticRanker {
+    /// Opens or starts the index for `embedder` under `index_dir`,
+    /// with the default timing.
+    pub fn open(
+        embedder: Arc<dyn EmbeddingProvider>,
+        index_dir: impl Into<PathBuf>,
+    ) -> Result<Arc<Self>, SemanticError> {
+        Self::open_with(embedder, index_dir, SemanticConfig::default())
+    }
+
+    /// Opens with explicit timing. A model id of zero dimensions is
+    /// refused: every vector would be empty and every score equal.
+    pub fn open_with(
+        embedder: Arc<dyn EmbeddingProvider>,
+        index_dir: impl Into<PathBuf>,
+        config: SemanticConfig,
+    ) -> Result<Arc<Self>, SemanticError> {
+        let id = embedder.id();
+        if id.dim == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the model id declares 0 dimensions",
+            )
+            .into());
+        }
+        let index = VectorIndex::open(&index_dir.into(), &id)?;
+        let cache = Arc::new(Mutex::new(QueryCache::new(config.query_cache)));
+        let failures = Arc::new(Failures::default());
+        let bridge = Bridge::spawn(
+            embedder,
+            id.clone(),
+            Arc::clone(&cache),
+            Arc::clone(&failures),
+        );
+        Ok(Arc::new(Self {
+            id,
+            config,
+            state: Mutex::new(State {
+                index,
+                pending: BTreeMap::new(),
+                total: 0,
+                ready: 0,
+            }),
+            cache,
+            failures,
+            bridge,
+        }))
+    }
+
+    /// The model and configuration every vector here was made with.
+    pub fn model_id(&self) -> &ModelId {
+        &self.id
+    }
+
+    /// How much of the index is current.
+    pub fn status(&self) -> IndexStatus {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let total = state.total;
+        let ready = state.ready.min(total);
+        if total == 0 || ready >= total {
+            IndexStatus::Warm { total }
+        } else {
+            IndexStatus::Warming { ready, total }
+        }
+    }
+
+    /// The ids whose vector is missing or stale, with the text to
+    /// embed, sorted by id. The warm job chunks this into batches of
+    /// whatever the provider accepts and feeds each answer back to
+    /// [`Self::ingest`].
+    pub fn pending(&self) -> Vec<(String, String)> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .pending
+            .iter()
+            .map(|(id, pending)| (id.clone(), pending.text.clone()))
+            .collect()
+    }
+
+    /// Stores the vectors for ids the last `observe` queued, normalized,
+    /// and writes the index once. Ids that are no longer pending (the
+    /// record vanished, or a newer text replaced this batch) are
+    /// skipped and not counted.
+    pub fn ingest(&self, batch: Vec<(String, Vec<f32>)>) -> Result<usize, SemanticError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = 0;
+        for (id, vector) in batch {
+            let Some(pending) = state.pending.get(&id).cloned() else {
+                continue;
+            };
+            if vector.len() != self.id.dim {
+                return Err(SemanticError::Dim {
+                    expected: self.id.dim,
+                    got: vector.len(),
+                });
+            }
+            state.index.insert(
+                id.clone(),
+                Entry {
+                    updated_at: pending.updated_at,
+                    hash: pending.hash,
+                    vector: normalized(vector),
+                },
+            );
+            state.pending.remove(&id);
+            stored += 1;
+        }
+        if stored > 0 {
+            state.index.save()?;
+            state.ready = state.ready.saturating_add(stored);
+        }
+        Ok(stored)
+    }
+
+    /// Runs one empty search through `store`, which is what makes the
+    /// store call [`Ranker::observe`] on its raw record set. The warm
+    /// job calls this once at boot and after a write it wants indexed;
+    /// the returned records are discarded.
+    pub fn refresh(&self, store: &dyn MemoryStore) -> Result<(), SemanticError> {
+        store.search(MemoryQuery::new(""))?;
+        Ok(())
+    }
+
+    fn query_vector(&self, text: &str) -> Option<Vec<f32>> {
+        let key = crate::hash_key(text);
+        if let Some(vector) = self
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+        {
+            return Some(vector);
+        }
+        if self.failures.active(self.config.error_ttl) {
+            return None;
+        }
+        let bridge = self.bridge.as_ref()?;
+        match bridge.ask(text.to_owned(), self.config.query_budget) {
+            Some(Ok(vector)) => Some(vector),
+            Some(Err(_)) | None => None,
+        }
+    }
+}
+
+impl Ranker for SemanticRanker {
+    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord> {
+        if query.text.trim().is_empty() {
+            return KeywordRanker.rank(candidates, query);
+        }
+        let Some(mut vector) = self.query_vector(&query.text) else {
+            return KeywordRanker.rank(candidates, query);
+        };
+        normalize_in_place(&mut vector);
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if candidates
+            .iter()
+            .any(|record| !state.index.contains(&record.id))
+        {
+            drop(state);
+            return KeywordRanker.rank(candidates, query);
+        }
+        let scored: Vec<(f32, bool, MemoryRecord)> = candidates
+            .into_iter()
+            .filter_map(|record| {
+                let score = state
+                    .index
+                    .get(&record.id)
+                    .map_or(0.0, |entry| dot(&vector, &entry.vector));
+                (score > 0.0).then_some((score, record.status.is_dead(), record))
+            })
+            .collect();
+        drop(state);
+        finish(scored, query.limit)
+    }
+
+    fn observe(&self, records: &[MemoryRecord]) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ready = 0;
+        let mut seen: HashSet<&str> = HashSet::with_capacity(records.len());
+        for record in records {
+            seen.insert(record.id.as_str());
+            if state.pending.contains_key(&record.id) {
+                continue;
+            }
+            if state
+                .index
+                .get(&record.id)
+                .is_some_and(|entry| entry.updated_at == record.updated_at)
+            {
+                ready += 1;
+                continue;
+            }
+            let text = embed_text(record);
+            let hash = hash_text(&text);
+            if state
+                .index
+                .get(&record.id)
+                .is_some_and(|entry| entry.hash == hash)
+            {
+                state.index.touch(&record.id, record.updated_at);
+                ready += 1;
+                continue;
+            }
+            state.pending.insert(
+                record.id.clone(),
+                Pending {
+                    text,
+                    hash,
+                    updated_at: record.updated_at,
+                },
+            );
+        }
+        state.index.retain(&seen);
+        state.pending.retain(|id, _| seen.contains(id.as_str()));
+        drop(seen);
+        state.total = records.len();
+        state.ready = ready;
+    }
+}
+
+/// What gets embedded for a record: the body, then the tags, then the
+/// subject. One function so the warm job cannot compose a different
+/// string than the ranker hashed.
+pub fn embed_text(record: &MemoryRecord) -> String {
+    let mut text = String::with_capacity(record.body.len() + 32);
+    text.push_str(&record.body);
+    if !record.tags.is_empty() {
+        text.push_str("\ntags: ");
+        text.push_str(&record.tags.join(" "));
+    }
+    if let Some(subject) = &record.subject {
+        text.push_str("\nsubject: ");
+        text.push_str(subject);
+    }
+    text
+}
+
+fn normalized(mut vector: Vec<f32>) -> Vec<f32> {
+    normalize_in_place(&mut vector);
+    vector
+}
+
+fn normalize_in_place(vector: &mut [f32]) {
+    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if norm > 0.0 && norm.is_finite() {
+        for value in vector {
+            *value /= norm;
+        }
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// The tail every ranker owes: dead below live, then score, then
+/// recency, then id, truncated to the limit.
+fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Vec<MemoryRecord> {
+    scored.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| b.0.total_cmp(&a.0))
+            .then_with(|| b.2.updated_at.cmp(&a.2.updated_at))
+            .then_with(|| b.2.id.cmp(&a.2.id))
+    });
+    scored.truncate(limit as usize);
+    scored.into_iter().map(|(_, _, record)| record).collect()
+}
