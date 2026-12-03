@@ -4550,6 +4550,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhema-embedding-openai"
+version = "0.5.3"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "rhema-embedding",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "rhema-host-agent"
 version = "0.5.3"
 dependencies = [

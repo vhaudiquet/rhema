@@ -1,6 +1,7 @@
 # rhema-embedding, vectors as a provider family
 
-> **Status:** draft, 2026-12-02, for review. Nothing implemented yet.
+> **Status:** draft, 2026-12-02. The three crates and the claw's routes,
+> warm task, and runtime swap are in. The settings card is not.
 > **Grounding:** `specs/rhema-memory.md` §3.1 and §4 (the `Ranker` seam
 > this fills), SPEC.md §1 (a new family needs a second consumer), and the
 > `rhema-provider-*`, `rhema-websearch-*`, and `rhema-session-store-*`
@@ -25,10 +26,10 @@ Four crates, in dependency order.
   `{model, input: [...]}`. `reqwest` sits behind a `native` feature, the
   `rhema-websearch` shape, and the tests run against an in-process
   wiremock.
-- **`rhema-memory-semantic`**: `VectorIndex` and `SemanticRanker`, which
-  implements `rhema_memory::Ranker`, plus the query bridge and the warm
-  API. It depends on `rhema-memory` and `rhema-embedding`, never on an
-  adapter.
+- **`rhema-memory-semantic`**: the sidecar index and `SemanticRanker`,
+  which implements `rhema_memory::Ranker`, plus the query bridge and the
+  warm API. It depends on `rhema-memory` and `rhema-embedding`, never on
+  an adapter.
 - **`rhema-claw`**: the credentials, the embeddings settings, the test
   route, the warm job, and the status card. The only crate that knows
   both a vendor and a memory store.
@@ -340,11 +341,13 @@ provider.
 
 ## 9. Sequencing
 
-1. `rhema-embedding` and `MockEmbedder`. No network, no memory types.
-2. `rhema-memory-semantic`: the index, the ranker, the bridge, and the
+1. ✅ `rhema-embedding` and `MockEmbedder`. No network, no memory types.
+2. ✅ `rhema-memory-semantic`: the index, the ranker, the bridge, and the
    visibility suite above, driving `MockEmbedder` and a scripted
    synonym provider.
-3. `rhema-embedding-openai` with a wiremock test, then try it against
-   the opencode gateway.
-4. The claw: settings, the test route, the warm job, the status card.
+3. ✅ `rhema-embedding-openai` with a wiremock test. Still open: one live
+   call against the opencode gateway, which answers §8.1.
+4. ◐ The claw: the settings table, the three routes, the warm task, and
+   the runtime swap are in. The settings card is next; the card's
+   prefix fields are §8.2.
 5. The six-query measurement, then decide whether §6 stays.

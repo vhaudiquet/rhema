@@ -140,6 +140,22 @@ impl EmbeddingProvider for OpenAiEmbeddings {
     }
 
     async fn embed(&self, role: EmbedRole, batch: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let vectors = self.probe(role, batch).await?;
+        EmbedError::check_batch(&self.id(), batch.len(), &vectors)?;
+        Ok(vectors)
+    }
+}
+
+impl OpenAiEmbeddings {
+    /// One batch, without the declared-dim check: what the settings test
+    /// route calls to discover `dim` before an index exists. `embed` is
+    /// this plus [`EmbedError::check_batch`]. Everything else, including
+    /// the role prefixes and the timeout, behaves the same.
+    pub async fn probe(
+        &self,
+        role: EmbedRole,
+        batch: &[String],
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
         if batch.is_empty() {
             return Ok(Vec::new());
         }
@@ -176,8 +192,6 @@ impl EmbeddingProvider for OpenAiEmbeddings {
             .map_err(|error| EmbedError::Parse(error.to_string()))?;
         let mut items: Vec<Item> = body.data;
         items.sort_by_key(|item| item.index);
-        let vectors: Vec<Vec<f32>> = items.into_iter().map(|item| item.embedding).collect();
-        EmbedError::check_batch(&self.id(), batch.len(), &vectors)?;
-        Ok(vectors)
+        Ok(items.into_iter().map(|item| item.embedding).collect())
     }
 }
