@@ -829,8 +829,9 @@ settles.
 
 **A model is a setting.** The Models page
 (`SettingsSection::Models`) is where a model pick persists, and
-`/model` and Ctrl-P redirect there instead of opening a screen of
-their own: one place picks and one page is written, the profile.
+`/model` redirects there instead of opening a screen of its own: one
+place picks and one page is written, the profile. (Ctrl-P used to
+open it and is the prompt's `previous-history` now.)
 The `/model` argument is `namespace/id`, where the namespace is the
 instance's name lowercased with each run of spaces turned into a dash
 (`opencode-go-backup/glm-5.3-flash`). A row fetched without an instance

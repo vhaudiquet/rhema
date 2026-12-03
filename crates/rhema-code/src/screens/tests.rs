@@ -1895,6 +1895,296 @@ fn alt_left_and_alt_right_move_one_word() {
 }
 
 #[test]
+fn ctrl_left_and_ctrl_right_move_one_word() {
+    // A terminal reports ctrl+arrow as Left/Right under CONTROL (xterm's
+    // CSI 1;5D / CSI 1;5C, and the same shape under the kitty protocol
+    // the app pushes), so the pair has to reach the word motions.
+    fn ctrl(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("git commit -m msg");
+    assert_eq!(chat.cursor, 17);
+    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 14);
+    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 11);
+    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 4);
+    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 0);
+    // At the start of the input, the key is inert.
+    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 0);
+    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 3);
+    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 10);
+    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 13);
+    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 17);
+    // At the end of the input, the key is inert too.
+    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 17);
+    // The motion is the whole action: no submit, no notice, no paste.
+    assert_eq!(
+        chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE),
+        ChatAction::None
+    );
+    // Ctrl-Shift-Left (CSI 1;6D) takes the same motion: the input has
+    // no selection for the shift to extend.
+    chat.handle_key(
+        KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    assert_eq!(chat.cursor, 11);
+    assert_eq!(chat.input, "git commit -m msg");
+}
+
+#[test]
+fn ctrl_a_and_ctrl_e_move_within_the_logical_line() {
+    // The box is multi-line, so the line motions stop at the newline,
+    // the way Home and End already do.
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("ab\ncd");
+    assert_eq!(chat.cursor, 5);
+    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 3);
+    chat.handle_key(ctrl('e'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 5);
+    // Ctrl-A on the first line lands on 0, and the pair is inert at
+    // the edges.
+    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 3);
+    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 3, "Ctrl-A is Home, line-scoped");
+}
+
+#[test]
+fn ctrl_b_and_ctrl_f_move_one_character() {
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("ab\ncd");
+    chat.handle_key(ctrl('b'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 4);
+    chat.handle_key(ctrl('b'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 3, "the motion crosses the newline");
+    chat.handle_key(ctrl('f'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 4);
+    for _ in 0..5 {
+        chat.handle_key(ctrl('f'), &[], &[], &[], &crate::icons::UNICODE);
+    }
+    assert_eq!(chat.cursor, 5, "clamped at the end");
+    for _ in 0..8 {
+        chat.handle_key(ctrl('b'), &[], &[], &[], &crate::icons::UNICODE);
+    }
+    assert_eq!(chat.cursor, 0, "clamped at the start");
+}
+
+#[test]
+fn ctrl_u_and_ctrl_k_kill_to_the_line_ends_and_ctrl_y_yanks_back() {
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("alpha beta\ngamma delta");
+    assert_eq!(chat.cursor, 22);
+    // Ctrl-U takes the text between the line start and the cursor.
+    chat.handle_key(ctrl('u'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "alpha beta\n");
+    assert_eq!(chat.cursor, 11);
+    // Ctrl-Y puts it back at the cursor, cursor after it.
+    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "alpha beta\ngamma delta");
+    assert_eq!(chat.cursor, 22);
+    // Ctrl-K takes the line's tail and leaves the newline: a
+    // multi-line prompt keeps its shape.
+    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('k'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "alpha beta\n");
+    assert_eq!(chat.cursor, 11);
+    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "alpha beta\ngamma delta");
+    // An empty kill buffer leaves Ctrl-Y inert.
+    let mut fresh = ChatState::new();
+    fresh.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(fresh.input, "");
+    // At a line edge the kill is a no-op, and the buffer keeps what
+    // it held: the keys never eat text that is not there.
+    chat.handle_key(ctrl('k'), &[], &[], &[], &crate::icons::UNICODE);
+    let killed = chat.input.clone();
+    chat.handle_key(ctrl('k'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, killed);
+    assert_eq!(chat.cursor, 22);
+}
+
+#[test]
+fn ctrl_w_kills_the_word_and_ctrl_y_brings_it_back() {
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("git commit -m msg");
+    chat.handle_key(ctrl('w'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "git commit -m ");
+    assert_eq!(chat.cursor, 14);
+    // Alt-Backspace is the same kill: one buffer, one yank.
+    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "git commit -m msg");
+    assert_eq!(chat.cursor, 17);
+    chat.handle_key(
+        KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT),
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    assert_eq!(chat.input, "git commit -m ");
+    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "git commit -m msg");
+    // A second yank inserts the text again: the buffer is not consumed.
+    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "git commit -m msgmsg");
+    assert_eq!(chat.cursor, 20);
+}
+
+#[test]
+fn alt_b_and_alt_f_move_by_word() {
+    // Readline's M-b / M-f: what an Option+arrow sends where the
+    // terminal maps Option to Meta, and the word motion left where the
+    // desktop keeps ctrl+arrow for itself (macOS hands Control+Left
+    // and Control+Right to Mission Control's spaces, so no terminal
+    // there ever sees the key).
+    fn alt(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("alpha beta gamma");
+    assert_eq!(chat.cursor, 16);
+    chat.handle_key(alt('b'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 11);
+    chat.handle_key(alt('b'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 6);
+    chat.handle_key(alt('f'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.cursor, 10);
+    // Shift rides the same pair, the way M-B / M-F do.
+    chat.handle_key(
+        KeyEvent::new(KeyCode::Char('B'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    assert_eq!(chat.cursor, 6);
+    // Alt alone is a combo only for the pair: every other Alt character
+    // stays the box's text, so alt+x types rather than jumping nowhere
+    // like ctrl+x would.
+    chat.handle_key(alt('x'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "alpha xbeta gamma");
+    assert_eq!(chat.cursor, 7);
+    // AltGr carries both modifiers and composes a character: it stays
+    // text, never the pair.
+    chat.handle_key(
+        KeyEvent::new(
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ),
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    assert_eq!(chat.input, "alpha xbbeta gamma");
+    assert_eq!(chat.cursor, 8);
+}
+
+#[test]
+fn ctrl_p_and_ctrl_n_walk_the_submitted_lines() {
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    // Two accepted prompts, recorded the way the app records them.
+    for line in ["first", "second"] {
+        chat.insert_str(line);
+        chat.record_history();
+        chat.clear_line();
+    }
+    assert_eq!(chat.input, "");
+    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "second");
+    assert_eq!(chat.cursor, 6, "the cursor lands at the end");
+    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "first");
+    // The oldest entry is the floor.
+    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "first");
+    chat.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "second");
+    chat.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "", "past the newest: the line Ctrl-P replaced");
+
+    // The draft is handed back, not a history entry.
+    chat.insert_str("my draft");
+    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "second");
+    chat.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "my draft");
+    assert_eq!(chat.cursor, 8);
+
+    // A line carrying an attachment cannot be recalled: replacing it
+    // would strand the payload, so the keys are inert.
+    let mut chipped = ChatState::new();
+    chipped.insert_str("keep ");
+    chipped.record_history();
+    chipped.clear_line();
+    chipped.insert_str("before ");
+    chipped.paste("one\ntwo\nthree\nfour");
+    let anchored = chipped.input.clone();
+    chipped.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chipped.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chipped.input, anchored);
+    assert_eq!(chipped.chips.len(), 1);
+}
+
+#[test]
+fn the_history_keeps_prompts_and_drops_blank_and_chipped_lines() {
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    let mut chat = ChatState::new();
+    chat.insert_str("   ");
+    chat.record_history();
+    chat.clear_line();
+    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "", "a blank line is not a prompt");
+
+    // A line with an attachment is skipped; the older plain line is
+    // still the one Ctrl-P finds.
+    chat.insert_str("plain");
+    chat.record_history();
+    chat.clear_line();
+    chat.insert_str("with ");
+    chat.paste("one\ntwo\nthree\nfour");
+    let chipped = chat.input.clone();
+    chat.record_history();
+    chat.clear_line();
+    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    assert_eq!(chat.input, "plain");
+    assert_ne!(chat.input, chipped);
+}
+
+#[test]
 fn alt_backspace_drops_the_chip_of_an_erased_paste() {
     let mut chat = ChatState::new();
     chat.insert_str("before ");

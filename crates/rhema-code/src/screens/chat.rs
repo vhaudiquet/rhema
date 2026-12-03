@@ -73,6 +73,18 @@ pub struct ChatState {
     /// built from. The popup rebuilds every frame otherwise, and the
     /// path rows behind it walk a directory each time.
     pub(crate) completion: Option<CompletionCache>,
+    /// The submitted prompts, oldest first: the history Ctrl-P and
+    /// Ctrl-N walk. Text only, a line that carried an attachment is
+    /// not recorded, since a history entry cannot hold the payload.
+    history: Vec<String>,
+    /// The history entry the box shows; `history.len()` while the line
+    /// is the user's own.
+    history_pos: usize,
+    /// The line the first Ctrl-P replaced, handed back by Ctrl-N past
+    /// the newest entry.
+    draft: String,
+    /// The text the last kill removed; Ctrl-Y inserts it at the cursor.
+    kill: String,
 }
 
 /// The path-completion rows and the input they answer.
@@ -109,6 +121,9 @@ impl ChatState {
     /// A paste at or under this many lines joins the input inline;
     /// longer ones become attachments.
     pub const PASTE_INLINE_LINES: usize = 3;
+    /// Submitted lines the history keeps; the oldest drops off. The
+    /// box holds a prompt, not a shell's session log.
+    const HISTORY_MAX: usize = 100;
     /// The object-replacement character: one attachment anchor in
     /// `input`. It is one cursor step, and backspace or delete on it
     /// removes the chip and its payload together. Only [`Self::paste`]
@@ -407,35 +422,230 @@ impl ChatState {
     }
 
     /// Deletes the word left of the cursor: its trailing whitespace,
-    /// then the run of non-whitespace before it. Alt-Backspace is the
-    /// readline `backward-kill-word` shape.
+    /// then the run of non-whitespace before it. Alt-Backspace and
+    /// Ctrl-W are the readline `backward-kill-word` shape, and the text
+    /// goes to the kill buffer Ctrl-Y reads.
     fn delete_word_backward(&mut self) {
         let start = self.word_start();
         if start == self.cursor {
             return;
         }
-        let end = self.byte_offset();
-        self.delete_range(self.byte_offset_at(start), end);
+        let (begin, end) = (self.byte_offset_at(start), self.byte_offset());
+        self.kill = self.input[begin..end].to_owned();
+        self.delete_range(begin, end);
         self.cursor = start;
     }
 
     /// Deletes the word right of the cursor, the forward counterpart of
     /// [`Self::delete_word_backward`]: leading whitespace, then the run
-    /// of non-whitespace after it.
+    /// of non-whitespace after it. The killed text is what Ctrl-Y
+    /// brings back.
     fn delete_word_forward(&mut self) {
-        let end = self.word_end();
-        if end == self.cursor {
+        let stop = self.word_end();
+        if stop == self.cursor {
             return;
         }
-        self.delete_range(self.byte_offset(), self.byte_offset_at(end));
+        let (begin, end) = (self.byte_offset(), self.byte_offset_at(stop));
+        self.kill = self.input[begin..end].to_owned();
+        self.delete_range(begin, end);
     }
 
-    /// Handles one keypress. Ctrl combos are the app's (copy, model
-    /// picker); Esc is the app's (approval decline / quit confirm). The
-    /// model catalog, profile registry, and sandbox instances feed the
-    /// `/model`, `/profile`, and `/sandbox` palette rows; empty slices
-    /// simply leave those rows empty, and the filesystem feeds path
-    /// rows for the token under the cursor.
+    /// Deletes the character under the cursor: Delete, and Ctrl-D on a
+    /// line that has text. Not a kill, readline's C-d is not one.
+    pub(crate) fn delete_char(&mut self) {
+        let start = self.byte_offset();
+        let Some(len) = self.input[start..].chars().next().map(char::len_utf8) else {
+            return;
+        };
+        self.delete_range(start, start + len);
+        self.palette_index = 0;
+    }
+
+    /// Empties the box for a fresh line: text, attachments, cursor,
+    /// highlighted palette row, and history position. Every accept path
+    /// goes through here, so a chip never outlives its anchor.
+    pub(crate) fn clear_line(&mut self) {
+        self.input.clear();
+        self.chips.clear();
+        self.cursor = 0;
+        self.palette_index = 0;
+        self.history_pos = self.history.len();
+        self.draft.clear();
+    }
+
+    /// Puts an accepted prompt in the history: the line as typed, and
+    /// only while it carries no attachment, since a history entry has
+    /// no payload to re-anchor. The app calls this before
+    /// [`Self::clear_line`]. A line equal to the last one collapses
+    /// onto it, so holding Enter does not fill the history.
+    pub(crate) fn record_history(&mut self) {
+        if self.input.trim().is_empty() || !self.chips.is_empty() {
+            return;
+        }
+        if self.history.last() != Some(&self.input) {
+            if self.history.len() == Self::HISTORY_MAX {
+                self.history.remove(0);
+            }
+            self.history.push(self.input.clone());
+        }
+        self.history_pos = self.history.len();
+        self.draft.clear();
+    }
+
+    /// Moves the cursor one character left or right: Ctrl-B and Ctrl-F,
+    /// readline's `backward-char` and `forward-char`.
+    fn move_char_backward(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    fn move_char_forward(&mut self) {
+        self.cursor = (self.cursor + 1).min(self.input.chars().count());
+    }
+
+    /// Moves the cursor to the start of its logical line: Ctrl-A, Home.
+    fn move_line_start(&mut self) {
+        let (start, _) = self.cursor_line();
+        self.cursor = start;
+    }
+
+    /// Moves the cursor to the end of its logical line: Ctrl-E, End.
+    fn move_line_end(&mut self) {
+        let (start, len) = self.cursor_line();
+        self.cursor = start + len;
+    }
+
+    /// Kills from the cursor to the start of its logical line: Ctrl-U,
+    /// readline's `unix-line-discard`.
+    fn kill_to_line_start(&mut self) {
+        let (start, _) = self.cursor_line();
+        if start == self.cursor {
+            return;
+        }
+        let (begin, end) = (self.byte_offset_at(start), self.byte_offset());
+        self.kill = self.input[begin..end].to_owned();
+        self.delete_range(begin, end);
+        self.cursor = start;
+    }
+
+    /// Kills from the cursor to the end of its logical line: Ctrl-K,
+    /// `kill-line`. The closing newline stays, so a multi-line prompt
+    /// keeps its line count.
+    fn kill_to_line_end(&mut self) {
+        let (start, len) = self.cursor_line();
+        let stop = start + len;
+        if stop == self.cursor {
+            return;
+        }
+        let (begin, end) = (self.byte_offset(), self.byte_offset_at(stop));
+        self.kill = self.input[begin..end].to_owned();
+        self.delete_range(begin, end);
+    }
+
+    /// Inserts the last killed text at the cursor: Ctrl-Y, `yank`.
+    fn yank(&mut self) {
+        let killed = self.kill.clone();
+        if killed.is_empty() {
+            return;
+        }
+        self.insert_str(&killed);
+    }
+
+    /// Recalls the previous submitted line: Ctrl-P, readline's
+    /// `previous-history`. Inert while the line carries an attachment:
+    /// a history entry cannot hold one, and replacing the line would
+    /// strand its payload.
+    fn history_older(&mut self) {
+        if self.history.is_empty() || !self.chips.is_empty() {
+            return;
+        }
+        if self.history_pos == self.history.len() {
+            self.draft = self.input.clone();
+        }
+        if self.history_pos > 0 {
+            self.history_pos -= 1;
+            let line = self.history[self.history_pos].clone();
+            self.replace_line(&line);
+        }
+    }
+
+    /// Recalls the next submitted line: Ctrl-N. Stepping past the newest
+    /// entry hands back the line Ctrl-P replaced.
+    fn history_newer(&mut self) {
+        if self.history.is_empty() || !self.chips.is_empty() {
+            return;
+        }
+        if self.history_pos < self.history.len() {
+            self.history_pos += 1;
+            let line = if self.history_pos == self.history.len() {
+                self.draft.clone()
+            } else {
+                self.history[self.history_pos].clone()
+            };
+            self.replace_line(&line);
+        }
+    }
+
+    /// Puts a history entry in the box, cursor at its end. Callers keep
+    /// the line chip-free, so no payload is left behind.
+    fn replace_line(&mut self, line: &str) {
+        self.input.clear();
+        self.input.push_str(line);
+        self.cursor = self.input.chars().count();
+    }
+
+    /// Routes one readline editing key: the motions, the kills, the
+    /// yank, and the history pair. `true` when the key was one of them,
+    /// so `handle_key` can stop before the "plain Ctrl combos are
+    /// inert" guard.
+    fn readline_key(&mut self, key: KeyEvent) -> bool {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // AltGr arrives as CONTROL|ALT and composes a character: a char
+        // carrying both is text, never a combo. Arrows pass, some
+        // terminals report ctrl+alt+arrow that way.
+        if control && alt && matches!(key.code, KeyCode::Char(_)) {
+            return false;
+        }
+        match key.code {
+            // Ctrl-Left/Right, the pair terminals send as Left/Right
+            // under CONTROL (xterm's CSI 1;5D / CSI 1;5C, and the same
+            // shape under the kitty protocol).
+            KeyCode::Left if control => self.move_word_backward(),
+            KeyCode::Right if control => self.move_word_forward(),
+            // Readline's own M-b / M-f. Two plain bytes, so they pass
+            // where a desktop or a terminal keeps ctrl+arrow for
+            // itself (macOS hands Control+Left/Right to Mission
+            // Control's spaces, and no terminal there ever sees the
+            // key), and an Option+arrow arrives this way where the
+            // terminal maps Option to Meta.
+            KeyCode::Char('b' | 'B') if alt => self.move_word_backward(),
+            KeyCode::Char('f' | 'F') if alt => self.move_word_forward(),
+            KeyCode::Char('a' | 'A') if control => self.move_line_start(),
+            KeyCode::Char('e' | 'E') if control => self.move_line_end(),
+            KeyCode::Char('b' | 'B') if control => self.move_char_backward(),
+            KeyCode::Char('f' | 'F') if control => self.move_char_forward(),
+            KeyCode::Char('w' | 'W') if control => self.delete_word_backward(),
+            KeyCode::Char('u' | 'U') if control => self.kill_to_line_start(),
+            KeyCode::Char('k' | 'K') if control => self.kill_to_line_end(),
+            KeyCode::Char('y' | 'Y') if control => self.yank(),
+            KeyCode::Char('p' | 'P') if control => self.history_older(),
+            KeyCode::Char('n' | 'N') if control => self.history_newer(),
+            // The rest, Ctrl-C/D/V and Ctrl-J included, is the app's
+            // or bound above: not a table entry.
+            _ => return false,
+        }
+        self.palette_index = 0;
+        true
+    }
+
+    /// Handles one keypress. Ctrl-C, Ctrl-D, and Ctrl-V are the app's
+    /// (copy / cancel, quit / delete, paste); every other editing combo
+    /// is readline's and lives in [`Self::readline_key`]. Esc is the
+    /// app's (approval decline / quit confirm). The model catalog,
+    /// profile registry, and sandbox instances feed the `/model`,
+    /// `/profile`, and `/sandbox` palette rows; empty slices simply
+    /// leave those rows empty, and the filesystem feeds path rows for
+    /// the token under the cursor.
     pub fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -448,6 +658,12 @@ impl ChatState {
         // though plain control combos are inert.
         if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL {
             self.insert_newline();
+            return ChatAction::None;
+        }
+        // The readline editing keys: word and line motions, the kills,
+        // the yank, and the history pair. Ctrl-C, Ctrl-D, Ctrl-J, and
+        // Ctrl-V keep their own bindings and never reach the table.
+        if self.readline_key(key) {
             return ChatAction::None;
         }
         // Ctrl-v (with or without shift) is paste in terminals that do
@@ -546,21 +762,19 @@ impl ChatState {
                 ChatAction::None
             }
             KeyCode::Left => {
-                self.cursor = self.cursor.saturating_sub(1);
+                self.move_char_backward();
                 ChatAction::None
             }
             KeyCode::Right => {
-                self.cursor = (self.cursor + 1).min(self.input.chars().count());
+                self.move_char_forward();
                 ChatAction::None
             }
             KeyCode::Home => {
-                let (start, _) = self.cursor_line();
-                self.cursor = start;
+                self.move_line_start();
                 ChatAction::None
             }
             KeyCode::End => {
-                let (start, len) = self.cursor_line();
-                self.cursor = start + len;
+                self.move_line_end();
                 ChatAction::None
             }
             // The palette owns the vertical arrows while it has rows,

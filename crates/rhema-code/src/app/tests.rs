@@ -325,7 +325,13 @@ impl Approval for ScriptedApproval {
     }
 }
 
-/// The Models page's picker: the list `/model` and Ctrl-P open.
+/// Opens the Models page the way a user does: `/model`. Ctrl-P used to
+/// be the shortcut, and it is the input's history key now.
+fn open_models(h: &mut Harness) -> Vec<Effect> {
+    crate::commands::dispatch(&mut h.app, "/model")
+}
+
+/// The Models page's picker: the list `/model` opens.
 fn models_page(h: &Harness) -> &ModelPicker {
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
@@ -1451,7 +1457,7 @@ fn refresh_merges_every_providers_catalog_and_names_the_failures() {
         ]
         .concat(),
     });
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     // A refresh where google's catalog fails: the openrouter one keeps
     // the picker alive, and the footer names the gap.
     h.app.on_event(UiEvent::ModelsLoaded {
@@ -1516,7 +1522,7 @@ fn a_bootstrap_timeout_is_kept_for_the_next_picker() {
         result: [loaded("google", models()), unavailable("llama-cpp")].concat(),
     });
     assert_eq!(h.app.catalog_unavailable, ["llama-cpp"]);
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     let picker = models_page(&h);
     assert_eq!(picker.status, ModelPickerStatus::Ready);
     assert_eq!(picker.unavailable, ["llama-cpp"]);
@@ -1531,7 +1537,7 @@ fn a_provider_that_answers_again_leaves_the_unavailable_list() {
         remaining: 0,
         result: unavailable("llama-cpp"),
     });
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     h.app.on_event(UiEvent::ModelsLoaded {
         why: FetchWhy::Refresh,
         remaining: 0,
@@ -1549,7 +1555,7 @@ fn a_total_catalog_failure_is_the_pickers_error() {
         remaining: 0,
         result: loaded("google", models()),
     });
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     h.app.on_event(UiEvent::ModelsLoaded {
         why: FetchWhy::Refresh,
         remaining: 0,
@@ -2131,7 +2137,7 @@ fn choosing_from_another_provider_switches_the_backend() {
         .concat(),
     });
     // Filter by provider, pick the openrouter model.
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     for c in "openrouter".chars() {
         h.app.on_key(key(KeyCode::Char(c)));
     }
@@ -2621,7 +2627,7 @@ fn choosing_a_model_persists_it_and_builds_the_agent() {
         remaining: 0,
         result: loaded("google", models()),
     });
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     let effects = h.app.on_key(key(KeyCode::Enter));
     assert_eq!(effects, vec![Effect::FetchUsage]);
     // A settings page keeps its place after the pick: the model in use
@@ -2638,7 +2644,7 @@ fn choosing_a_model_persists_it_and_builds_the_agent() {
 }
 
 #[test]
-fn ctrl_p_rebuild_preserves_the_session() {
+fn a_model_page_pick_rebuilds_and_preserves_the_session() {
     let session = Session {
         history: vec![Message::text(Role::User, "earlier work")],
         driver_state: serde_json::Value::Null,
@@ -2652,7 +2658,7 @@ fn ctrl_p_rebuild_preserves_the_session() {
         result: loaded("google", models()),
     });
     // Warm cache: no refetch effect.
-    assert!(h.app.on_key(ctrl('p')).is_empty());
+    assert!(open_models(&mut h).is_empty());
     assert!(matches!(&h.app.screen, Screen::Settings(_)));
     // The cursor opens on m-a, the model in use: one step down is m-b.
     h.app.on_key(key(KeyCode::Down));
@@ -3145,11 +3151,83 @@ fn a_copy_that_landed_in_a_desktop_clipboard_says_nothing() {
 }
 
 #[test]
-fn ctrl_c_with_nothing_selected_is_inert() {
+fn ctrl_c_with_nothing_selected_cancels_the_line() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.chat.insert_str("never mind");
     h.app.on_key(ctrl('c'));
     assert!(!h.app.should_quit, "a stray Ctrl-C must not quit");
-    assert_eq!(h.app.chat.input, "", "and must not type anything");
+    assert_eq!(h.app.chat.input, "", "readline's C-c aborts the line");
+    assert_eq!(h.app.chat.cursor, 0);
+    // An empty line has nothing left to cancel, and the key stays
+    // inert rather than fatal.
+    h.app.on_key(ctrl('c'));
+    assert!(!h.app.should_quit);
+    assert_eq!(h.app.chat.input, "");
+}
+
+#[test]
+fn ctrl_c_cancels_the_line_with_its_attachments() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.chat.insert_str("see ");
+    h.app.chat.paste("one\ntwo\nthree\nfour");
+    assert_eq!(h.app.chat.chips.len(), 1);
+    h.app.on_key(ctrl('c'));
+    assert!(
+        h.app.chat.chips.is_empty(),
+        "a cancelled line leaves no payload behind"
+    );
+    assert_eq!(h.app.chat.input, "");
+}
+
+#[test]
+fn ctrl_c_leaves_the_line_alone_while_a_modal_holds_the_keys() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.chat.insert_str("half a thought");
+    h.app.on_key(key(KeyCode::Esc));
+    assert!(h.app.confirm_quit);
+    h.app.on_key(ctrl('c'));
+    assert!(h.app.confirm_quit, "the modal still waits for its answer");
+    assert_eq!(
+        h.app.chat.input, "half a thought",
+        "the box is not the focus under a modal"
+    );
+}
+
+#[test]
+fn ctrl_d_on_a_line_with_text_deletes_instead_of_quitting() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.chat.insert_str("ab");
+    h.app.on_key(key(KeyCode::Home));
+    h.app.on_key(ctrl('d'));
+    assert!(!h.app.should_quit, "EOF is the empty line's meaning");
+    assert_eq!(h.app.chat.input, "b");
+    assert_eq!(h.app.chat.cursor, 0);
+    // At the end of the line nothing sits under the cursor: inert,
+    // and still no quit.
+    h.app.on_key(key(KeyCode::End));
+    h.app.on_key(ctrl('d'));
+    assert!(!h.app.should_quit);
+    assert_eq!(h.app.chat.input, "b");
+    // Emptied, the same key is EOF again.
+    h.app.on_key(key(KeyCode::Backspace));
+    h.app.on_key(ctrl('d'));
+    assert!(h.app.should_quit);
+}
+
+#[test]
+fn an_accepted_prompt_joins_the_history_that_ctrl_p_walks() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.chat.insert_str("fix the tests");
+    let effects = h.app.on_key(key(KeyCode::Enter));
+    assert!(
+        matches!(effects.as_slice(), [Effect::StartTurn { .. }]),
+        "the harness accepts the prompt, so the history has it: {effects:?}"
+    );
+    assert_eq!(h.app.chat.input, "");
+    h.app.on_key(ctrl('p'));
+    assert_eq!(h.app.chat.input, "fix the tests");
+    h.app.on_key(ctrl('n'));
+    assert_eq!(h.app.chat.input, "", "past the newest entry");
 }
 
 #[test]
@@ -3625,7 +3703,7 @@ fn a_resume_that_lands_mid_turn_is_refused() {
 #[test]
 fn a_model_pick_under_a_running_turn_is_declined() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.on_key(ctrl('p'));
+    open_models(&mut h);
     assert!(
         matches!(&h.app.screen, Screen::Settings(settings) if settings.section == SettingsSection::Models),
         "the Models page sits open for the pick"
@@ -3833,6 +3911,14 @@ fn ctrl_d_quits_from_any_screen_and_ctrl_c_does_not() {
     assert!(!h.app.should_quit, "Ctrl-C copies, it does not quit");
 
     let mut h = harness(None, None, Session::default());
+    h.app.on_key(ctrl('d'));
+    assert!(h.app.should_quit);
+
+    // Off the chat screen there is no line for the key to delete into,
+    // even when the box behind the page still holds text: EOF quits.
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.chat.insert_str("kept");
+    open_models(&mut h);
     h.app.on_key(ctrl('d'));
     assert!(h.app.should_quit);
 }
@@ -5635,9 +5721,10 @@ fn the_models_page_picks_and_persists() {
     assert!(matches!(h.app.screen, Screen::Chat));
 }
 
-/// Ctrl-P is `/model` without the typing: the same page.
+/// Ctrl-P belongs to the input now: readline's previous-history, not
+/// the Models page. `/model` is the way there.
 #[test]
-fn ctrl_p_opens_the_models_page() {
+fn ctrl_p_no_longer_opens_the_models_page() {
     let mut h = harness(Some("g"), Some("m-a"), Session::default());
     h.app.on_event(UiEvent::ModelsLoaded {
         why: FetchWhy::Bootstrap,
@@ -5646,10 +5733,10 @@ fn ctrl_p_opens_the_models_page() {
     });
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
-    let Screen::Settings(settings) = &h.app.screen else {
-        panic!("expected the settings screen");
-    };
-    assert_eq!(settings.section, SettingsSection::Models);
+    assert!(
+        matches!(h.app.screen, Screen::Chat),
+        "Ctrl-P stays in the box"
+    );
 }
 
 #[test]

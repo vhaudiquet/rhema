@@ -357,22 +357,33 @@ impl App {
         }
         // Ctrl-C copies the transcript selection, the terminal's copy
         // key. The selection stays, so the highlight does and a second
-        // press copies again; there is no "nothing selected" fallback,
-        // so a stray Ctrl-C is inert rather than fatal.
+        // press copies again. With nothing selected it is readline's
+        // C-c: the focused line is cancelled. Nothing to copy and no
+        // line to cancel (another screen, a modal) and the key is inert
+        // rather than fatal.
         if is_copy_key(key) {
-            self.copy_selection();
+            if !self.copy_selection() && self.chat_input_focused() {
+                self.chat.clear_line();
+            }
             return Vec::new();
         }
         // Any other key ends the selection's life: the highlight is a
         // pointer artifact, not transcript content.
         self.selection = None;
-        // Ctrl-D (EOF) quits immediately, from any screen, modal or
-        // not. Ctrl-C is the copy key and never quits; on the chat
+        // Ctrl-D is EOF, which readline only grants on an empty line:
+        // on the chat screen with text in the box it deletes the
+        // character under the cursor instead, and every other place
+        // (another screen, a modal, an empty line) still quits on the
+        // spot. Ctrl-C is the copy key and never quits; on the chat
         // screen Esc opens the quit confirm.
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('d') | KeyCode::Char('D'))
         {
-            self.should_quit = true;
+            if self.chat_input_focused() && !self.chat.input.is_empty() {
+                self.chat.delete_char();
+            } else {
+                self.should_quit = true;
+            }
             return Vec::new();
         }
         // Ctrl-v on a dialog's text line reads the clipboard off the key
@@ -778,6 +789,16 @@ impl App {
         }
     }
 
+    /// Whether the chat input box takes keys: the chat screen with no
+    /// modal holding them. The box stays live during a turn, the text
+    /// steers, so a running turn does not blur it.
+    fn chat_input_focused(&self) -> bool {
+        matches!(self.screen, Screen::Chat)
+            && self.turn.pending_approval.is_none()
+            && self.provider_followup.is_none()
+            && !self.confirm_quit
+    }
+
     /// Chat keys that are the app's, not the input box's.
     pub(crate) fn on_chat_key(&mut self, key: KeyEvent, action: ChatAction) -> Vec<Effect> {
         // Esc during a running turn cancels the turn, from anywhere,
@@ -818,10 +839,10 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)
         {
-            // Other Ctrl combos (including Ctrl-P mid-turn) are inert.
-            if key.code == KeyCode::Char('p') && !self.turn.running {
-                return self.open_model_settings();
-            }
+            // The box's editing combos already ran in `handle_key`;
+            // what is left (Ctrl-P and the rest, the history and the
+            // motions included) is inert here. /model is the way to
+            // the models page.
             // Ctrl-V only asks; the read runs off this handler and
             // lands later as an event, so its effect is one this gate
             // must pass through.
@@ -836,8 +857,7 @@ impl App {
             && self.chat.input.starts_with('/')
             && !self.chat.input.contains('\n')
         {
-            self.chat.input.clear();
-            self.chat.cursor = 0;
+            self.chat.clear_line();
             return Vec::new();
         }
         if key.code == KeyCode::Esc {
@@ -872,9 +892,7 @@ impl App {
                     // idle-only, it acts on app state the running turn
                     // also touches, and keeps the input, as before.
                     if !text.contains('\n') && text.split_whitespace().next() == Some("/settings") {
-                        self.chat.input.clear();
-                        self.chat.cursor = 0;
-                        self.chat.chips.clear();
+                        self.chat.clear_line();
                         crate::commands::dispatch(self, text.trim())
                     } else if !text.contains('\n') && text.trim().starts_with('/') {
                         Vec::new()
@@ -883,9 +901,7 @@ impl App {
                     }
                 } else if images.is_empty() && !text.contains('\n') && text.trim().starts_with('/')
                 {
-                    self.chat.input.clear();
-                    self.chat.cursor = 0;
-                    self.chat.chips.clear();
+                    self.chat.clear_line();
                     // Commands read plain text: a paste embedded in the
                     // line expands for them, as it would for the model. A
                     // submission carrying images is a prompt, never a
@@ -921,9 +937,8 @@ impl App {
                         .push_notice("the backend is not ready yet; the prompt waits for it");
                     Vec::new()
                 } else {
-                    self.chat.input.clear();
-                    self.chat.cursor = 0;
-                    self.chat.chips.clear();
+                    self.chat.record_history();
+                    self.chat.clear_line();
                     self.transcript
                         .push_user_with(&text, images.clone(), spans.clone());
                     // Queued nudges keep their transcript order ahead of
@@ -984,9 +999,8 @@ impl App {
         {
             return Vec::new();
         }
-        self.chat.input.clear();
-        self.chat.cursor = 0;
-        self.chat.chips.clear();
+        self.chat.record_history();
+        self.chat.clear_line();
         // A nudge carries no images: the steer channel is text-only.
         self.transcript.push_user(&text, Vec::new());
         vec![Effect::SteerTurn(text)]
