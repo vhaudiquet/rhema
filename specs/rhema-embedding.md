@@ -1,0 +1,335 @@
+# rhema-embedding, vectors as a provider family
+
+> **Status:** draft, 2026-12-02, for review. Nothing implemented yet.
+> **Grounding:** `specs/rhema-memory.md` §3.1 and §4 (the `Ranker` seam
+> this fills), SPEC.md §1 (a new family needs a second consumer), and the
+> `rhema-provider-*`, `rhema-websearch-*`, and `rhema-session-store-*`
+> shape: one trait crate, one crate per dialect or backend.
+> **One-line promise:** one trait, one adapter per API dialect, and a
+> memory crate that names a ranking policy, not a vendor.
+
+---
+
+## 0. Scope
+
+Four crates, in dependency order.
+
+**In v1:**
+
+- **`rhema-embedding`**: `EmbeddingProvider`, `ModelId`, `EmbedRole`,
+  `EmbedError`, and `MockEmbedder` behind a `mock` feature. No HTTP, no
+  memory types, no credentials.
+- **`rhema-embedding-openai`**: the OpenAI request shape. It covers the
+  opencode gateway, OpenAI, Mistral, llama.cpp, TEI, vLLM, and LM Studio,
+  because all of them answer `POST {base}/embeddings` with
+  `{model, input: [...]}`. `reqwest` sits behind a `native` feature, the
+  `rhema-websearch` shape, and the tests run against an in-process
+  wiremock.
+- **`rhema-memory-semantic`**: `VectorIndex` and `SemanticRanker`, which
+  implements `rhema_memory::Ranker`, plus the query bridge and the warm
+  API. It depends on `rhema-memory` and `rhema-embedding`, never on an
+  adapter.
+- **`rhema-claw`**: the credentials, the embeddings settings, the test
+  route, the warm job, and the status card. The only crate that knows
+  both a vendor and a memory store.
+
+**OUT of v1**, each with the reason:
+
+- ❌ **`rhema-embedding-registry`.** The provider registry exists because
+  instances are many and several call sites consult it. Embeddings are
+  one global choice with one construction site, so a `match` in the claw
+  is the right amount of code until a second consumer appears.
+- ❌ **A storage crate for the index.** §2, and the answer to "why not
+  `rhema-session-store`".
+- ❌ **Chunking.** One record is one vector, composed from body, tags, and
+  subject. A body past the model window makes the adapter reject that
+  batch, and the warm job reports the id instead of indexing half a
+  record.
+- ❌ **Google, Cohere, and Voyage adapters.** The three backends the
+  memory spec lists are OpenAI-shaped. A dialect gets a crate when
+  someone picks a model from it, not before.
+- ❌ **An ANN index (HNSW and friends).** §6 explains the arithmetic:
+  a full scan is cheaper at this size.
+- ❌ **Rerankers, multi-vector models, chunk-level memory.**
+- ❌ **Vectors for transcripts or any other corpus.** The index exists
+  for memory records.
+
+---
+
+## 1. The trait
+
+```rust
+pub enum EmbedRole {
+    Query,
+    Document,
+}
+
+pub struct ModelId {
+    pub provider: String,
+    pub model: String,
+    pub dim: usize,
+    /// Short hash of every config field that changes the output.
+    pub revision: String,
+}
+
+pub trait EmbeddingProvider: Send + Sync {
+    fn id(&self) -> ModelId;
+    async fn embed(
+        &self,
+        role: EmbedRole,
+        batch: &[String],
+    ) -> Result<Vec<Vec<f32>>, EmbedError>;
+}
+```
+
+The role is load-bearing, not decoration. Retrieval models are trained
+with different instructions on each side, and the APIs expose it:
+
+| dialect | endpoint | role field |
+|---|---|---|
+| OpenAI and every OpenAI-shaped server | `POST /v1/embeddings` | none |
+| Cohere | `POST /v2/embed` | `input_type: search_query \| search_document` |
+| Voyage | `POST /v1/embeddings` | `input_type: query \| document` |
+| Gemini | `:batchEmbedContents` | `taskType: RETRIEVAL_QUERY \| RETRIEVAL_DOCUMENT` |
+| local e5, nomic | any HTTP server | `query: ` / `passage: ` prefixes |
+
+Without the role, the Cohere, Voyage, and Gemini adapters would have to
+guess which side a batch is on, and a local e5 model would silently
+retrieve worse than it can. An OpenAI adapter ignores the field.
+
+`revision` keeps a config change from corrupting an index. Two configs
+that produce different vectors, say a changed prefix or a different
+`dimensions`, must not share a file just because provider, model, and
+dim agree. The adapter computes the hash over the fields that affect the
+output, and the index filename carries it.
+
+`dim` lives in the id, so an embedder cannot read an index built by
+another model. There is no separate `dim()` method, and no `max_tokens()`:
+the batch size is the warm job's business.
+
+The trait is async because every network seam in this tree is
+(`ModelProvider`, `WebSearchProvider`). The bridge back to the
+synchronous ranker is in §4.
+
+---
+
+## 2. Where the vectors live
+
+One file per model, under the memory root:
+
+```
+<memory_root>/index/<provider>-<model>-<dim>-<revision>.bin
+```
+
+`FileMemoryStore` scans the root for `.md` files, so a subdirectory is
+inert to it and a memory tree stays one directory to copy.
+
+```
+header:  magic "RMEMIDX1", dim u32, model id length + bytes, entry count
+entries: id length + bytes, updated_at u64, blake3(body|tags|subject) 32B,
+         f32[dim]
+```
+
+Entries are sorted by id, so two runs that ingest the same records write
+the same bytes. The file is written through a `.tmp` sibling, `0600`,
+`sync_all`, rename, the same discipline as a record file.
+
+At 70 records and 1024 dims the file is 280 KB. Load it whole into a map
+on first use. `f32` until a store passes 10^4 records; `f16` is a later
+flag, not a format.
+
+**Staleness.** `observe(records)` walks the raw set and compares
+`(id, updated_at)` against the entry. `updated_at` only moves on `put`,
+which is the only operation that can change body or tags; `verify`,
+`supersede`, and `retract` leave it alone and need no re-embed. When it
+moved, the ranker re-hashes and enqueues the id only if the text really
+changed.
+
+**Rebuildability.** The index is derived. Delete it and the warm job
+rebuilds it from the records. It is not backed up, not merged, and not a
+second source of truth, which is the whole reason it does not belong in
+the session store.
+
+---
+
+## 3. Crates and dependency rules
+
+```
+                    rhema-core
+                        ▲
+                        │
+                  rhema-memory ───────────────┐
+                        ▲                     │
+                        │                     │
+           rhema-memory-semantic              │
+              ▲              ▲                │
+              │              └───────┐        │
+              │                      │        │
+              │               rhema-embedding │
+              │                      ▲        │
+              │                      │        │
+              │            rhema-embedding-openai
+              │                      ▲        │
+              └──────────┬───────────┴────────┘
+                         │
+                     rhema-claw
+```
+
+| crate | depends on |
+|---|---|
+| `rhema-memory` | `rhema-core`, `serde`, `serde_json`, `thiserror` |
+| `rhema-embedding` | `async-trait`, `thiserror`, `serde` |
+| `rhema-embedding-openai` | `rhema-embedding`, `reqwest` (feature `native`) |
+| `rhema-memory-semantic` | `rhema-memory`, `rhema-embedding`, `tokio` (`rt`, `time`), `blake3` |
+| `rhema-claw` | `rhema-memory`, `rhema-memory-semantic`, one adapter |
+
+Three rules follow from the picture:
+
+1. An adapter never depends on a memory crate. It does not know records
+   exist.
+2. `rhema-memory-semantic` never depends on an adapter. It holds
+   `Arc<dyn EmbeddingProvider>`.
+3. Credentials exist only in the claw. An adapter takes a base URL, a
+   key, and a model.
+
+The memory crate also stays free of float and vector code. `Ranker` is
+the only thing it grows, and `rhema-memory-semantic` is the only crate
+that implements it.
+
+---
+
+## 4. The sync bridge
+
+`Ranker::rank` is synchronous because `MemoryStore::search` is
+synchronous, and that is deliberate: a store search reads local files.
+`EmbeddingProvider` is asynchronous like every other network seam. The
+two meet in one place, inside `rhema-memory-semantic`.
+
+The ranker owns a dedicated thread with a current-thread tokio runtime,
+a bounded request channel, and a query cache. `rank` sends the query
+text and waits at most `query_budget_ms` (default 250). Three outcomes:
+
+- the vector arrives in time: score by cosine;
+- it does not: return the keyword ranker's order for this call, and let
+  the worker write the vector into the cache when it lands, so the next
+  identical query is semantic;
+- the provider errors: cache the failure for `error_ttl_s` (default 30)
+  and use the keyword ranker, so a dead endpoint is paid once, not on
+  every search.
+
+An empty query never embeds. `find_conflicts` and the review sweep pass
+empty text and must not pay for a vector.
+
+The alternative was a synchronous `EmbeddingProvider` trait with
+blocking adapters. It removes the thread, but every adapter then carries
+a blocking HTTP client, the settings test route needs `spawn_blocking`,
+and the family diverges from every other network seam. The bridge keeps
+that cost in one file and gives searches a hard deadline, so it wins.
+
+---
+
+## 5. Warm, status, and the settings card
+
+```rust
+impl SemanticRanker {
+    /// Ids whose vector is missing or stale, with the text to embed.
+    pub fn pending(&self) -> Vec<(String, String)>;
+    /// Validate, normalize, persist. Returns how many were stored.
+    pub fn ingest(&self, batch: Vec<(String, Vec<f32>)>) -> Result<usize, EmbedError>;
+    pub fn status(&self) -> IndexStatus;
+}
+```
+
+`pending` builds the text through one exported `embed_text(&MemoryRecord)`
+so the warm job cannot compose a different string than the ranker
+hashes. `ingest` validates the dim against `ModelId`, normalizes to unit
+length, drops ids that no longer exist, and writes the file once per
+batch. A crash loses the batch in flight, not the run: the next warm
+resumes from the file.
+
+The claw owns the loop, in a task, never in a search:
+
+```
+pending -> chunk by 64 -> provider.embed(Document, chunk) -> ingest
+```
+
+`IndexStatus` is `Off`, `Warming { ready, total }`, or `Warm { total }`.
+The settings card reads it, the settings route reports it, and
+`memory_search` reports the mode in one line when it is not warm.
+
+---
+
+## 6. Ranking
+
+Cosine over unit vectors. The candidates are already the visible set, so
+validity, status, freshness, scope, and tags are applied before the
+ranker sees anything. Truncate to `limit`, dead below live, ties by
+`updated_at` then id, exactly the keyword ranker's tail.
+
+No keyword fusion by default. A record with none of the query's words is
+supposed to win; that is the point. A tag-presence nudge (`+0.01` per
+matched tag, capped at `0.02`) sits behind a constant, off until the
+measurement says it helps.
+
+If any candidate lacks a current vector, the ranker returns the keyword
+result for the whole set. Mixing cosine and keyword scores across
+records is how a half-warm index produces nonsense.
+
+A full scan is the right index at this size: 10^4 records at 1024 dims is
+40 MB and one pass of dot products, well under the query budget on any
+machine that can run the model. Revisit when a store passes 10^4 records
+or the file passes 100 MB.
+
+---
+
+## 7. Tests
+
+`MockEmbedder` (feature `mock`, the `MockProvider` precedent) maps tokens
+to dimensions with a fixed hash and normalizes. It is deterministic
+across platforms and needs no network.
+
+The contract test is the important one:
+
+```
+FileMemoryStore::with_ranker(SemanticRanker::new(MockEmbedder, index_dir))
+  -> store_contract::run_all
+```
+
+`run_all` must pass unchanged. Visibility is still `visible`'s job, and a
+semantic ranker that breaks the retract canary has changed the contract,
+not the ranking.
+
+Unit tests: a stale `updated_at` re-embeds only the changed id, a dim
+mismatch refuses the index, a revision change starts a new file, a late
+query vector is used by the next call, an empty query never calls the
+provider.
+
+---
+
+## 8. Open questions
+
+1. Does the opencode gateway proxy `POST {base}/embeddings` for every
+   model in the list, or only some? The settings test route answers it,
+   and the answer decides whether opencode is the default backend or
+   just one option.
+2. `bge-m3` needs no prefixes; e5 and nomic do. `revision` keeps a
+   config change safe, but the settings card has to show the prefixes,
+   or a local model underperforms with no visible cause.
+3. The keyword ranker just changed. If the six-query rerun leaves no
+   residual beyond synonymy, §6 waits and the index is a cost without a
+   demonstration.
+4. Index format versioning: `RMEMIDX1` is enough while one code path
+   writes it. A second writer (another process on the memory root) needs
+   a lock or a generation number.
+
+---
+
+## 9. Sequencing
+
+1. `rhema-embedding` and `MockEmbedder`. No network, no memory types.
+2. `rhema-memory-semantic`: the index, the ranker, the bridge, and
+   `run_all` against the mock.
+3. `rhema-embedding-openai` with a wiremock test, then try it against
+   the opencode gateway.
+4. The claw: settings, the test route, the warm job, the status card.
+5. The six-query measurement, then decide whether §6 stays.

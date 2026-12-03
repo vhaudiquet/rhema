@@ -31,7 +31,9 @@ that expose them. It depends on `rhema-core` only.
 - ❌ **Embeddings / semantic recall.** The framework spec already sequenced
   this: recency+keyword first, embeddings later *behind the same
   `memory_search` interface*. The contract in §3 is written so swapping the
-  ranker touches only this crate.
+  ranker touches only this crate. The crate family that will hold the
+  trait, the adapters, and the semantic ranker is recorded in
+  `specs/rhema-embedding.md`.
 - ❌ **Injection of any memory into context.** Principle 5 (context is
   earned, not injected) is absolute here. The only always-present artifact
   is the consumer's bootstrap instruction to check memory when relevant,
