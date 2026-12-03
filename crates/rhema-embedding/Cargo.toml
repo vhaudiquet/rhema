@@ -1,0 +1,31 @@
+[package]
+name = "rhema-embedding"
+description = "The embedding seam: model id, role, errors, and the trait every provider implements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# The deterministic mock the semantic ranker's tests and a frontend's
+# offline tests drive. A feature, not a dev-dependency, because
+# downstream consumers need it in their own dependency graphs too.
+mock = []
+
+[dependencies]
+# dyn EmbeddingProvider: the ranker holds one boxed behind an Arc
+async-trait = { workspace = true }
+# Typed embedding errors
+thiserror = { workspace = true }
+# ModelId round-trips through the settings route and the index header
+serde = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The async tests drive MockEmbedder on the test runtime
+tokio = { workspace = true, features = ["macros", "rt"] }
