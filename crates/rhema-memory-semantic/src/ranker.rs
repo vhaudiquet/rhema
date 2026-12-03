@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rhema_embedding::{EmbeddingProvider, ModelId};
+use rhema_embedding::{EmbedRole, EmbeddingProvider, ModelId};
 use rhema_memory::{KeywordRanker, MemoryQuery, MemoryRecord, MemoryStore, Ranker};
 
 use crate::bridge::Bridge;
@@ -98,6 +98,7 @@ struct State {
 pub struct SemanticRanker {
     id: ModelId,
     config: SemanticConfig,
+    embedder: Arc<dyn EmbeddingProvider>,
     state: Mutex<State>,
     cache: Arc<Mutex<QueryCache>>,
     failures: Arc<Failures>,
@@ -133,7 +134,7 @@ impl SemanticRanker {
         let cache = Arc::new(Mutex::new(QueryCache::new(config.query_cache)));
         let failures = Arc::new(Failures::default());
         let bridge = Bridge::spawn(
-            embedder,
+            Arc::clone(&embedder),
             id.clone(),
             Arc::clone(&cache),
             Arc::clone(&failures),
@@ -141,6 +142,7 @@ impl SemanticRanker {
         Ok(Arc::new(Self {
             id,
             config,
+            embedder,
             state: Mutex::new(State {
                 index,
                 pending: BTreeMap::new(),
@@ -216,6 +218,40 @@ impl SemanticRanker {
             state.ready = state.ready.saturating_add(stored);
         }
         Ok(stored)
+    }
+
+    /// Embeds up to `batch` of the pending records and stores their
+    /// vectors, as documents. The warm job loops this until
+    /// [`Self::pending`] is empty; the vectors of a record that changed
+    /// while the batch was in flight are dropped, so a stale text never
+    /// marks a newer one indexed. `Ok(0)` means nothing was stored:
+    /// either no record was pending, or every one in the batch moved.
+    pub async fn warm_once(&self, batch: usize) -> Result<usize, SemanticError> {
+        let chunk: Vec<(String, String)> = self.pending().into_iter().take(batch.max(1)).collect();
+        if chunk.is_empty() {
+            return Ok(0);
+        }
+        let texts: Vec<String> = chunk.iter().map(|(_, text)| text.clone()).collect();
+        let vectors = self.embedder.embed(EmbedRole::Document, &texts).await?;
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let current: Vec<(String, Vec<f32>)> = chunk
+            .into_iter()
+            .zip(vectors)
+            .filter(|((id, text), _)| {
+                state
+                    .pending
+                    .get(id)
+                    .is_some_and(|pending| pending.text == *text)
+            })
+            .map(|((id, _), vector)| (id, vector))
+            .collect();
+        drop(state);
+        self.ingest(current)
+    }
+
+    /// Whether every observed record has a current vector.
+    pub fn is_warm(&self) -> bool {
+        self.status().is_warm()
     }
 
     /// Runs one empty search through `store`, which is what makes the

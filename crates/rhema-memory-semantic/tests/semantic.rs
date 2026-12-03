@@ -138,6 +138,32 @@ async fn a_warm_index_finds_a_record_with_no_shared_word() {
 }
 
 #[tokio::test]
+async fn warm_once_embeds_a_batch_and_stops() {
+    let dir = TempDir::new().unwrap();
+    let provider: Arc<ScriptEmbedder> = Arc::new(ScriptEmbedder);
+    let (ranker, store) = open(&dir, provider.clone());
+    let house = store
+        .put(MemoryDraft::new(
+            Scope::Global,
+            "already bought the house in Toulouse",
+        ))
+        .unwrap();
+    store
+        .put(MemoryDraft::new(Scope::Global, "the git account"))
+        .unwrap();
+    ranker.refresh(&store).unwrap();
+    assert_eq!(ranker.warm_once(1).await.unwrap(), 1, "one at a time");
+    assert!(!ranker.is_warm());
+    assert_eq!(ranker.warm_once(8).await.unwrap(), 1, "the rest");
+    assert!(ranker.is_warm());
+    assert_eq!(ranker.warm_once(8).await.unwrap(), 0, "nothing left");
+    assert_eq!(
+        ids(&store.search(MemoryQuery::new("apartment")).unwrap()),
+        [house.id]
+    );
+}
+
+#[tokio::test]
 async fn the_store_still_decides_what_is_visible() {
     let dir = TempDir::new().unwrap();
     let provider: Arc<ScriptEmbedder> = Arc::new(ScriptEmbedder);

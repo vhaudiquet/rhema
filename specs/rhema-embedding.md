@@ -236,10 +236,16 @@ impl SemanticRanker {
     /// Ids whose vector is missing or stale, with the text to embed.
     pub fn pending(&self) -> Vec<(String, String)>;
     /// Validate, normalize, persist. Returns how many were stored.
-    pub fn ingest(&self, batch: Vec<(String, Vec<f32>)>) -> Result<usize, EmbedError>;
+    pub fn ingest(&self, batch: Vec<(String, Vec<f32>)>) -> Result<usize, SemanticError>;
+    pub async fn warm_once(&self, batch: usize) -> Result<usize, SemanticError>;
     pub fn status(&self) -> IndexStatus;
 }
 ```
+
+`warm_once` is the whole warm step in one call: take the first pending
+batch, embed it as documents, store the vectors, and drop the ones whose
+record changed while the call was in flight. The caller loops it until
+it returns zero; the claw does not touch `pending` or `ingest` itself.
 
 `pending` builds the text through one exported `embed_text(&MemoryRecord)`
 so the warm job cannot compose a different string than the ranker
@@ -251,7 +257,7 @@ resumes from the file.
 The claw owns the loop, in a task, never in a search:
 
 ```
-pending -> chunk by 64 -> provider.embed(Document, chunk) -> ingest
+while warm_once(64).await? > 0 {}
 ```
 
 `IndexStatus` is `Warming { ready, total }` or `Warm { total }`.

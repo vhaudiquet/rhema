@@ -21,4 +21,7 @@ pub enum SemanticError {
     /// The record store failed during [`crate::SemanticRanker::refresh`].
     #[error("the store: {0}")]
     Memory(#[from] rhema_memory::MemoryError),
+    /// The provider failed during [`crate::SemanticRanker::warm_once`].
+    #[error(transparent)]
+    Embed(#[from] rhema_embedding::EmbedError),
 }
