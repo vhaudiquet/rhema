@@ -1,7 +1,7 @@
 # rhema-embedding, vectors as a provider family
 
-> **Status:** draft, 2026-12-02. The three crates and the claw's routes,
-> warm task, and runtime swap are in. The settings card is not.
+> **Status:** draft, 2026-12-02. The three crates, the claw's routes,
+> warm task, runtime swap, and the settings card are in.
 > **Grounding:** `specs/rhema-memory.md` §3.1 and §4 (the `Ranker` seam
 > this fills), SPEC.md §1 (a new family needs a second consumer), and the
 > `rhema-provider-*`, `rhema-websearch-*`, and `rhema-session-store-*`
@@ -353,7 +353,7 @@ provider.
    synonym provider.
 3. ✅ `rhema-embedding-openai` with a wiremock test. Still open: one live
    call against the opencode gateway, which answers §8.1.
-4. ◐ The claw: the settings table, the three routes, the warm task, and
-   the runtime swap are in. The settings card is next; the card's
-   prefix fields are §8.2.
+4. ✅ The claw: the settings table, the three routes, the warm task, the
+   runtime swap, and the settings card. The card does not show role
+   prefixes yet, so §8.2 stays open for local models that need them.
 5. The six-query measurement, then decide whether §6 stays.
