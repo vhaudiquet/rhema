@@ -640,7 +640,7 @@ impl ChatState {
 
     /// Handles one keypress. Ctrl-C, Ctrl-D, and Ctrl-V are the app's
     /// (copy / cancel, quit / delete, paste); every other editing combo
-    /// is readline's and lives in [`Self::readline_key`]. Esc is the
+    /// is readline's and lives in `readline_key`. Esc is the
     /// app's (approval decline / quit confirm). The model catalog,
     /// profile registry, and sandbox instances feed the `/model`,
     /// `/profile`, and `/sandbox` palette rows; empty slices simply

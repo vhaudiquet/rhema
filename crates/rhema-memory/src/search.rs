@@ -2,7 +2,7 @@
 //! coverage weighted by rarity, then recency, with a semantic ranker
 //! able to replace the scoring without touching a signature.
 //!
-//! The split is deliberate. [`visible`] applies the contract every
+//! The split is deliberate. `visible` applies the contract every
 //! consumer relies on: the validity window, the status rule, freshness,
 //! scope, tags. [`Ranker`] only decides which of those records answer and
 //! in what order. [`crate::MemoryStore::search`] promises

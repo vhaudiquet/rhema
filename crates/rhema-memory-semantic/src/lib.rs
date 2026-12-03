@@ -1,7 +1,7 @@
 //! `rhema-memory-semantic`, recall by meaning instead of by shared
-//! words: a vector index beside the memory records, a [`Ranker`]
-//! implementation over it, and the one bridge between a synchronous
-//! search and an asynchronous provider.
+//! words: a vector index beside the memory records, a
+//! [`rhema_memory::Ranker`] implementation over it, and the one bridge
+//! between a synchronous search and an asynchronous provider.
 //!
 //! Composition is one line: `FileMemoryStore::with_ranker(Box::new(
 //! Arc::clone(&ranker)))`. Visibility and validity stay the store's;
