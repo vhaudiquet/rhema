@@ -664,8 +664,19 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
         let modifier_mask = next_parsed::<u8>(&mut split)?;
         let codepoint = next_parsed::<u32>(&mut split)?;
         let modifiers = parse_modifiers(modifier_mask);
-        let (keycode, state_from_keycode) =
-            keycode_from_codepoint(codepoint, modifiers).ok_or_else(could_not_parse_event_error)?;
+        // The cursor keys keep their final byte as the code (65 Up, 66
+        // Down, 67 Right, 68 Left, the same numbers tmux's extended-keys
+        // table uses), not a codepoint: read as one they become
+        // Char('A'..'D'), and ctrl+left would land on the app's ctrl+d.
+        // Letters report their unshifted codepoint, so the four are free.
+        let (keycode, state_from_keycode) = match codepoint {
+            65 => (KeyCode::Up, KeyEventState::empty()),
+            66 => (KeyCode::Down, KeyEventState::empty()),
+            67 => (KeyCode::Right, KeyEventState::empty()),
+            68 => (KeyCode::Left, KeyEventState::empty()),
+            _ => keycode_from_codepoint(codepoint, modifiers)
+                .ok_or_else(could_not_parse_event_error)?,
+        };
         return Ok(Some(InternalEvent::Event(Event::Key(
             KeyEvent::new_with_kind_and_state(
                 keycode,
@@ -1120,6 +1131,37 @@ mod tests {
         );
         // A missing code field is a parse error, not a dropped key.
         assert!(parse_csi_special_key_code(b"\x1B[27;2~").is_err());
+        // The cursor keys report their final byte as the code: ctrl+left
+        // and ctrl+right are 68 and 67, not 'D' and 'C'.
+        assert_eq!(
+            parse_csi_special_key_code(b"\x1B[27;5;68~").unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Left,
+                KeyModifiers::CONTROL
+            )))),
+        );
+        assert_eq!(
+            parse_csi_special_key_code(b"\x1B[27;5;67~").unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Right,
+                KeyModifiers::CONTROL
+            )))),
+        );
+        assert_eq!(
+            parse_csi_special_key_code(b"\x1B[27;5;65~").unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Up,
+                KeyModifiers::CONTROL
+            )))),
+        );
+        // A letter still carries its own codepoint, shift or not.
+        assert_eq!(
+            parse_csi_special_key_code(b"\x1B[27;6;97~").unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::SHIFT | KeyModifiers::CONTROL
+            )))),
+        );
     }
 
     #[test]

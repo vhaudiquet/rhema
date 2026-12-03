@@ -956,6 +956,14 @@ async fn event_loop(
     // the first paint, set by input and resizes, cleared by the draw
     // that answers it.
     let mut dirty = true;
+    // RHEMA_KEY_TRACE=1 names every key press it decodes on stderr, the
+    // one place a "this key does nothing" report can be settled, since
+    // the app never sees the bytes: a key missing from the log was
+    // dropped before it (or never sent), one logged as another key was
+    // sent in an encoding the parser decodes differently. Redirect
+    // stderr, the alternate screen owns the tty.
+    let trace_keys =
+        std::env::var_os("RHEMA_KEY_TRACE").is_some_and(|value| value == "1" || value == "true");
     for effect in std::mem::take(effects) {
         dispatch(terminal, app, tx, &mut status, effect);
     }
@@ -1090,6 +1098,12 @@ async fn event_loop(
         if crossterm::event::poll(POLL_INTERVAL)? {
             match crossterm::event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if trace_keys {
+                        eprintln!(
+                            "key: code={:?} modifiers={:?} state={:?}",
+                            key.code, key.modifiers, key.state
+                        );
+                    }
                     dirty = true;
                     for effect in app.on_key(key) {
                         dispatch(terminal, app, tx, &mut status, effect);

@@ -1,13 +1,16 @@
 # Vendored crossterm
 
-The TUI leans on two keyboard-parsing patches the stock crossterm
+The TUI leans on three keyboard-parsing patches the stock crossterm
 release does not carry (see `[patch.crates-io]` in the root Cargo.toml
 for what and why):
 
 - xterm modifyOtherKeys parsing (CSI 27;…;…~) — Ghostty's default
   shift+enter sequence;
 - kitty associated text (the `;text` tail of CSI u) decoded into the key
-  code — without it every AltGr character and dead key is lost.
+  code — without it every AltGr character and dead key is lost;
+- modifyOtherKeys cursor keys decoded as keys (65 Up through 68 Left, the
+  codes xterm and tmux's extended-keys use) instead of as the letters
+  Char('A'..'D'), which would turn ctrl+left into the app's ctrl+d.
 
 `crossterm/` is the `modify-other-keys` branch of
 `~/Documents/contrib/crossterm` archived verbatim (`git archive`):

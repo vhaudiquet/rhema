@@ -1,36 +1,5 @@
-diff --git a/src/event.rs b/src/event.rs
-index 1c9efa0..4f915ca 100644
---- a/src/event.rs
-+++ b/src/event.rs
-@@ -272,7 +272,8 @@ bitflags! {
-     ///
-     /// See <https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement> for more information.
-     ///
--    /// Alternate keys and Unicode codepoints are not yet supported by crossterm.
-+    /// Associated text is decoded into the key code; alternate keys beyond the
-+    /// shifted one are not yet supported by crossterm.
-     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(transparent))]
-     #[derive(Debug, PartialOrd, PartialEq, Eq, Clone, Copy, Hash)]
-     pub struct KeyboardEnhancementFlags: u8 {
-@@ -289,10 +290,12 @@ bitflags! {
-         /// Represent all keyboard events as CSI-u sequences. This is required to get repeat/release
-         /// events for plain-text keys.
-         const REPORT_ALL_KEYS_AS_ESCAPE_CODES = 0b0000_1000;
--        // Send the Unicode codepoint as well as the keycode.
--        //
--        // *Note*: this is not yet supported by crossterm.
--        // const REPORT_ASSOCIATED_TEXT = 0b0001_0000;
-+        /// Send the Unicode text the key produced, as codepoints in the event's
-+        /// final field. Text-producing events carry it in place of the bytes
-+        /// legacy encoding would send; it is the only place AltGr composition,
-+        /// dead keys, and IME preedit survive, so readers doing text input
-+        /// should prefer it over the key code.
-+        const REPORT_ASSOCIATED_TEXT = 0b0001_0000;
-     }
- }
- 
 diff --git a/src/event/sys/unix/parse.rs b/src/event/sys/unix/parse.rs
-index 4298a8f..5f20633 100644
+index 4298a8f..96745c6 100644
 --- a/src/event/sys/unix/parse.rs
 +++ b/src/event/sys/unix/parse.rs
 @@ -493,6 +493,42 @@ fn translate_functional_key_code(codepoint: u32) -> Option<(KeyCode, KeyEventSta
@@ -142,7 +111,7 @@ index 4298a8f..5f20633 100644
      let input_event = Event::Key(KeyEvent::new_with_kind_and_state(
          keycode,
          modifiers,
-@@ -627,6 +655,27 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
+@@ -627,6 +655,38 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
      // This CSI sequence can be a list of semicolon-separated numbers.
      let first = next_parsed::<u8>(&mut split)?;
  
@@ -155,8 +124,19 @@ index 4298a8f..5f20633 100644
 +        let modifier_mask = next_parsed::<u8>(&mut split)?;
 +        let codepoint = next_parsed::<u32>(&mut split)?;
 +        let modifiers = parse_modifiers(modifier_mask);
-+        let (keycode, state_from_keycode) =
-+            keycode_from_codepoint(codepoint, modifiers).ok_or_else(could_not_parse_event_error)?;
++        // The cursor keys keep their final byte as the code (65 Up, 66
++        // Down, 67 Right, 68 Left, the same numbers tmux's extended-keys
++        // table uses), not a codepoint: read as one they become
++        // Char('A'..'D'), and ctrl+left would land on the app's ctrl+d.
++        // Letters report their unshifted codepoint, so the four are free.
++        let (keycode, state_from_keycode) = match codepoint {
++            65 => (KeyCode::Up, KeyEventState::empty()),
++            66 => (KeyCode::Down, KeyEventState::empty()),
++            67 => (KeyCode::Right, KeyEventState::empty()),
++            68 => (KeyCode::Left, KeyEventState::empty()),
++            _ => keycode_from_codepoint(codepoint, modifiers)
++                .ok_or_else(could_not_parse_event_error)?,
++        };
 +        return Ok(Some(InternalEvent::Event(Event::Key(
 +            KeyEvent::new_with_kind_and_state(
 +                keycode,
@@ -170,7 +150,7 @@ index 4298a8f..5f20633 100644
      let (modifiers, kind, state) =
          if let Ok((modifier_mask, kind_code)) = modifier_and_kind_parsed(&mut split) {
              (
-@@ -1034,6 +1083,45 @@ mod tests {
+@@ -1034,6 +1094,76 @@ mod tests {
          );
      }
  
@@ -211,12 +191,43 @@ index 4298a8f..5f20633 100644
 +        );
 +        // A missing code field is a parse error, not a dropped key.
 +        assert!(parse_csi_special_key_code(b"\x1B[27;2~").is_err());
++        // The cursor keys report their final byte as the code: ctrl+left
++        // and ctrl+right are 68 and 67, not 'D' and 'C'.
++        assert_eq!(
++            parse_csi_special_key_code(b"\x1B[27;5;68~").unwrap(),
++            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
++                KeyCode::Left,
++                KeyModifiers::CONTROL
++            )))),
++        );
++        assert_eq!(
++            parse_csi_special_key_code(b"\x1B[27;5;67~").unwrap(),
++            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
++                KeyCode::Right,
++                KeyModifiers::CONTROL
++            )))),
++        );
++        assert_eq!(
++            parse_csi_special_key_code(b"\x1B[27;5;65~").unwrap(),
++            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
++                KeyCode::Up,
++                KeyModifiers::CONTROL
++            )))),
++        );
++        // A letter still carries its own codepoint, shift or not.
++        assert_eq!(
++            parse_csi_special_key_code(b"\x1B[27;6;97~").unwrap(),
++            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
++                KeyCode::Char('a'),
++                KeyModifiers::SHIFT | KeyModifiers::CONTROL
++            )))),
++        );
 +    }
 +
      #[test]
      fn test_parse_csi_special_key_code() {
          assert_eq!(
-@@ -1320,6 +1408,36 @@ mod tests {
+@@ -1320,6 +1450,36 @@ mod tests {
          );
      }
  
@@ -253,3 +264,34 @@ index 4298a8f..5f20633 100644
      #[test]
      fn test_parse_basic_csi_u_encoded_key_code_special_keys() {
          assert_eq!(
+diff --git a/src/event.rs b/src/event.rs
+index 1c9efa0..4f915ca 100644
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -272,7 +272,8 @@ bitflags! {
+     ///
+     /// See <https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement> for more information.
+     ///
+-    /// Alternate keys and Unicode codepoints are not yet supported by crossterm.
++    /// Associated text is decoded into the key code; alternate keys beyond the
++    /// shifted one are not yet supported by crossterm.
+     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(transparent))]
+     #[derive(Debug, PartialOrd, PartialEq, Eq, Clone, Copy, Hash)]
+     pub struct KeyboardEnhancementFlags: u8 {
+@@ -289,10 +290,12 @@ bitflags! {
+         /// Represent all keyboard events as CSI-u sequences. This is required to get repeat/release
+         /// events for plain-text keys.
+         const REPORT_ALL_KEYS_AS_ESCAPE_CODES = 0b0000_1000;
+-        // Send the Unicode codepoint as well as the keycode.
+-        //
+-        // *Note*: this is not yet supported by crossterm.
+-        // const REPORT_ASSOCIATED_TEXT = 0b0001_0000;
++        /// Send the Unicode text the key produced, as codepoints in the event's
++        /// final field. Text-producing events carry it in place of the bytes
++        /// legacy encoding would send; it is the only place AltGr composition,
++        /// dead keys, and IME preedit survive, so readers doing text input
++        /// should prefer it over the key code.
++        const REPORT_ASSOCIATED_TEXT = 0b0001_0000;
+     }
+ }
+ 
