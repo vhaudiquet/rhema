@@ -356,4 +356,23 @@ provider.
 4. ✅ The claw: the settings table, the three routes, the warm task, the
    runtime swap, and the settings card. The card does not show role
    prefixes yet, so §8.2 stays open for local models that need them.
-5. The six-query measurement, then decide whether §6 stays.
+5. ✅ Live on the OpenCode gateway with `text-embedding-3-small` (dim
+   1536): 88 records, 6.2 KB each. A semantic search through the
+   daemon's own store found the record that shares no word with the
+   query.
+6. ✅ The query budget became a setting (`embeddings.query_budget_ms`,
+   default 1000). A 250 ms deadline lost to a 367 ms p50 on the first
+   cold call and answered in keyword order without saying so, which
+   produced a single stale record at limit 1. The tool reply now opens
+   with the ranker that answered (`ranked by vectors`, or
+   `ranked by keywords (the query embedding did not arrive in time)`)
+   and every record carries `rel`, a cosine under vectors and the
+   matched-term fraction under keywords.
+7. The tool description now describes meaning search instead of BM25.
+8. Next: a benchmark route over a fixture query set (rank, score, mode,
+   latency), then multi-vector records (subject + tags + first line,
+   bodies chunked at paragraph boundaries, max-pooled, with the chunker
+   revision inside the index key), then the keyword leg merged in for
+   exact identifiers, then episodes and the idle session reset, the
+   half of the recall spec that makes a morning feel like the same
+   session.

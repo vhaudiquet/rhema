@@ -161,12 +161,22 @@ impl MemoryResolver {
         // The instant the annotations are computed at, as_of makes the
         // whole reply a pure function of (query, t).
         let t = query.as_of.unwrap_or_else(now_millis);
-        let found = self.store.search(query)?;
-        if found.is_empty() {
+        let found = self.store.search_ranked(query)?;
+        if found.records.is_empty() {
             return Ok("no records matched".to_owned());
         }
-        let rendered: Vec<String> = found.iter().map(|record| render(record, t)).collect();
-        Ok(rendered.join("\n\n"))
+        let mut lines = Vec::with_capacity(found.records.len() + 1);
+        lines.push(match found.mode.reason() {
+            Some(reason) => format!("ranked by keywords ({reason})"),
+            None => format!("ranked by {}", found.mode.label()),
+        });
+        lines.extend(
+            found
+                .records
+                .iter()
+                .map(|ranked| render(&ranked.record, t, ranked.score)),
+        );
+        Ok(lines.join("\n\n"))
     }
 
     fn save(&self, args: &Value) -> Result<String, MemoryToolError> {
@@ -350,7 +360,7 @@ fn first_line(body: &str) -> &str {
 /// is what makes every other tool usable; the annotations, age, status,
 /// horizon, subject, provenance, staleness, carry the doubt through, so
 /// a stale fact never looks as good as a fresh one.
-fn render(record: &MemoryRecord, t: u64) -> String {
+fn render(record: &MemoryRecord, t: u64, score: Option<f32>) -> String {
     let status = if record.is_active_at(t) {
         "active".to_owned()
     } else {
@@ -376,6 +386,12 @@ fn render(record: &MemoryRecord, t: u64) -> String {
     }
     if let Some(subject) = &record.subject {
         header.push_str(&format!(" · subject {subject}"));
+    }
+    // Two scales share this slot: a cosine under vectors, the fraction of
+    // query terms matched under keywords. The reply's first line names
+    // which, so the number is never read against the wrong one.
+    if let Some(score) = score {
+        header.push_str(&format!(" · rel {score:.2}"));
     }
     if !record.source.is_unknown() {
         header.push_str(&format!(" · {}", record.source.describe()));
@@ -509,18 +525,21 @@ fn search_spec() -> ToolSpec {
     ToolSpec::new(
         MEMORY_SEARCH,
         "Search durable memory that persists across sessions. Returns matching \
-         records with their id, scope, tags, age, status, and body, stale \
-         records are marked STALE, so weigh them accordingly. Matching is \
-         fuzzy: two or three distinctive words find more than a sentence, \
-         because common words are ignored and each term is weighted by how \
-         rare it is. An empty query returns the most recent records. Search \
-         here before saving so corrections supersede instead of duplicating.",
+         records with their id, scope, tags, age, status, relevance, and body, \
+         stale records are marked STALE, so weigh them accordingly. Matching is \
+         by meaning when a vector index is configured, so a phrase or a question \
+         in your own words works; without one it matches keywords, where rarer \
+         terms weigh more. Exact identifiers (paths, variable names, record ids) \
+         always count, so pass them verbatim. The reply's first line names the \
+         ranker that answered, and why it fell back to keywords if it did. An \
+         empty query returns the most recent records. Search here before saving \
+         so corrections supersede instead of duplicating.",
         json!({
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Keywords, not a sentence: two or three distinctive words. Common words are ignored, a record matching any term answers, and rarer terms weigh more. An empty string lists recent records."
+                    "description": "What you are looking for, in your own words, or a few distinctive terms when the wording is unsure. An empty string lists recent records."
                 },
                 "tags": {
                     "type": "array",
@@ -785,7 +804,12 @@ mod tests {
         let found = resolver
             .execute(MEMORY_SEARCH, &json!({"query": "deploys"}))
             .unwrap();
+        assert!(
+            found.starts_with("ranked by keywords\n"),
+            "the reply names the ranker that answered: {found}"
+        );
         assert!(found.contains(&id), "{found}");
+        assert!(found.contains("· rel "), "the reply carries a score: {found}");
         assert!(found.contains("deploys go through just release"), "{found}");
         assert!(found.contains("tags deploy"), "{found}");
         assert!(found.contains("/w"), "{found}");

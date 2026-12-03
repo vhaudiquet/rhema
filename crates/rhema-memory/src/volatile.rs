@@ -10,7 +10,7 @@ use crate::record::{
     IdCounter, MemoryDraft, MemoryRecord, Status, check_id, compose, normalize_tags,
 };
 use crate::review::ReviewItem;
-use crate::search::{KeywordRanker, MemoryQuery, Ranker, select};
+use crate::search::{KeywordRanker, MemoryQuery, Ranker, Ranking, select_ranked};
 use crate::store::{MemoryError, MemoryStore};
 
 /// An in-process [`MemoryStore`]. Shareable; every operation is
@@ -97,8 +97,17 @@ impl MemoryStore for VolatileStore {
     }
 
     fn search(&self, query: MemoryQuery) -> Result<Vec<MemoryRecord>, MemoryError> {
+        Ok(self
+            .search_ranked(query)?
+            .records
+            .into_iter()
+            .map(|ranked| ranked.record)
+            .collect())
+    }
+
+    fn search_ranked(&self, query: MemoryQuery) -> Result<Ranking, MemoryError> {
         let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(select(
+        Ok(select_ranked(
             records.values().cloned().collect(),
             &query,
             now_millis(SystemTime::now()),

@@ -56,7 +56,7 @@ use crate::record::{
     compose, normalize_tags, with_defaults,
 };
 use crate::review::ReviewItem;
-use crate::search::{KeywordRanker, MemoryQuery, Ranker, select};
+use crate::search::{KeywordRanker, MemoryQuery, Ranker, Ranking, select_ranked};
 use crate::store::{MemoryError, MemoryStore};
 
 /// The durable [`MemoryStore`] over a directory of markdown records.
@@ -320,6 +320,15 @@ impl MemoryStore for FileMemoryStore {
     }
 
     fn search(&self, query: MemoryQuery) -> Result<Vec<MemoryRecord>, MemoryError> {
+        Ok(self
+            .search_ranked(query)?
+            .records
+            .into_iter()
+            .map(|ranked| ranked.record)
+            .collect())
+    }
+
+    fn search_ranked(&self, query: MemoryQuery) -> Result<Ranking, MemoryError> {
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.root)? {
@@ -335,7 +344,7 @@ impl MemoryStore for FileMemoryStore {
                 Err(e) => return Err(e),
             }
         }
-        Ok(select(
+        Ok(select_ranked(
             records,
             &query,
             now_millis(SystemTime::now()),

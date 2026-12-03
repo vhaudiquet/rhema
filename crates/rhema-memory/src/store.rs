@@ -34,6 +34,20 @@ pub trait MemoryStore: Send + Sync {
     /// [`MemoryQuery::as_of`].
     fn search(&self, query: MemoryQuery) -> Result<Vec<MemoryRecord>, MemoryError>;
 
+    /// [`MemoryStore::search`], plus the score that placed each record
+    /// and which ranker answered. A store that does not rank by vectors
+    /// takes the default: keyword mode, no scores.
+    fn search_ranked(&self, query: MemoryQuery) -> Result<crate::Ranking, MemoryError> {
+        let records = self.search(query)?;
+        Ok(crate::Ranking {
+            records: records
+                .into_iter()
+                .map(|record| crate::Ranked { record, score: None })
+                .collect(),
+            mode: crate::RankMode::Keyword,
+        })
+    }
+
     /// Remove by id; `Ok(false)` when absent, not an error. Deletion is
     /// for secrets and junk; facts a model or human no longer believes go
     /// through [`MemoryStore::supersede`] or [`MemoryStore::retract`].

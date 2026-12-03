@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rhema_embedding::{EmbedRole, EmbeddingProvider, ModelId};
-use rhema_memory::{KeywordRanker, MemoryQuery, MemoryRecord, MemoryStore, Ranker};
+use rhema_memory::{
+    KeywordRanker, MemoryQuery, MemoryRecord, MemoryStore, RankMode, Ranked, Ranker, Ranking,
+};
 
 use crate::bridge::Bridge;
 use crate::cache::{Failures, QueryCache};
@@ -16,10 +18,11 @@ use crate::hash_text;
 use crate::index::{Entry, VectorIndex};
 
 /// Time a search waits for the query vector before it answers with the
-/// keyword order. One embedding call is typically 50 to 150 ms; a
-/// cold local model is slower, and the next identical query is served
+/// keyword order. One gateway call measured 367 ms at p50, so a 250 ms
+/// deadline fell back on the first cold call of every session while the
+/// retry, on a warm connection, fit. The next identical query is served
 /// from the cache the worker fills anyway.
-pub const QUERY_BUDGET: Duration = Duration::from_millis(250);
+pub const QUERY_BUDGET: Duration = Duration::from_millis(1000);
 
 /// How long a failed provider is left alone. A dead endpoint costs one
 /// budget, not one per search.
@@ -263,7 +266,9 @@ impl SemanticRanker {
         Ok(())
     }
 
-    fn query_vector(&self, text: &str) -> Option<Vec<f32>> {
+    /// The query vector, or why vectors cannot answer this call. Every
+    /// reason becomes the keyword fallback's note in the tool reply.
+    fn query_vector(&self, text: &str) -> Result<Vec<f32>, &'static str> {
         let key = crate::hash_key(text);
         if let Some(vector) = self
             .cache
@@ -271,26 +276,30 @@ impl SemanticRanker {
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
         {
-            return Some(vector);
+            return Ok(vector);
         }
         if self.failures.active(self.config.error_ttl) {
-            return None;
+            return Err("the embedding provider failed recently");
         }
-        let bridge = self.bridge.as_ref()?;
+        let Some(bridge) = self.bridge.as_ref() else {
+            return Err("no embedding worker is running");
+        };
         match bridge.ask(text.to_owned(), self.config.query_budget) {
-            Some(Ok(vector)) => Some(vector),
-            Some(Err(_)) | None => None,
+            Some(Ok(vector)) => Ok(vector),
+            Some(Err(_)) => Err("the embedding provider failed"),
+            None => Err("the query embedding did not arrive in time"),
         }
     }
 }
 
 impl Ranker for SemanticRanker {
-    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord> {
+    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Ranking {
         if query.text.trim().is_empty() {
             return KeywordRanker.rank(candidates, query);
         }
-        let Some(mut vector) = self.query_vector(&query.text) else {
-            return KeywordRanker.rank(candidates, query);
+        let mut vector = match self.query_vector(&query.text) {
+            Ok(vector) => vector,
+            Err(reason) => return fallback(candidates, query, reason),
         };
         normalize_in_place(&mut vector);
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -299,7 +308,7 @@ impl Ranker for SemanticRanker {
             .any(|record| !state.index.contains(&record.id))
         {
             drop(state);
-            return KeywordRanker.rank(candidates, query);
+            return fallback(candidates, query, "the index is still warming");
         }
         let scored: Vec<(f32, bool, MemoryRecord)> = candidates
             .into_iter()
@@ -397,7 +406,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 /// The tail every ranker owes: dead below live, then score, then
 /// recency, then id, truncated to the limit.
-fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Vec<MemoryRecord> {
+fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Ranking {
     scored.sort_by(|a, b| {
         a.1.cmp(&b.1)
             .then_with(|| b.0.total_cmp(&a.0))
@@ -405,5 +414,21 @@ fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Vec<MemoryR
             .then_with(|| b.2.id.cmp(&a.2.id))
     });
     scored.truncate(limit as usize);
-    scored.into_iter().map(|(_, _, record)| record).collect()
+    Ranking {
+        records: scored
+            .into_iter()
+            .map(|(score, _, record)| Ranked {
+                record,
+                score: Some(score),
+            })
+            .collect(),
+        mode: RankMode::Semantic,
+    }
+}
+
+/// The keyword order, labeled with why vectors did not answer.
+fn fallback(candidates: Vec<MemoryRecord>, query: &MemoryQuery, reason: &'static str) -> Ranking {
+    let mut ranking = KeywordRanker.rank(candidates, query);
+    ranking.mode = RankMode::Fallback(reason);
+    ranking
 }

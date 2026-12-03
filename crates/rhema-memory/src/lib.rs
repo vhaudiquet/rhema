@@ -64,7 +64,9 @@ pub use record::{
     decay_from_tags, normalize_subject,
 };
 pub use review::{ReviewItem, due_for_review};
-pub use search::{KeywordRanker, MemoryQuery, Ranker, SEARCH_LIMIT, STOPWORDS};
+pub use search::{
+    KeywordRanker, MemoryQuery, RankMode, Ranked, Ranker, Ranking, SEARCH_LIMIT, STOPWORDS,
+};
 pub use store::{MemoryError, MemoryStore};
 pub use tools::{
     MEMORY_DUE, MEMORY_FORGET, MEMORY_RETRACT, MEMORY_SAVE, MEMORY_SEARCH, MEMORY_VERIFY,

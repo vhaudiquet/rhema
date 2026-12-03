@@ -168,9 +168,74 @@ pub(crate) fn select(
     now: u64,
     ranker: &dyn Ranker,
 ) -> Vec<MemoryRecord> {
+    select_ranked(records, query, now, ranker)
+        .records
+        .into_iter()
+        .map(|ranked| ranked.record)
+        .collect()
+}
+
+/// [`select`], keeping the scores and naming the ranker that answered.
+pub(crate) fn select_ranked(
+    records: Vec<MemoryRecord>,
+    query: &MemoryQuery,
+    now: u64,
+    ranker: &dyn Ranker,
+) -> Ranking {
     ranker.observe(&records);
     let candidates = visible(records, query, now);
     ranker.rank(candidates, query)
+}
+
+/// How a search was ranked, and why a configured ranker did not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankMode {
+    /// The keyword ranker answered.
+    Keyword,
+    /// The vector index answered.
+    Semantic,
+    /// Vectors were configured but unavailable, so keywords answered.
+    /// The reason is the one a tool reply prints.
+    Fallback(&'static str),
+}
+
+impl RankMode {
+    /// The mode as a reply names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keyword => "keywords",
+            Self::Semantic => "vectors",
+            Self::Fallback(reason) => reason,
+        }
+    }
+
+    /// Why vectors did not answer, when they were configured.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Fallback(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// One record and the number that placed it.
+#[derive(Clone, Debug)]
+pub struct Ranked {
+    /// The record, as the store holds it.
+    pub record: MemoryRecord,
+    /// A cosine under [`RankMode::Semantic`], the fraction of query terms
+    /// matched under the keyword mode. The two scales compare within one
+    /// reply, never across modes, and `None` when the query had no text.
+    pub score: Option<f32>,
+}
+
+/// A search's answer: the records, and the ranker that produced them.
+#[derive(Clone, Debug)]
+pub struct Ranking {
+    /// Ordered best-first, truncated to the query's limit.
+    pub records: Vec<Ranked>,
+    /// Which ranker answered.
+    pub mode: RankMode,
 }
 
 /// The ranking policy: ordered best-first under whatever method, over a
@@ -180,7 +245,7 @@ pub trait Ranker: Send + Sync {
     /// use every field of `query` except the ones `visible` already
     /// applied. An empty `text` means recent, which is contract, not rank
     /// internals: ties break by `updated_at` descending, then id.
-    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord>;
+    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Ranking;
 
     /// Sees the store's raw record set, dead and out-of-window included,
     /// before the visibility rules run, on every search. The default does
@@ -193,7 +258,7 @@ pub trait Ranker: Send + Sync {
 /// concrete ranker for its warm job or status card passes an `Arc`
 /// instead of writing a second implementation. `Arc<T>` ranks like `T`.
 impl<T: Ranker + ?Sized> Ranker for Arc<T> {
-    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord> {
+    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Ranking {
         (**self).rank(candidates, query)
     }
 
@@ -215,12 +280,12 @@ impl<T: Ranker + ?Sized> Ranker for Arc<T> {
 pub struct KeywordRanker;
 
 impl Ranker for KeywordRanker {
-    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord> {
+    fn rank(&self, candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Ranking {
         keyword_rank(candidates, query)
     }
 }
 
-fn keyword_rank(candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<MemoryRecord> {
+fn keyword_rank(candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Ranking {
     let terms: Vec<String> = query
         .text
         .to_lowercase()
@@ -231,9 +296,9 @@ fn keyword_rank(candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<Memor
     if terms.is_empty() {
         let scored = candidates
             .into_iter()
-            .map(|record| (0.0, record.status.is_dead(), record))
+            .map(|record| (0.0, record.status.is_dead(), record, None))
             .collect();
-        return finish(scored, query.limit);
+        return finish(scored, query.limit, RankMode::Keyword);
     }
     // Inverse document frequency over the candidate set: the rarity of a
     // term in the records this query may see, not in the corpus at large.
@@ -252,17 +317,26 @@ fn keyword_rank(candidates: Vec<MemoryRecord>, query: &MemoryQuery) -> Vec<Memor
         .into_iter()
         .filter_map(|record| {
             let mut points = 0.0;
+            let mut matched = 0;
             for (term, weight) in terms.iter().zip(&weights) {
-                points += match hit(&record, term) {
-                    Some(true) => 2.0 * weight,
-                    Some(false) => *weight,
-                    None => 0.0,
-                };
+                match hit(&record, term) {
+                    Some(true) => {
+                        points += 2.0 * weight;
+                        matched += 1;
+                    }
+                    Some(false) => {
+                        points += *weight;
+                        matched += 1;
+                    }
+                    None => {}
+                }
             }
-            (points > 0.0).then(|| (points, record.status.is_dead(), record))
+            let dead = record.status.is_dead();
+            let coverage = matched as f32 / terms.len() as f32;
+            (points > 0.0).then_some((points, dead, record, Some(coverage)))
         })
         .collect();
-    finish(scored, query.limit)
+    finish(scored, query.limit, RankMode::Keyword)
 }
 
 /// Where `term` appears in `record`: `Some(true)` for a tag, `Some(false)`
@@ -278,7 +352,11 @@ fn hit(record: &MemoryRecord, term: &str) -> Option<bool> {
 /// The order every ranker must honor at the end: a dead record below
 /// every live one, then the score, then recency, then id. Deterministic
 /// and total, so two runs over one store never disagree.
-fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Vec<MemoryRecord> {
+fn finish(
+    mut scored: Vec<(f32, bool, MemoryRecord, Option<f32>)>,
+    limit: u32,
+    mode: RankMode,
+) -> Ranking {
     scored.sort_by(|a, b| {
         a.1.cmp(&b.1)
             .then_with(|| b.0.total_cmp(&a.0))
@@ -286,7 +364,13 @@ fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Vec<MemoryR
             .then_with(|| b.2.id.cmp(&a.2.id))
     });
     scored.truncate(limit as usize);
-    scored.into_iter().map(|(_, _, record)| record).collect()
+    Ranking {
+        records: scored
+            .into_iter()
+            .map(|(_, _, record, score)| Ranked { record, score })
+            .collect(),
+        mode,
+    }
 }
 
 #[cfg(test)]
@@ -313,7 +397,15 @@ mod tests {
         }
     }
 
-    fn ids(records: Vec<MemoryRecord>) -> Vec<String> {
+    fn ids(ranking: Ranking) -> Vec<String> {
+        ranking
+            .records
+            .into_iter()
+            .map(|ranked| ranked.record.id)
+            .collect()
+    }
+
+    fn ids_of(records: Vec<MemoryRecord>) -> Vec<String> {
         records.into_iter().map(|record| record.id).collect()
     }
 
@@ -412,7 +504,7 @@ mod tests {
     #[test]
     fn a_query_with_no_matching_term_returns_nothing() {
         let records = vec![record("a", 1, "deploys", &[])];
-        assert!(keyword_rank(records, &MemoryQuery::new("apartment")).is_empty());
+        assert!(keyword_rank(records, &MemoryQuery::new("apartment")).records.is_empty());
     }
 
     #[test]
@@ -426,7 +518,7 @@ mod tests {
         // everywhere, and "buy" is not "bought": what answers is the
         // record sharing no verb with the question, which is the residual
         // only a semantic ranker can close.
-        assert!(keyword_rank(records, &query).is_empty());
+        assert!(keyword_rank(records, &query).records.is_empty());
 
         let records = vec![
             record("house", 1, "already bought the house in Toulouse", &[]),
@@ -483,7 +575,7 @@ mod tests {
             day,
             &KeywordRanker,
         );
-        assert_eq!(ids(found), ["live"]);
+        assert_eq!(ids_of(found), ["live"]);
 
         let widened = select(
             vec![expired.clone(), dead.clone(), future.clone(), live.clone()],
@@ -492,7 +584,7 @@ mod tests {
             &KeywordRanker,
         );
         assert_eq!(
-            ids(widened),
+            ids_of(widened),
             ["live", "dead"],
             "the window rule holds even widened; the dead one ranks below"
         );
@@ -507,6 +599,6 @@ mod tests {
         // *at that instant*, the set is what as_of owes; the order among
         // them stays the ranker's business.
         assert_eq!(replayed.len(), 3);
-        assert!(!ids(replayed).contains(&"future".to_owned()));
+        assert!(!ids_of(replayed).contains(&"future".to_owned()));
     }
 }
