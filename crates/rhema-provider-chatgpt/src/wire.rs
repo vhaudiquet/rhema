@@ -1,18 +1,20 @@
-//! The ChatGPT backend's wire types and the pure mapping between them
+//! The ChatGPT wire types and the pure mapping between them
 //! and rhema-core's model. No I/O here; [`crate::provider`] drives
 //! these functions.
 //!
-//! The endpoint is the Responses API under the ChatGPT backend
-//! (`https://chatgpt.com/backend-api/codex`). Mapping constraints:
+//! The endpoint is the public Responses API
+//! (`https://api.openai.com/v1/responses`) under Sign in with ChatGPT.
+//! Mapping constraints:
 //!
 //! - The system prompt is the request's `instructions` string:
 //!   `ModelRequest::normalized` folds `ModelRequest::system` and every
 //!   `Role::System` message into one string, which lands there joined by
 //!   a blank line. The Responses input array has no system role this
 //!   adapter needs to spell separately.
-//! - `ChatParams::top_p` and `ChatParams::stop` have no field this
-//!   backend's request shape accepts and are ignored; `max_tokens` maps
-//!   onto `max_output_tokens`.
+//! - `ChatParams::top_p`, `ChatParams::stop`, and
+//!   `ChatParams::max_tokens` have no field this flow accepts and are
+//!   ignored: SIWC rejects `max_output_tokens`, `temperature`, `top_p`,
+//!   and the other sampling and state fields.
 //! - `Role::User` becomes one `message` item with `input_text` parts
 //!   for its text blocks and `input_image` parts for its images, each
 //!   image url a `data:{media type};base64,…` URI. `Role::Tool` result
@@ -39,9 +41,8 @@
 //!   the default sends no reasoning object at all, leaving the model's
 //!   own default. A named level also asks for `summary: "auto"`, whose
 //!   deltas become `ThinkingDelta`.
-//! - Sampling temperature is not sent: this endpoint serves reasoning
-//!   models, which reject it. The output ceiling rides
-//!   `max_output_tokens` when the request sets one.
+//! - Sampling temperature is not sent. The output ceiling is the
+//!   model's own: SIWC rejects `max_output_tokens`.
 //! - SSE events: `response.output_text.delta` becomes `TextDelta`;
 //!   `response.reasoning_summary_text.delta` and
 //!   `response.reasoning_text.delta` become `ThinkingDelta`;
@@ -66,10 +67,10 @@
 //!   the transcript instead of ending the turn.
 //! - Models: `GET {api}/models` returns `{"models": [{slug,
 //!   display_name, description, context_window, max_context_window,
-//!   input_modalities, visibility, supported_in_api, …}]}`. Hidden
-//!   rows and rows the API cannot serve are filtered; the rest become
-//!   [`ModelCard`]s with the chat marker every adapter uses. No price
-//!   rides a subscription plan.
+//!   input_modalities, visibility, supported_in_api, …}]}`. Only rows
+//!   with `visibility: "list"` (and no `supported_in_api: false`) are
+//!   kept; they become [`ModelCard`]s with the chat marker every
+//!   adapter uses. No price rides a subscription plan.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -95,7 +96,6 @@ pub fn request_body(req: &ModelRequest) -> ResponsesRequest {
         reasoning: reasoning(req.params.thinking),
         store: false,
         stream: true,
-        max_output_tokens: req.params.max_tokens,
         // The conversation's key, when the driver named one: the
         // backend routes requests that share it to the same cache
         // server, so a conversation's prefix stays warm. Absent, the
@@ -128,9 +128,6 @@ pub struct ResponsesRequest {
     pub store: bool,
     /// SSE, always.
     pub stream: bool,
-    /// The output ceiling, when the caller set one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
     /// A stable key for the conversation's prompt cache, when the
     /// caller has one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -887,7 +884,7 @@ pub fn normalize_models(page: &Value) -> Vec<ModelCard> {
             entry
                 .get("visibility")
                 .and_then(Value::as_str)
-                .is_none_or(|visibility| visibility != "hide")
+                .is_some_and(|visibility| visibility == "list")
         })
         .filter(|entry| {
             entry
@@ -1291,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn max_output_tokens_maps_to_the_token_ceiling() {
+    fn an_incomplete_response_maps_to_the_token_ceiling() {
         let mut assembler = StreamAssembler::new();
         let mut sink = Collector::default();
         assembler
@@ -1320,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn the_models_page_keeps_visible_api_rows() {
+    fn the_models_page_keeps_listed_api_rows() {
         let page = json!({
             "models": [
                 {

@@ -149,6 +149,15 @@ pub struct Document {
     /// it is the consumer's question.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_sandbox_by_workspace: BTreeMap<String, String>,
+    /// The stable `ext_agent_host_id` this machine sends on every
+    /// ChatGPT sign-in, whatever profile or credential the sign-in
+    /// uses. The first completed sign-in writes the generated value
+    /// here; later sign-ins pass it back to the flow. One value for the
+    /// host is what OpenAI asks for, and it is opaque, so it sits at
+    /// the document's top level instead of inside a profile. A
+    /// credential keeps a copy in its own record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_host_id: Option<String>,
     /// Where the first-run onboarding stands. `Some(false)`, the
     /// wizard opened but did not finish, reopens it on the next
     /// start; `Some(true)` never shows it again. `None`, the default,
@@ -191,6 +200,7 @@ impl Default for Document {
             custom: None,
             last_profile_by_workspace: BTreeMap::new(),
             last_sandbox_by_workspace: BTreeMap::new(),
+            chatgpt_host_id: None,
             onboarded: None,
         }
     }
@@ -255,6 +265,7 @@ impl Document {
             "custom",
             "last_profile_by_workspace",
             "last_sandbox_by_workspace",
+            "chatgpt_host_id",
             "onboarded",
         ];
         let value: serde_yaml::Value = serde_yaml::from_str(raw)?;

@@ -2,14 +2,14 @@
 //! rhema-core's [`ModelProvider`](rhema_core::ModelProvider) seam.
 //!
 //! A ChatGPT plan is not an API key: the account authorizes rhema
-//! through OpenAI's OAuth authorization-code flow with PKCE, run in a
-//! browser and captured on a loopback callback (see [`login`]). The
-//! tokens that flow returns are the credential this provider refreshes
-//! and drives the Codex backend. It sends `POST
-//! {api}/responses` against `https://chatgpt.com/backend-api/codex`,
-//! carrying the bearer access token and the `chatgpt-account-id`
-//! header, with the Responses API's SSE events decoded through the
-//! shared [`SseDecoder`](rhema_provider::SseDecoder) into rhema-core
+//! through Sign in with ChatGPT for open-source clients, an OAuth
+//! authorization-code flow with PKCE run in a browser and captured on a
+//! loopback callback (see [`login`]). The tokens that flow returns are
+//! the credential this provider refreshes and drives the public
+//! Responses API with. It sends `POST {api}/responses` against
+//! `https://api.openai.com/v1`, carrying the bearer access token, with
+//! the Responses API's SSE events decoded through the shared
+//! [`SseDecoder`](rhema_provider::SseDecoder) into rhema-core
 //! [`Event`](rhema_core::Event)s. `GET {api}/models` lists the plan's
 //! catalog. The wire mapping for input items, reasoning, function
 //! calls, usage, and errors is documented in the [`wire`] module.
@@ -30,7 +30,7 @@
 //!     system: Some("be terse".into()),
 //!     messages: vec![Message::text(Role::User, "reply with exactly: ok")],
 //!     tools: vec![],
-//!     params: ChatParams::new("gpt-5.1-codex"),
+//!     params: ChatParams::new("gpt-5.1"),
 //! };
 //! let mut sink = Print;
 //! let output = provider.complete(request, &mut sink).await?;
@@ -60,6 +60,6 @@ pub mod provider;
 pub mod wire;
 
 pub use credential::ChatGptCredential;
-pub use login::{ChatGptLogin, DEFAULT_CLIENT_ID, DEFAULT_ISSUER};
-pub use provider::{ChatGptProvider, DEFAULT_API_BASE, MODELS_CLIENT_VERSION};
+pub use login::{ChatGptLogin, DEFAULT_ISSUER, DEFAULT_SCOPE, DYNAMIC_CLIENT_ID};
+pub use provider::{ChatGptProvider, DEFAULT_API_BASE};
 pub use wire::{ResponsesRequest, StreamAssembler, normalize_models, request_body};

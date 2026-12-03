@@ -2569,18 +2569,22 @@ fn the_chatgpt_login_runs_a_flow_and_persists_its_credential() {
     }
 
     // The browser flow's credential arrives as one JSON string and rides
-    // the ChatGPT backend, not Copilot's.
+    // the ChatGPT backend, not Copilot's. Its host id is written once
+    // for the whole document, not kept only in the credential.
+    let token = r#"{"access_token":"a","ext_agent_host_id":"urn:uuid:host"}"#;
     let effects = h.app.on_event(UiEvent::LoginUpdate(
-        rhema_provider::LoginUpdate::Completed(r#"{"access_token":"a"}"#.into()),
+        rhema_provider::LoginUpdate::Completed(token.into()),
     ));
     assert_eq!(effects, vec![]);
     assert!(matches!(h.app.screen, Screen::Chat));
-    let effective = h.store.load().unwrap().effective(None);
+    let stored = h.store.load().unwrap();
+    let effective = stored.effective(None);
     assert_eq!(
         effective.instances["ChatGPT"].api_key.as_deref(),
-        Some(r#"{"access_token":"a"}"#)
+        Some(token)
     );
     assert!(effective.model.is_none());
+    assert_eq!(stored.chatgpt_host_id.as_deref(), Some("urn:uuid:host"));
 }
 
 #[test]

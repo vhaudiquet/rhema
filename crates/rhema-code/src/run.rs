@@ -1316,12 +1316,37 @@ fn dispatch(
             // only builds the flow. Copilot's device grant and
             // ChatGPT's browser sign-in are the users; further flow
             // providers join behind the same arm.
+            //
+            // A ChatGPT re-login under an existing instance name reuses
+            // the saved credential's issued client id and ID token,
+            // which SIWC asks for on reauthorization. The host id comes
+            // from the document below, one value for the machine.
+            let saved_chatgpt = match &app.screen {
+                crate::app::Screen::Settings(settings) => settings
+                    .dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.pending.as_ref())
+                    .and_then(|pending| settings.stored.instances.get(&pending.name))
+                    .and_then(|instance| {
+                        settings
+                            .stored
+                            .stored_instance_key(instance, app.secret_store())
+                    }),
+                _ => None,
+            };
             let flow: Box<dyn rhema_provider::InteractiveLogin> = match provider {
                 Some(crate::screens::LoginProvider::Copilot) => {
                     Box::new(rhema_provider_copilot::CopilotLogin::new())
                 }
                 Some(crate::screens::LoginProvider::ChatGpt) => {
-                    Box::new(rhema_provider_chatgpt::ChatGptLogin::new())
+                    let mut login = rhema_provider_chatgpt::ChatGptLogin::new();
+                    if let Some(host_id) = app.config.chatgpt_host_id.clone() {
+                        login = login.with_ext_agent_host_id(host_id);
+                    }
+                    if let Some(saved) = saved_chatgpt {
+                        login = login.with_saved_credential(saved);
+                    }
+                    Box::new(login)
                 }
                 _ => return,
             };

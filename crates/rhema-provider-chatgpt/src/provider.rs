@@ -4,14 +4,15 @@
 //! The caller hands the constructor one credential string, the login
 //! flow's JSON, or a bare access token (see
 //! [`ChatGptCredential::parse`]). The provider calls
-//! `POST {api}/responses` with the bearer token, the
-//! `chatgpt-account-id` header, and the `originator: rhema` identity
-//! the backend uses for client attribution. A token inside the refresh
-//! margin is refreshed before the call; a 401 mid-turn refreshes once
-//! and retries, because a cached token can expire between the margin
-//! check and the request. Refreshed tokens live in memory for the
-//! process lifetime. A frontend that persists them can re-login when
-//! the stored refresh token stops working.
+//! `POST {api}/responses` with the bearer token. The access token
+//! authenticates the request; the issued client id belongs to the OAuth
+//! refresh. There is no workspace header and no client-attribution
+//! header on this route. A
+//! token inside the refresh margin is refreshed before the call; a 401
+//! mid-turn refreshes once and retries, because a cached token can
+//! expire between the margin check and the request. Refreshed tokens
+//! live in memory for the process lifetime. A frontend that persists
+//! them can re-login when the stored refresh token stops working.
 //!
 //! Timeouts follow the sibling adapters: connect capped (10s), stream
 //! reads stall-guarded at 90s, which bounds stalls and not duration, and
@@ -31,21 +32,11 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::credential::{ChatGptCredential, TokenResponse, now_epoch};
-use crate::login::{DEFAULT_CLIENT_ID, DEFAULT_TOKEN_URL};
+use crate::login::{DEFAULT_RESOURCE, DEFAULT_TOKEN_URL};
 use crate::wire::{StreamAssembler, normalize_models, request_body};
 
-/// The ChatGPT backend base every Responses call and model listing
-/// uses.
-pub const DEFAULT_API_BASE: &str = "https://chatgpt.com/backend-api/codex";
-
-/// The Codex CLI client version the backend's model catalog is keyed
-/// on. The endpoint filters its rows by the client version it is
-/// asked for; this adapter speaks the catalog of a recent Codex CLI,
-/// not an identity claim.
-pub const MODELS_CLIENT_VERSION: &str = "0.167.0";
-
-/// The `originator` header this client identifies itself with.
-const ORIGINATOR: &str = "rhema";
+/// The OpenAI API base every Responses call and model listing uses.
+pub const DEFAULT_API_BASE: &str = "https://api.openai.com/v1";
 
 /// The HTTP client every instance shares: bounded connects and name
 /// lookups, stream reads stall-guarded, never total-time capped.
@@ -109,19 +100,16 @@ impl ChatGptProvider {
         self
     }
 
-    /// The bearer token and account id to use, refreshing proactively
-    /// when the token is inside the expiry margin.
-    async fn token(&self, force: bool) -> Result<(String, Option<String>), ProviderError> {
+    /// The bearer token to use, refreshing proactively when the token
+    /// is inside the expiry margin.
+    async fn token(&self, force: bool) -> Result<String, ProviderError> {
         let mut credential = self.credential.lock().await;
         let expired = credential.needs_refresh(now_epoch());
         if (force || expired) && credential.refresh_token.is_some() {
             let refreshed = self.refresh(&credential).await?;
             *credential = refreshed;
         }
-        Ok((
-            credential.access_token.clone(),
-            credential.account_id.clone(),
-        ))
+        Ok(credential.access_token.clone())
     }
 
     /// Whether a refresh token is available for a 401 retry.
@@ -142,14 +130,22 @@ impl ChatGptProvider {
                 status: None,
             });
         };
+        let Some(client_id) = credential.client_id.as_deref() else {
+            return Err(ProviderError::Api {
+                message: "the chatgpt credential carries no issued client id; sign in again"
+                    .to_owned(),
+                status: None,
+            });
+        };
         let response = self
             .http
             .post(&self.token_url)
             .header(reqwest::header::ACCEPT, "application/json")
             .form(&[
                 ("grant_type", "refresh_token"),
-                ("client_id", DEFAULT_CLIENT_ID),
+                ("client_id", client_id),
                 ("refresh_token", refresh_token),
+                ("resource", DEFAULT_RESOURCE),
             ])
             // A bounded exchange, not a stream.
             .timeout(Duration::from_secs(20))
@@ -176,18 +172,33 @@ impl ChatGptProvider {
             .refresh_token
             .filter(|token| !token.is_empty())
             .or_else(|| credential.refresh_token.clone());
+        let scopes: Vec<String> = parsed
+            .scope
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
         let mut refreshed = ChatGptCredential::from_tokens(
             parsed.access_token,
             refresh_token,
             parsed.id_token,
             parsed.expires_in,
         );
-        // A refresh may omit the ID token; the account facts carry over.
-        refreshed.account_id = refreshed
-            .account_id
-            .or_else(|| credential.account_id.clone());
+        // A refresh may omit the ID token and the registration facts;
+        // carry them over so the next refresh and reauth still work.
+        refreshed.id_token = refreshed.id_token.or_else(|| credential.id_token.clone());
+        refreshed.client_id = credential.client_id.clone();
+        refreshed.ext_agent_host_id = credential.ext_agent_host_id.clone();
+        refreshed.issuer = credential.issuer.clone();
+        refreshed.subject = credential.subject.clone();
+        refreshed.scopes = if scopes.is_empty() {
+            credential.scopes.clone()
+        } else {
+            scopes
+        };
+        refreshed.saved_at = Some(now_epoch());
         refreshed.email = refreshed.email.or_else(|| credential.email.clone());
-        refreshed.plan = refreshed.plan.or_else(|| credential.plan.clone());
         Ok(refreshed)
     }
 
@@ -195,45 +206,31 @@ impl ChatGptProvider {
     async fn post(
         &self,
         access_token: &str,
-        account_id: Option<&str>,
         body: &crate::wire::ResponsesRequest,
     ) -> Result<reqwest::Response, ProviderError> {
-        let mut request = self
-            .http
+        self.http
             .post(format!("{}/responses", self.api_base))
             .bearer_auth(access_token)
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .header(reqwest::header::USER_AGENT, user_agent())
-            .header("originator", ORIGINATOR)
-            .json(body);
-        if let Some(account_id) = account_id.filter(|id| !id.is_empty()) {
-            request = request.header("chatgpt-account-id", account_id);
-        }
-        request.send().await.map_err(network_error)
+            .json(body)
+            .send()
+            .await
+            .map_err(network_error)
     }
 
     /// Sends one models request.
-    async fn get_models(
-        &self,
-        access_token: &str,
-        account_id: Option<&str>,
-    ) -> Result<reqwest::Response, ProviderError> {
-        let mut request = self
-            .http
-            .get(format!(
-                "{}/models?client_version={MODELS_CLIENT_VERSION}",
-                self.api_base
-            ))
+    async fn get_models(&self, access_token: &str) -> Result<reqwest::Response, ProviderError> {
+        self.http
+            .get(format!("{}/models", self.api_base))
             .bearer_auth(access_token)
             .header(reqwest::header::ACCEPT, "application/json")
             .header(reqwest::header::USER_AGENT, user_agent())
-            .header("originator", ORIGINATOR)
             // A bounded listing call, not a stream.
-            .timeout(Duration::from_secs(20));
-        if let Some(account_id) = account_id.filter(|id| !id.is_empty()) {
-            request = request.header("chatgpt-account-id", account_id);
-        }
-        request.send().await.map_err(network_error)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(network_error)
     }
 }
 
@@ -288,11 +285,11 @@ impl ModelListing for ChatGptProvider {
     /// by [`normalize_models`]. A 401 refreshes the token and retries
     /// once, the same recovery a turn gets.
     async fn list_models(&self) -> Result<Vec<ModelCard>, ProviderError> {
-        let (access, account) = self.token(false).await?;
-        let mut response = self.get_models(&access, account.as_deref()).await?;
+        let access = self.token(false).await?;
+        let mut response = self.get_models(&access).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED && self.can_refresh().await {
-            let (access, account) = self.token(true).await?;
-            response = self.get_models(&access, account.as_deref()).await?;
+            let access = self.token(true).await?;
+            response = self.get_models(&access).await?;
         }
         let status = response.status();
         if !status.is_success() {
@@ -328,15 +325,15 @@ impl ModelProvider for ChatGptProvider {
         let req = req.normalized();
         let mut body = request_body(&req);
         body.prompt_cache_key = Some(self.prompt_cache_key.clone());
-        let (access, account) = self.token(false).await?;
-        let mut response = self.post(&access, account.as_deref(), &body).await?;
+        let access = self.token(false).await?;
+        let mut response = self.post(&access, &body).await?;
 
         // A 401 mid-turn means the access token died between the margin
         // check and the call, so it forces one refresh and retry. A second
         // failure is the server's answer, not a refresh problem.
         if response.status() == reqwest::StatusCode::UNAUTHORIZED && self.can_refresh().await {
-            let (access, account) = self.token(true).await?;
-            response = self.post(&access, account.as_deref(), &body).await?;
+            let access = self.token(true).await?;
+            response = self.post(&access, &body).await?;
         }
 
         let status = response.status();
@@ -494,6 +491,9 @@ mod tests {
 
     #[test]
     fn the_default_issuer_token_url_is_the_one_refreshes_use() {
-        assert_eq!(DEFAULT_TOKEN_URL, format!("{DEFAULT_ISSUER}/oauth/token"));
+        assert_eq!(
+            DEFAULT_TOKEN_URL,
+            format!("{DEFAULT_ISSUER}/api/accounts/oauth/token")
+        );
     }
 }

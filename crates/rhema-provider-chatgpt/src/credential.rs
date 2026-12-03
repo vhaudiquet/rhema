@@ -1,17 +1,22 @@
 //! The credential a ChatGPT sign-in produces.
 //!
 //! The login flow returns one opaque string, the [`InteractiveLogin`](rhema_provider::InteractiveLogin)
-//! seam's shape. Here that string is a small JSON object: the
-//! OAuth tokens, plus the account id, email, plan, and expiry the ID
-//! token's claims name. A bare string is accepted too, as an access
-//! token, so an operator can point the adapter at a token they already
-//! hold without running the flow.
+//! seam's shape. Here that string is a JSON object shaped like the
+//! credential record in OpenAI's Sign in with ChatGPT documentation:
+//! the access, refresh, and ID tokens, the issued client id, the stable
+//! host id, the validated account subject and email, the granted
+//! scopes, and the access token's expiry. A bare string is accepted
+//! too, as an access token, so an operator can point the adapter at a
+//! token they already hold without running the flow.
 //!
-//! The tokens are read from the issuer's JWT payloads without
-//! verifying the signature: they arrived over TLS from the issuer that
-//! minted them, and the provider only uses the claims to fill headers
-//! and pick models. Signature verification would need the issuer's
-//! JWKS, which nothing here consumes.
+//! The login flow verifies the ID token's RS256 signature against the
+//! issuer's JWKS and checks its issuer, audience, expiry, and nonce.
+//! This module reads the access token's payload without verifying its
+//! signature: the login just received it over TLS from the token
+//! endpoint, and the provider uses it only to fill display fields and
+//! the expiry. A bare access token therefore carries no verified
+//! identity, which is fine because the SIWC flow authenticates with
+//! the ID token and the issued client id, not with a workspace header.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -29,16 +34,34 @@ pub struct ChatGptCredential {
     /// The refresh token, when the flow granted `offline_access`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
-    /// The ChatGPT workspace/account id the `chatgpt-account-id`
-    /// header carries.
+    /// The ID token the issuer returned, retained as `id_token_hint`
+    /// for a later sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_id: Option<String>,
-    /// The account's email, for display.
+    pub id_token: Option<String>,
+    /// The OAuth client id the registration issued. The token exchange
+    /// and every refresh send it; `dynamic_agent_client` is never saved
+    /// here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The stable host id this credential was registered for. Sent with
+    /// every authorization request from this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_agent_host_id: Option<String>,
+    /// The issuer that minted the tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// The validated ID token subject, the account identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The account's email, from the validated ID token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
-    /// The subscription plan the ID token names (`plus`, `pro`, …).
+    /// The granted scopes, split from the token response's `scope`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// Unix seconds the credential was saved, for diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
+    pub saved_at: Option<u64>,
     /// Unix seconds the access token expires at, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
@@ -53,9 +76,14 @@ impl std::fmt::Debug for ChatGptCredential {
                 "refresh_token",
                 &self.refresh_token.as_ref().map(|_| "<redacted>"),
             )
-            .field("account_id", &self.account_id)
+            .field("id_token", &self.id_token.as_ref().map(|_| "<redacted>"))
+            .field("client_id", &self.client_id)
+            .field("ext_agent_host_id", &self.ext_agent_host_id)
+            .field("issuer", &self.issuer)
+            .field("subject", &self.subject)
             .field("email", &self.email)
-            .field("plan", &self.plan)
+            .field("scopes", &self.scopes)
+            .field("saved_at", &self.saved_at)
             .field("expires_at", &self.expires_at)
             .finish()
     }
@@ -76,15 +104,13 @@ impl ChatGptCredential {
             if parsed.refresh_token.as_deref() == Some("") {
                 parsed.refresh_token = None;
             }
-            // A hand-written JSON may omit what the login derives;
-            // fill it from the access token's claims.
-            if (parsed.account_id.is_none() || parsed.expires_at.is_none())
+            // A hand-written JSON may omit the expiry; fill it from
+            // the access token's claims.
+            if parsed.expires_at.is_none()
                 && let Some(claims) = claims_from_jwt(&parsed.access_token)
             {
-                parsed.account_id = parsed.account_id.or(claims.account_id);
                 parsed.email = parsed.email.or(claims.email);
-                parsed.plan = parsed.plan.or(claims.plan);
-                parsed.expires_at = parsed.expires_at.or(claims.exp);
+                parsed.expires_at = claims.exp;
             }
             return parsed;
         }
@@ -92,13 +118,10 @@ impl ChatGptCredential {
             access_token: raw.to_owned(),
             ..Self::default()
         };
-        // A bare OAuth access token is a JWT that already names the
-        // account and its expiry; read them so the provider can send
-        // the account header without a JSON wrapper.
+        // A bare access token is a JWT. Its claims are unverified, so
+        // only display fields and the expiry are read from it.
         if let Some(claims) = claims_from_jwt(raw) {
-            credential.account_id = claims.account_id;
             credential.email = claims.email;
-            credential.plan = claims.plan;
             credential.expires_at = claims.exp;
         }
         credential
@@ -149,11 +172,34 @@ impl ChatGptCredential {
         Self {
             access_token,
             refresh_token: refresh_token.filter(|token| !token.is_empty()),
-            account_id: claim(|claims| claims.account_id.clone()),
+            id_token: id_token.filter(|token| !token.is_empty()),
             email: claim(|claims| claims.email.clone()),
-            plan: claim(|claims| claims.plan.clone()),
             expires_at,
+            ..Self::default()
         }
+    }
+
+    /// The credential a completed SIWC login saves: the tokens plus the
+    /// registration facts the next sign-in and refresh need.
+    pub(crate) fn from_exchange(
+        tokens: TokenResponse,
+        scopes: Vec<String>,
+        issuer: String,
+        client_id: String,
+        ext_agent_host_id: String,
+    ) -> Self {
+        let mut credential = Self::from_tokens(
+            tokens.access_token,
+            tokens.refresh_token,
+            tokens.id_token,
+            tokens.expires_in,
+        );
+        credential.issuer = Some(issuer);
+        credential.client_id = Some(client_id);
+        credential.ext_agent_host_id = Some(ext_agent_host_id);
+        credential.scopes = scopes;
+        credential.saved_at = Some(now_epoch());
+        credential
     }
 }
 
@@ -173,6 +219,10 @@ pub(crate) struct TokenResponse {
     /// The access token's lifetime in seconds.
     #[serde(default)]
     pub expires_in: Option<u64>,
+    /// The granted scopes, space-delimited, when the issuer returns
+    /// them.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Refresh this long before the access token's expiry: a margin
@@ -191,10 +241,6 @@ pub(crate) struct Claims {
     pub exp: Option<u64>,
     /// The account email.
     pub email: Option<String>,
-    /// The ChatGPT workspace/account id.
-    pub account_id: Option<String>,
-    /// The subscription plan (`plus`, `pro`, `team`, …).
-    pub plan: Option<String>,
 }
 
 /// Reads the claims out of a JWT payload, `None` when the token is
@@ -210,13 +256,10 @@ pub(crate) fn claims_from_jwt(jwt: &str) -> Option<Claims> {
         .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
         .ok()?;
     let raw: RawClaims = serde_json::from_slice(&decoded).ok()?;
-    let auth = raw.auth.unwrap_or_default();
     let profile = raw.profile.unwrap_or_default();
     Some(Claims {
         exp: raw.exp,
         email: raw.email.or(profile.email),
-        account_id: auth.chatgpt_account_id,
-        plan: auth.chatgpt_plan_type,
     })
 }
 
@@ -231,8 +274,6 @@ struct RawClaims {
     email: Option<String>,
     #[serde(rename = "https://api.openai.com/profile", default)]
     profile: Option<ProfileClaims>,
-    #[serde(rename = "https://api.openai.com/auth", default)]
-    auth: Option<AuthClaims>,
 }
 
 /// The namespaced profile claim.
@@ -240,15 +281,6 @@ struct RawClaims {
 struct ProfileClaims {
     #[serde(default)]
     email: Option<String>,
-}
-
-/// The namespaced auth claim.
-#[derive(Debug, Default, Deserialize)]
-struct AuthClaims {
-    #[serde(default)]
-    chatgpt_account_id: Option<String>,
-    #[serde(default)]
-    chatgpt_plan_type: Option<String>,
 }
 
 /// Unix seconds now.
@@ -284,29 +316,27 @@ mod tests {
         let credential = ChatGptCredential {
             access_token: "access-secret".into(),
             refresh_token: Some("refresh-secret".into()),
-            account_id: Some("acct".into()),
+            id_token: Some("id-secret".into()),
+            client_id: Some("issued-client".into()),
             ..ChatGptCredential::default()
         };
         let printed = format!("{credential:?}");
         assert!(!printed.contains("access-secret"), "{printed}");
         assert!(!printed.contains("refresh-secret"), "{printed}");
+        assert!(!printed.contains("id-secret"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
-        assert!(printed.contains("acct"), "{printed}");
+        assert!(printed.contains("issued-client"), "{printed}");
     }
 
     #[test]
     fn a_bare_access_token_jwt_supplies_its_own_claims() {
         let token = jwt(serde_json::json!({
             "exp": 1_900_000_000u64,
-            "https://api.openai.com/auth": {
-                "chatgpt_account_id": "acct-7",
-                "chatgpt_plan_type": "pro"
-            }
+            "email": "bare@example.com"
         }));
         let credential = ChatGptCredential::parse(&token);
         assert_eq!(credential.access_token, token);
-        assert_eq!(credential.account_id.as_deref(), Some("acct-7"));
-        assert_eq!(credential.plan.as_deref(), Some("pro"));
+        assert_eq!(credential.email.as_deref(), Some("bare@example.com"));
         assert_eq!(credential.expires_at, Some(1_900_000_000));
     }
 
@@ -314,7 +344,7 @@ mod tests {
     fn a_hand_written_json_fills_claims_and_drops_an_empty_refresh() {
         let token = jwt(serde_json::json!({
             "exp": 1_800_000_000u64,
-            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-8"}
+            "email": "written@example.com"
         }));
         let raw = serde_json::json!({
             "access_token": token,
@@ -323,7 +353,7 @@ mod tests {
         .to_string();
         let credential = ChatGptCredential::parse(&raw);
         assert_eq!(credential.refresh_token, None);
-        assert_eq!(credential.account_id.as_deref(), Some("acct-8"));
+        assert_eq!(credential.email.as_deref(), Some("written@example.com"));
         assert_eq!(credential.expires_at, Some(1_800_000_000));
     }
 
@@ -332,12 +362,49 @@ mod tests {
         let credential = ChatGptCredential {
             access_token: "access".into(),
             refresh_token: Some("refresh".into()),
-            account_id: Some("account".into()),
+            id_token: Some("id".into()),
+            client_id: Some("issued-client".into()),
+            ext_agent_host_id: Some("host-1".into()),
+            issuer: Some("https://auth.openai.com".into()),
+            subject: Some("subject-1".into()),
             email: Some("a@example.com".into()),
-            plan: Some("plus".into()),
+            scopes: vec!["openid".into(), "offline_access".into()],
+            saved_at: Some(41),
             expires_at: Some(42),
         };
         assert_eq!(ChatGptCredential::parse(&credential.to_json()), credential);
+    }
+
+    #[test]
+    fn an_exchange_records_the_registration() {
+        let credential = ChatGptCredential::from_exchange(
+            TokenResponse {
+                access_token: "access".into(),
+                refresh_token: Some("refresh".into()),
+                id_token: Some("id".into()),
+                expires_in: Some(60),
+                scope: None,
+            },
+            vec!["openid".into(), "chatgpt.tokens.use.direct".into()],
+            "https://auth.openai.com".into(),
+            "issued-client".into(),
+            "host-1".into(),
+        );
+        assert_eq!(credential.access_token, "access");
+        assert_eq!(credential.refresh_token.as_deref(), Some("refresh"));
+        assert_eq!(credential.id_token.as_deref(), Some("id"));
+        assert_eq!(credential.client_id.as_deref(), Some("issued-client"));
+        assert_eq!(credential.ext_agent_host_id.as_deref(), Some("host-1"));
+        assert_eq!(
+            credential.issuer.as_deref(),
+            Some("https://auth.openai.com")
+        );
+        assert_eq!(
+            credential.scopes,
+            vec!["openid", "chatgpt.tokens.use.direct"]
+        );
+        assert!(credential.expires_at.is_some());
+        assert!(credential.saved_at.is_some());
     }
 
     #[test]
@@ -347,14 +414,10 @@ mod tests {
     }
 
     #[test]
-    fn the_id_token_claims_name_the_account() {
+    fn the_id_token_claims_supply_the_email_and_expiry() {
         let id_token = jwt(serde_json::json!({
             "exp": 2_000_000_000u64,
-            "email": "top@example.com",
-            "https://api.openai.com/auth": {
-                "chatgpt_account_id": "acct-1",
-                "chatgpt_plan_type": "pro"
-            }
+            "email": "top@example.com"
         }));
         let credential = ChatGptCredential::from_tokens(
             "access".into(),
@@ -362,21 +425,17 @@ mod tests {
             Some(id_token),
             None,
         );
-        assert_eq!(credential.account_id.as_deref(), Some("acct-1"));
         assert_eq!(credential.email.as_deref(), Some("top@example.com"));
-        assert_eq!(credential.plan.as_deref(), Some("pro"));
         assert_eq!(credential.expires_at, Some(2_000_000_000));
     }
 
     #[test]
     fn the_profile_claim_supplies_the_email_when_the_top_level_omits_it() {
         let token = jwt(serde_json::json!({
-            "https://api.openai.com/profile": { "email": "profile@example.com" },
-            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-2" }
+            "https://api.openai.com/profile": { "email": "profile@example.com" }
         }));
         let claims = claims_from_jwt(&token).expect("the payload parses");
         assert_eq!(claims.email.as_deref(), Some("profile@example.com"));
-        assert_eq!(claims.account_id.as_deref(), Some("acct-2"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Offline transport tests against a wiremock server standing in for
-//! both the ChatGPT backend (Responses, models) and the OAuth token
+//! both the OpenAI Responses API (Responses, models) and the OAuth token
 //! endpoint (refresh).
 
 use rhema_core::event::Event;
@@ -7,12 +7,8 @@ use rhema_core::message::{Content, Message, Role};
 use rhema_core::provider::{ModelProvider, ProviderError};
 use rhema_core::request::ChatParams;
 use rhema_provider::ModelListing;
-use rhema_provider_chatgpt::{
-    ChatGptCredential, ChatGptProvider, DEFAULT_API_BASE, MODELS_CLIENT_VERSION,
-};
-use wiremock::matchers::{
-    body_partial_json, body_string_contains, header, method, path, query_param,
-};
+use rhema_provider_chatgpt::{ChatGptCredential, ChatGptProvider, DEFAULT_API_BASE};
+use wiremock::matchers::{body_partial_json, body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// A credential whose access token is `access`; `expires_at` far in the
@@ -21,9 +17,14 @@ fn credential(access: &str, refresh: Option<&str>, expires_at: u64) -> String {
     ChatGptCredential {
         access_token: access.to_owned(),
         refresh_token: refresh.map(str::to_owned),
-        account_id: Some("acct-1".to_owned()),
-        email: None,
-        plan: Some("plus".to_owned()),
+        id_token: Some("id".to_owned()),
+        client_id: Some("oaiapp_1".to_owned()),
+        ext_agent_host_id: Some("urn:uuid:host".to_owned()),
+        issuer: Some("https://auth.openai.com".to_owned()),
+        subject: Some("subject-1".to_owned()),
+        email: Some("user@example.com".to_owned()),
+        scopes: vec!["chatgpt.tokens.use.direct".to_owned()],
+        saved_at: Some(1),
         expires_at: Some(expires_at),
     }
     .to_json()
@@ -33,7 +34,7 @@ fn credential(access: &str, refresh: Option<&str>, expires_at: u64) -> String {
 fn provider(server_uri: &str, credential: String) -> ChatGptProvider {
     ChatGptProvider::new(credential)
         .with_api_base(server_uri)
-        .with_token_url(format!("{server_uri}/oauth/token"))
+        .with_token_url(format!("{server_uri}/api/accounts/oauth/token"))
 }
 
 /// One complete SSE turn: a text delta, a reasoning delta, and the
@@ -53,13 +54,11 @@ fn sse_body() -> String {
 }
 
 #[tokio::test]
-async fn a_turn_streams_through_the_sse_decoder_with_the_backend_headers() {
+async fn a_turn_streams_through_the_sse_decoder_with_the_bearer() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/responses"))
         .and(header("Authorization", "Bearer access"))
-        .and(header("chatgpt-account-id", "acct-1"))
-        .and(header("originator", "rhema"))
         .and(header("accept", "text/event-stream"))
         .and(body_partial_json(serde_json::json!({
             "model": "gpt-5.1-codex",
@@ -189,11 +188,13 @@ async fn a_bare_access_token_is_accepted_and_sends_no_account_header() {
 async fn an_expired_token_refreshes_before_the_call() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/oauth/token"))
+        .and(path("/api/accounts/oauth/token"))
         .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("client_id=oaiapp_1"))
         .and(body_string_contains("refresh_token=refresh"))
+        .and(body_string_contains("resource=https%3A%2F%2Fapi.openai.com%2Fv1"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
-            r#"{"access_token":"fresh","refresh_token":"fresh-refresh","expires_in":3600}"#,
+            r#"{"access_token":"fresh","refresh_token":"fresh-refresh","expires_in":3600,"scope":"chatgpt.tokens.use.direct openid"}"#,
         ))
         .expect(1)
         .mount(&server)
@@ -228,7 +229,7 @@ async fn an_expired_token_refreshes_before_the_call() {
 async fn a_401_refreshes_and_retries_once() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/oauth/token"))
+        .and(path("/api/accounts/oauth/token"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string(r#"{"access_token":"fresh","expires_in":3600}"#),
@@ -383,13 +384,11 @@ async fn a_429_naming_retry_after_ms_becomes_a_rate_limit() {
 }
 
 #[tokio::test]
-async fn the_models_listing_reads_the_visible_rows() {
+async fn the_models_listing_reads_the_listed_rows() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/models"))
-        .and(query_param("client_version", MODELS_CLIENT_VERSION))
         .and(header("Authorization", "Bearer access"))
-        .and(header("chatgpt-account-id", "acct-1"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
             r#"{"models":[
                 {"slug":"gpt-5.1-codex","display_name":"GPT-5.1 Codex",
@@ -413,9 +412,8 @@ async fn the_models_listing_reads_the_visible_rows() {
 }
 
 #[test]
-fn the_defaults_name_the_codex_backend() {
-    assert_eq!(DEFAULT_API_BASE, "https://chatgpt.com/backend-api/codex");
-    assert_eq!(MODELS_CLIENT_VERSION, "0.167.0");
+fn the_defaults_name_the_openai_api() {
+    assert_eq!(DEFAULT_API_BASE, "https://api.openai.com/v1");
 }
 
 /// Records events as their debug strings; `Event` borrows, so this

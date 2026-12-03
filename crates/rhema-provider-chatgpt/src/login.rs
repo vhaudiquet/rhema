@@ -1,15 +1,22 @@
-//! The browser OAuth flow behind [`ChatGptLogin`]: the one way to turn a
-//! ChatGPT subscription into the credential
-//! [`crate::ChatGptProvider`] refreshes and drives the backend with.
+//! The browser OAuth flow behind [`ChatGptLogin`]: Sign in with
+//! ChatGPT (SIWC) for open-source clients, the documented way to use a
+//! ChatGPT plan from a locally hosted app.
 //!
-//! The flow is OpenAI's OAuth authorization-code grant with PKCE, run
-//! against the public client id of the Codex CLI, the registered
-//! client ChatGPT subscriptions authorize through. Steps: generate the
-//! PKCE verifier and state, bind a loopback callback listener on the
-//! registered port, show the user the authorization URL (and try to
-//! open it), wait for the browser's redirect, validate the state,
-//! exchange the code for tokens, and report the credential as one JSON
-//! string.
+//! The flow is OpenAI's authorization-code grant with PKCE. It captures
+//! the `client_id` OpenAI issues on the callback (the response redirects
+//! to `http://127.0.0.1:1455/auth/callback?code=…&client_id=…`), never
+//! sends `dynamic_agent_client` to the token endpoint, and saves that
+//! issued id with the tokens. The frontend passes one opaque
+//! `ext_agent_host_id` for the host and sends it on every authorization
+//! request; a later sign-in reuses the saved client id and ID token as
+//! `id_token_hint` and `login_hint`. The returned ID token is verified
+//! against the issuer's JWKS (RS256, issuer, audience, expiry, nonce)
+//! before its subject is trusted.
+//!
+//! Scope is read from the token response. `chatgpt.tokens.use.direct` is
+//! required: without it the account cannot use its plan through the
+//! Responses API, so the flow fails and names the missing permission
+//! instead of storing a credential that cannot call.
 //!
 //! Cancellation is dropping the task. The listener and any held
 //! callback close with it. The stable port ([`CALLBACK_PORT`], falling
@@ -21,6 +28,8 @@
 use std::time::Duration;
 
 use base64::Engine;
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use rand::Rng;
 use reqwest::Url;
 use sha2::{Digest, Sha256};
@@ -32,19 +41,33 @@ use rhema_provider::{InteractiveLogin, LoginInstruction, LoginSink, LoginUpdate}
 
 use crate::credential::ChatGptCredential;
 
-/// The public client id of the Codex CLI, the registered OAuth client
-/// ChatGPT subscriptions authorize through.
-pub const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+/// The client id a fresh registration starts with. OpenAI replaces it
+/// with an issued id on the callback; this value is never sent to the
+/// token endpoint or saved.
+pub const DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
 
 /// The issuer's origin.
 pub const DEFAULT_ISSUER: &str = "https://auth.openai.com";
 
 /// The issuer's token endpoint.
-pub const DEFAULT_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+pub const DEFAULT_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 
-/// The scopes the flow asks for: identity claims and an offline refresh
-/// token.
-pub const DEFAULT_SCOPE: &str = "openid profile email offline_access";
+/// The API the credential calls, sent as the OAuth `resource` on the
+/// authorization and token requests.
+pub const DEFAULT_RESOURCE: &str = "https://api.openai.com/v1";
+
+/// The scopes the flow asks for: identity claims, an offline refresh
+/// token, the resource permission, and the one that lets the account
+/// use its ChatGPT plan.
+pub const DEFAULT_SCOPE: &str =
+    "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+
+/// The app name the first registration shows the user. Sent only as
+/// `agent_name_hint` on a dynamic registration, never on reauth.
+pub const AGENT_NAME: &str = "rhema";
+
+/// The granted scope that allows plan usage through the Responses API.
+pub const DIRECT_SCOPE: &str = "chatgpt.tokens.use.direct";
 
 /// The loopback callback port the client's redirect allow-list names.
 pub const CALLBACK_PORT: u16 = 1455;
@@ -58,13 +81,52 @@ const CALLBACK_PATH: &str = "/auth/callback";
 /// How long the flow waits for the browser.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The OAuth authorization-code flow with PKCE, producing the JSON
+/// A fresh opaque host id for a host's first sign-in. The frontend
+/// stores it beside its own config and passes it back through
+/// [`ChatGptLogin::with_ext_agent_host_id`] on every later sign-in;
+/// OpenAI asks for one stable value per host, not one per credential.
+pub fn new_host_id() -> String {
+    use std::fmt::Write;
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    // RFC 4122 version 4, variant 1: the UUID the docs' credential
+    // record shows under `urn:uuid:...`.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let (a, rest) = bytes.split_at(4);
+    let (b, rest) = rest.split_at(2);
+    let (c, rest) = rest.split_at(2);
+    let (d, e) = rest.split_at(2);
+    let mut value = String::from("urn:uuid:");
+    let _ = write!(value, "{:02x}{:02x}{:02x}{:02x}", a[0], a[1], a[2], a[3]);
+    let _ = write!(value, "-{:02x}{:02x}", b[0], b[1]);
+    let _ = write!(value, "-{:02x}{:02x}", c[0], c[1]);
+    let _ = write!(value, "-{:02x}{:02x}", d[0], d[1]);
+    let _ = write!(
+        value,
+        "-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        e[0], e[1], e[2], e[3], e[4], e[5]
+    );
+    value
+}
+
+/// The SIWC authorization-code flow with PKCE, producing the JSON
 /// credential a [`crate::ChatGptProvider`] runs on.
 #[derive(Debug)]
 pub struct ChatGptLogin {
     issuer: String,
-    client_id: String,
+    /// The issued client id a saved credential carries, when this is a
+    /// re-authorization. `None` starts a fresh dynamic registration.
+    client_id: Option<String>,
     token_url: String,
+    jwks_url: String,
+    /// The stable host id sent on every authorization request. `None`
+    /// adopts the saved credential's id (an upgrade from per-credential
+    /// storage), then generates one for the caller to persist.
+    host_id: Option<String>,
+    /// A previously saved credential, for `id_token_hint`, `login_hint`,
+    /// and the client id the refresh and exchange must reuse.
+    saved: Option<ChatGptCredential>,
     /// `None` tries [`CALLBACK_PORT`] then
     /// [`CALLBACK_FALLBACK_PORT`]; `Some(0)` binds an ephemeral port.
     callback_port: Option<u16>,
@@ -74,12 +136,15 @@ pub struct ChatGptLogin {
 }
 
 impl ChatGptLogin {
-    /// A flow against [`DEFAULT_ISSUER`] with [`DEFAULT_CLIENT_ID`].
+    /// A flow against [`DEFAULT_ISSUER`], registering a fresh client.
     pub fn new() -> Self {
         Self {
             issuer: DEFAULT_ISSUER.to_owned(),
-            client_id: DEFAULT_CLIENT_ID.to_owned(),
+            client_id: None,
             token_url: DEFAULT_TOKEN_URL.to_owned(),
+            jwks_url: format!("{DEFAULT_ISSUER}/.well-known/jwks.json"),
+            host_id: None,
+            saved: None,
             callback_port: None,
             open_browser: true,
             timeout: DEFAULT_TIMEOUT,
@@ -87,22 +152,27 @@ impl ChatGptLogin {
         }
     }
 
-    /// Targets `issuer` instead of [`DEFAULT_ISSUER`] (trailing
-    /// slashes trimmed). The token endpoint follows the issuer unless
-    /// [`Self::with_token_url`] already named another. A test seam:
-    /// production code never calls this.
+    /// Targets `issuer` instead of [`DEFAULT_ISSUER`] (trailing slashes
+    /// trimmed). The token and JWKS endpoints follow the issuer unless
+    /// [`Self::with_token_url`] or [`Self::with_jwks_url`] named
+    /// another. A test seam: production code never calls this.
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
         self.issuer = issuer.into().trim_end_matches('/').to_owned();
         if self.token_url == DEFAULT_TOKEN_URL {
-            self.token_url = format!("{}/oauth/token", self.issuer);
+            self.token_url = format!("{}/api/accounts/oauth/token", self.issuer);
+        }
+        if self.jwks_url == format!("{DEFAULT_ISSUER}/.well-known/jwks.json") {
+            self.jwks_url = format!("{}/.well-known/jwks.json", self.issuer);
         }
         self
     }
 
-    /// Authorizes with `client_id` instead of [`DEFAULT_CLIENT_ID`]. A
-    /// test seam: production code never calls this.
+    /// Sends `client_id` as the issued client id, skipping the callback
+    /// dance that would capture it. A test seam: production code starts
+    /// from [`DYNAMIC_CLIENT_ID`] and reads the issued id off the
+    /// callback.
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
-        self.client_id = client_id.into();
+        self.client_id = Some(client_id.into());
         self
     }
 
@@ -110,6 +180,33 @@ impl ChatGptLogin {
     /// test seam: production code never calls this.
     pub fn with_token_url(mut self, token_url: impl Into<String>) -> Self {
         self.token_url = token_url.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// Verifies ID tokens against `jwks_url` instead of the issuer's
+    /// own JWKS. A test seam: production code never calls this.
+    pub fn with_jwks_url(mut self, jwks_url: impl Into<String>) -> Self {
+        self.jwks_url = jwks_url.into();
+        self
+    }
+
+    /// Sends `host_id` as `ext_agent_host_id`. The caller stores one
+    /// value for the host and passes it on every sign-in, whatever
+    /// credential the sign-in uses.
+    pub fn with_ext_agent_host_id(mut self, host_id: impl Into<String>) -> Self {
+        self.host_id = Some(host_id.into());
+        self
+    }
+
+    /// Re-authorizes a saved credential: its issued client id, host id,
+    /// ID token, and email drive the request, and its refresh token is
+    /// not needed here (the authorization code grant mints new tokens).
+    /// A credential without a token is ignored.
+    pub fn with_saved_credential(mut self, credential: impl AsRef<str>) -> Self {
+        let parsed = ChatGptCredential::parse(credential.as_ref());
+        if !parsed.access_token.is_empty() {
+            self.saved = Some(parsed);
+        }
         self
     }
 
@@ -158,12 +255,17 @@ impl ChatGptLogin {
         }
     }
 
-    /// Exchanges an authorization code for the credential.
+    /// Exchanges an authorization code for the credential. The ID token
+    /// is verified before its subject is trusted, and the granted scopes
+    /// must include [`DIRECT_SCOPE`].
     async fn exchange(
         &self,
         code: &str,
         redirect_uri: &str,
         verifier: &str,
+        client_id: &str,
+        host_id: &str,
+        nonce: &str,
     ) -> Result<ChatGptCredential, ProviderError> {
         let response = self
             .http
@@ -171,10 +273,11 @@ impl ChatGptLogin {
             .header(reqwest::header::ACCEPT, "application/json")
             .form(&[
                 ("grant_type", "authorization_code"),
-                ("client_id", self.client_id.as_str()),
+                ("client_id", client_id),
                 ("code", code),
                 ("redirect_uri", redirect_uri),
                 ("code_verifier", verifier),
+                ("resource", DEFAULT_RESOURCE),
             ])
             // A bounded exchange, not a stream.
             .timeout(Duration::from_secs(20))
@@ -197,12 +300,48 @@ impl ChatGptLogin {
                 status: None,
             });
         }
-        Ok(ChatGptCredential::from_tokens(
-            parsed.access_token,
-            parsed.refresh_token,
-            parsed.id_token,
-            parsed.expires_in,
-        ))
+        let Some(id_token) = parsed.id_token.clone() else {
+            return Err(ProviderError::Api {
+                message: "the ChatGPT token response carries no ID token".to_owned(),
+                status: None,
+            });
+        };
+        let scopes: Vec<String> = parsed
+            .scope
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if !scopes.iter().any(|scope| scope == DIRECT_SCOPE) {
+            return Err(ProviderError::Api {
+                message: format!(
+                    "ChatGPT plan usage is not enabled for this account: the token \
+                     lacks the {DIRECT_SCOPE} permission. Enable plan usage for this \
+                     app, or use an API-key provider for API billing."
+                ),
+                status: None,
+            });
+        }
+        let claims = validate_id_token(
+            &self.http,
+            &self.jwks_url,
+            &id_token,
+            &self.issuer,
+            client_id,
+            nonce,
+        )
+        .await?;
+        let mut credential = ChatGptCredential::from_exchange(
+            parsed,
+            scopes,
+            self.issuer.clone(),
+            client_id.to_owned(),
+            host_id.to_owned(),
+        );
+        credential.subject = Some(claims.sub);
+        credential.email = credential.email.or(claims.email);
+        Ok(credential)
     }
 
     /// The flow proper; every failure is one `Failed` update.
@@ -212,16 +351,33 @@ impl ChatGptLogin {
             .local_addr()
             .map_err(|err| format!("cannot read the callback address: {err}"))?
             .port();
-        let redirect_uri = format!("http://localhost:{port}{CALLBACK_PATH}");
+        let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let pkce = Pkce::generate();
         let state = random_token();
-        let url = authorize_url(
-            &self.issuer,
-            &self.client_id,
-            &redirect_uri,
-            &pkce.challenge,
-            &state,
-        )?;
+        let nonce = random_token();
+        let saved = self.saved.as_ref();
+        let expected_client_id = self
+            .client_id
+            .clone()
+            .or_else(|| saved.and_then(|credential| credential.client_id.clone()));
+        let host_id = self
+            .host_id
+            .clone()
+            .or_else(|| saved.and_then(|credential| credential.ext_agent_host_id.clone()))
+            .unwrap_or_else(new_host_id);
+        let request_client_id = expected_client_id
+            .clone()
+            .unwrap_or_else(|| DYNAMIC_CLIENT_ID.to_owned());
+        let url = authorize_url(Authorization {
+            issuer: &self.issuer,
+            client_id: &request_client_id,
+            redirect_uri: &redirect_uri,
+            challenge: &pkce.challenge,
+            state: &state,
+            nonce: &nonce,
+            host_id: &host_id,
+            saved,
+        })?;
         sink.update(LoginUpdate::Instruct(LoginInstruction {
             text: format!(
                 "open this URL in a browser and sign in with ChatGPT. If the \
@@ -238,13 +394,61 @@ impl ChatGptLogin {
             "waiting for the browser to finish signing in".to_owned(),
         ));
 
-        let (code, mut callback) =
-            tokio::time::timeout(self.timeout, wait_for_callback(listener, &state))
-                .await
-                .map_err(|_| "the sign-in timed out before the browser returned".to_owned())??;
+        let (code, callback_client_id, mut callback) = tokio::time::timeout(
+            self.timeout,
+            wait_for_callback(listener, &state, expected_client_id.as_deref()),
+        )
+        .await
+        .map_err(|_| "the sign-in timed out before the browser returned".to_owned())??;
 
-        match self.exchange(&code, &redirect_uri, &pkce.verifier).await {
+        let issued_client_id = expected_client_id.or(callback_client_id).ok_or_else(|| {
+            "the ChatGPT callback carried no client_id; the sign-in cannot be \
+                 bound to an issued client"
+                .to_owned()
+        })?;
+        if issued_client_id == DYNAMIC_CLIENT_ID {
+            respond(
+                &mut callback,
+                500,
+                "Sign-in failed",
+                "OpenAI did not issue a client id for this registration.",
+            )
+            .await;
+            return Err(
+                "the ChatGPT callback returned the dynamic placeholder instead of an issued \
+                 client id"
+                    .to_owned(),
+            );
+        }
+        match self
+            .exchange(
+                &code,
+                &redirect_uri,
+                &pkce.verifier,
+                &issued_client_id,
+                &host_id,
+                &nonce,
+            )
+            .await
+        {
             Ok(credential) => {
+                // A returning sign-in must land on the same account the
+                // saved registration belongs to.
+                if let Some(saved_subject) = saved.and_then(|saved| saved.subject.as_deref())
+                    && credential.subject.as_deref() != Some(saved_subject)
+                {
+                    respond(
+                        &mut callback,
+                        500,
+                        "Sign-in failed",
+                        "The signed-in ChatGPT account does not match the saved sign-in.",
+                    )
+                    .await;
+                    return Err(
+                        "the ChatGPT ID token names a different account than the saved sign-in"
+                            .to_owned(),
+                    );
+                }
                 respond(
                     &mut callback,
                     200,
@@ -323,35 +527,172 @@ pub(crate) fn random_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Builds the authorization URL.
-fn authorize_url(
+/// The claims of the ID token this flow trusts. `jsonwebtoken` checks
+/// the signature, issuer, audience, and expiry; this type carries the
+/// subject and the display email.
+#[derive(Debug, serde::Deserialize)]
+struct IdClaims {
+    /// The account identity, stable across sign-ins.
+    sub: String,
+    /// The account email, when the issuer includes it.
+    #[serde(default)]
+    email: Option<String>,
+    /// The per-attempt nonce the authorization request carried.
+    #[serde(default)]
+    nonce: Option<String>,
+}
+
+/// Verifies an ID token against the issuer's JWKS.
+///
+/// The signature is RS256 (`alg` must say so; `alg: none` and HMAC
+/// confusion are rejected before a key is chosen), and the token must
+/// name the issuer and the issued client id as its audience, be
+/// unexpired, and carry a `sub`. A one-minute leeway covers clock skew
+/// between this host and the issuer.
+async fn validate_id_token(
+    http: &reqwest::Client,
+    jwks_url: &str,
+    token: &str,
     issuer: &str,
-    client_id: &str,
-    redirect_uri: &str,
-    challenge: &str,
-    state: &str,
-) -> Result<String, String> {
-    let endpoint = format!("{}/oauth/authorize", issuer.trim_end_matches('/'));
+    audience: &str,
+    expected_nonce: &str,
+) -> Result<IdClaims, ProviderError> {
+    let response = http
+        .get(jwks_url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(network_error)?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(api_error(status, &text));
+    }
+    let jwks: JwkSet = serde_json::from_str(&text).map_err(|err| ProviderError::Api {
+        message: format!("malformed ChatGPT JWKS: {err}"),
+        status: None,
+    })?;
+    let header = jsonwebtoken::decode_header(token).map_err(|err| ProviderError::Api {
+        message: format!("the ChatGPT ID token has no readable header: {err}"),
+        status: None,
+    })?;
+    if header.alg != Algorithm::RS256 {
+        return Err(ProviderError::Api {
+            message: format!(
+                "the ChatGPT ID token names {:?}; only RS256 is accepted",
+                header.alg
+            ),
+            status: None,
+        });
+    }
+    let Some(kid) = header.kid else {
+        return Err(ProviderError::Api {
+            message: "the ChatGPT ID token names no signing key".to_owned(),
+            status: None,
+        });
+    };
+    let Some(jwk) = jwks.find(&kid) else {
+        return Err(ProviderError::Api {
+            message: format!("the ChatGPT JWKS has no key {kid}"),
+            status: None,
+        });
+    };
+    let key = DecodingKey::from_jwk(jwk).map_err(|err| ProviderError::Api {
+        message: format!("the ChatGPT JWKS key {kid} is unusable: {err}"),
+        status: None,
+    })?;
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&[issuer]);
+    validation.set_audience(&[audience]);
+    validation.leeway = 60;
+    let data = jsonwebtoken::decode::<IdClaims>(token, &key, &validation).map_err(|err| {
+        ProviderError::Api {
+            message: format!("the ChatGPT ID token failed verification: {err}"),
+            status: None,
+        }
+    })?;
+    if data.claims.nonce.as_deref() != Some(expected_nonce) {
+        return Err(ProviderError::Api {
+            message: "the ChatGPT ID token did not echo this sign-in's nonce".to_owned(),
+            status: None,
+        });
+    }
+    if data.claims.sub.trim().is_empty() {
+        return Err(ProviderError::Api {
+            message: "the ChatGPT ID token carries no subject".to_owned(),
+            status: None,
+        });
+    }
+    Ok(data.claims)
+}
+
+/// Everything one authorization request carries.
+struct Authorization<'a> {
+    issuer: &'a str,
+    client_id: &'a str,
+    redirect_uri: &'a str,
+    challenge: &'a str,
+    state: &'a str,
+    nonce: &'a str,
+    host_id: &'a str,
+    saved: Option<&'a ChatGptCredential>,
+}
+
+/// Builds the authorization URL. A saved credential adds the
+/// re-authorization hints; the client id is the issued one when known
+/// and the dynamic placeholder otherwise.
+fn authorize_url(request: Authorization<'_>) -> Result<String, String> {
+    let Authorization {
+        issuer,
+        client_id,
+        redirect_uri,
+        challenge,
+        state,
+        nonce,
+        host_id,
+        saved,
+    } = request;
+    let endpoint = format!("{}/api/accounts/authorize", issuer.trim_end_matches('/'));
     let mut url = Url::parse(&endpoint)
         .map_err(|err| format!("invalid ChatGPT authorization endpoint {endpoint}: {err}"))?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", client_id)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("scope", DEFAULT_SCOPE)
-        .append_pair("code_challenge", challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
-        .append_pair("id_token_add_organizations", "true");
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("scope", DEFAULT_SCOPE)
+            .append_pair("resource", DEFAULT_RESOURCE)
+            .append_pair("code_challenge", challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", state)
+            .append_pair("nonce", nonce)
+            .append_pair("ext_agent_host_id", host_id);
+        if client_id == DYNAMIC_CLIENT_ID {
+            pairs.append_pair("agent_name_hint", AGENT_NAME);
+        }
+        // The hints belong to an issued client id; a dynamic
+        // registration starts a new account binding.
+        if let Some(saved) = saved.filter(|_| client_id != DYNAMIC_CLIENT_ID) {
+            if let Some(id_token) = saved.id_token.as_deref() {
+                pairs.append_pair("id_token_hint", id_token);
+            }
+            if let Some(email) = saved.email.as_deref() {
+                pairs.append_pair("login_hint", email);
+            }
+        }
+    }
     Ok(url.into())
 }
 
 /// Waits for the browser's callback, ignoring unrelated requests (a
-/// favicon fetch, say).
+/// favicon fetch, say). Returns the code, the issued client id the
+/// redirect named when it names one, and the connection to answer.
 async fn wait_for_callback(
     listener: TcpListener,
     expected_state: &str,
-) -> Result<(String, TcpStream), String> {
+    expected_client_id: Option<&str>,
+) -> Result<(String, Option<String>, TcpStream), String> {
     loop {
         let (mut stream, _) = listener
             .accept()
@@ -427,7 +768,26 @@ async fn wait_for_callback(
             .await;
             return Err("the OAuth callback carried no authorization code".to_owned());
         };
-        return Ok((code.clone(), stream));
+        let callback_client_id = params
+            .get("client_id")
+            .filter(|client_id| !client_id.is_empty())
+            .cloned();
+        if let (Some(expected), Some(callback)) =
+            (expected_client_id, callback_client_id.as_deref())
+            && callback != expected
+        {
+            respond(
+                &mut stream,
+                400,
+                "Sign-in rejected",
+                "The callback named a different OAuth client than the saved sign-in.",
+            )
+            .await;
+            return Err(format!(
+                "the ChatGPT callback named client {callback}, not the saved {expected}"
+            ));
+        }
+        return Ok((code.clone(), callback_client_id, stream));
     }
 }
 
@@ -646,26 +1006,36 @@ mod tests {
     }
 
     #[test]
-    fn the_authorization_url_carries_pkce_state_and_the_callback() {
-        let url = authorize_url(
-            "https://auth.openai.com/",
-            "client",
-            "http://localhost:1455/auth/callback",
-            "challenge",
-            "state",
-        )
+    fn the_authorization_url_carries_pkce_state_nonce_and_the_host() {
+        let url = authorize_url(Authorization {
+            issuer: "https://auth.openai.com/",
+            client_id: DYNAMIC_CLIENT_ID,
+            redirect_uri: "http://127.0.0.1:1455/auth/callback",
+            challenge: "challenge",
+            state: "state",
+            nonce: "nonce",
+            host_id: "urn:uuid:host",
+            saved: None,
+        })
         .expect("the URL parses");
         let parsed = Url::parse(&url).expect("the URL round-trips");
-        assert_eq!(parsed.path(), "/oauth/authorize");
+        assert_eq!(parsed.path(), "/api/accounts/authorize");
         let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
         assert_eq!(
             params.get("response_type").map(String::as_str),
             Some("code")
         );
-        assert_eq!(params.get("client_id").map(String::as_str), Some("client"));
+        assert_eq!(
+            params.get("client_id").map(String::as_str),
+            Some(DYNAMIC_CLIENT_ID)
+        );
+        assert_eq!(
+            params.get("agent_name_hint").map(String::as_str),
+            Some(AGENT_NAME)
+        );
         assert_eq!(
             params.get("redirect_uri").map(String::as_str),
-            Some("http://localhost:1455/auth/callback")
+            Some("http://127.0.0.1:1455/auth/callback")
         );
         assert_eq!(
             params.get("code_challenge").map(String::as_str),
@@ -676,11 +1046,61 @@ mod tests {
             Some("S256")
         );
         assert_eq!(params.get("state").map(String::as_str), Some("state"));
-        assert_eq!(
-            params.get("id_token_add_organizations").map(String::as_str),
-            Some("true")
-        );
+        assert_eq!(params.get("nonce").map(String::as_str), Some("nonce"));
         assert_eq!(params.get("scope").map(String::as_str), Some(DEFAULT_SCOPE));
+        assert_eq!(
+            params.get("resource").map(String::as_str),
+            Some(DEFAULT_RESOURCE)
+        );
+        assert_eq!(
+            params.get("ext_agent_host_id").map(String::as_str),
+            Some("urn:uuid:host")
+        );
+    }
+
+    #[test]
+    fn a_saved_credential_turns_the_url_into_a_reauth_request() {
+        let saved = ChatGptCredential {
+            access_token: "access".into(),
+            id_token: Some("old-id".into()),
+            email: Some("user@example.com".into()),
+            client_id: Some("oaiapp_1".into()),
+            ext_agent_host_id: Some("urn:uuid:host".into()),
+            ..ChatGptCredential::default()
+        };
+        let url = authorize_url(Authorization {
+            issuer: "https://auth.openai.com",
+            client_id: "oaiapp_1",
+            redirect_uri: "http://127.0.0.1:1455/auth/callback",
+            challenge: "challenge",
+            state: "state",
+            nonce: "nonce",
+            host_id: "urn:uuid:host",
+            saved: Some(&saved),
+        })
+        .expect("the URL parses");
+        let params: std::collections::HashMap<_, _> = Url::parse(&url)
+            .expect("the URL round-trips")
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert_eq!(
+            params.get("id_token_hint").map(String::as_str),
+            Some("old-id")
+        );
+        assert_eq!(
+            params.get("login_hint").map(String::as_str),
+            Some("user@example.com")
+        );
+        assert_eq!(params.get("agent_name_hint"), None);
+    }
+
+    #[test]
+    fn a_host_id_is_a_uuid_urn() {
+        let host = new_host_id();
+        assert!(host.starts_with("urn:uuid:"), "{host}");
+        assert_eq!(host.len(), "urn:uuid:".len() + 36);
+        assert_ne!(host, new_host_id());
     }
 
     #[test]

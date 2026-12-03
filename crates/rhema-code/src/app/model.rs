@@ -192,6 +192,19 @@ impl App {
                         Backend::Copilot { api_key: token }
                     }
                     Some(crate::screens::LoginProvider::ChatGpt) => {
+                        // One host id for the machine: the first
+                        // completed sign-in writes it beside the other
+                        // frontend settings, and every later sign-in
+                        // passes it back. A credential's copy only seeds
+                        // a document that predates this field.
+                        if self.config.chatgpt_host_id.is_none()
+                            && let Some(host_id) =
+                                rhema_provider_chatgpt::ChatGptCredential::parse(&token)
+                                    .ext_agent_host_id
+                        {
+                            self.config.chatgpt_host_id = Some(host_id);
+                            self.save_config();
+                        }
                         Backend::ChatGpt { credential: token }
                     }
                     _ => return Vec::new(),
