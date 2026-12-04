@@ -529,11 +529,13 @@ fn search_spec() -> ToolSpec {
          stale records are marked STALE, so weigh them accordingly. Matching is \
          by meaning when a vector index is configured, so a phrase or a question \
          in your own words works; without one it matches keywords, where rarer \
-         terms weigh more. Exact identifiers (paths, variable names, record ids) \
-         always count, so pass them verbatim. The reply's first line names the \
-         ranker that answered, and why it fell back to keywords if it did. An \
-         empty query returns the most recent records. Search here before saving \
-         so corrections supersede instead of duplicating.",
+         terms weigh more. A query that is a record id, or a token that appears \
+         in exactly one visible record, puts that record first whatever its \
+         cosine, so pass identifiers verbatim; a token several records share \
+         does not. The reply's first line names the ranker that answered, and \
+         why it fell back to keywords if it did. An empty query returns the \
+         most recent records. Search here before saving so corrections \
+         supersede instead of duplicating.",
         json!({
             "type": "object",
             "properties": {

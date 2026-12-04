@@ -1,5 +1,12 @@
 //! The ranking policy: cosine over stored vectors, keyword when the
 //! index is not ready, a hard deadline on the query embedding.
+//!
+//! One rule sits ahead of the score: a query that is a record id, or a
+//! token that appears in exactly one visible record, puts that record
+//! first whatever its cosine. An identifier carries no topic, so its
+//! vector is noise; the exact match is the only signal it has. The rule
+//! fires only on a unique hit, so a record that shares no word with the
+//! query still wins on meaning.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -9,6 +16,7 @@ use std::time::Duration;
 use rhema_embedding::{EmbedRole, EmbeddingProvider, ModelId};
 use rhema_memory::{
     KeywordRanker, MemoryQuery, MemoryRecord, MemoryStore, RankMode, Ranked, Ranker, Ranking,
+    STOPWORDS,
 };
 
 use crate::bridge::Bridge;
@@ -297,6 +305,7 @@ impl Ranker for SemanticRanker {
         if query.text.trim().is_empty() {
             return KeywordRanker.rank(candidates, query);
         }
+        let exact = exact_hit(&candidates, &query.text);
         let mut vector = match self.query_vector(&query.text) {
             Ok(vector) => vector,
             Err(reason) => return fallback(candidates, query, reason),
@@ -310,6 +319,7 @@ impl Ranker for SemanticRanker {
             drop(state);
             return fallback(candidates, query, "the index is still warming");
         }
+        let exact_id = exact.as_deref();
         let scored: Vec<(f32, bool, MemoryRecord)> = candidates
             .into_iter()
             .filter_map(|record| {
@@ -317,11 +327,16 @@ impl Ranker for SemanticRanker {
                     .index
                     .get(&record.id)
                     .map_or(0.0, |entry| dot(&vector, &entry.vector));
-                (score > 0.0).then_some((score, record.status.is_dead(), record))
+                // An exact hit stays even at a zero or negative cosine:
+                // the vector has nothing to say about an identifier, and
+                // dropping it would make the one reliable signal the
+                // only one that cannot answer.
+                let keep = score > 0.0 || exact_id == Some(record.id.as_str());
+                keep.then_some((score, record.status.is_dead(), record))
             })
             .collect();
         drop(state);
-        finish(scored, query.limit)
+        finish(scored, query.limit, exact_id)
     }
 
     fn observe(&self, records: &[MemoryRecord]) {
@@ -406,9 +421,10 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 /// The tail every ranker owes: dead below live, then score, then
 /// recency, then id, truncated to the limit.
-fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Ranking {
+fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32, exact: Option<&str>) -> Ranking {
     scored.sort_by(|a, b| {
         a.1.cmp(&b.1)
+            .then_with(|| is_exact(&b.2, exact).cmp(&is_exact(&a.2, exact)))
             .then_with(|| b.0.total_cmp(&a.0))
             .then_with(|| b.2.updated_at.cmp(&a.2.updated_at))
             .then_with(|| b.2.id.cmp(&a.2.id))
@@ -426,9 +442,128 @@ fn finish(mut scored: Vec<(f32, bool, MemoryRecord)>, limit: u32) -> Ranking {
     }
 }
 
+fn is_exact(record: &MemoryRecord, exact: Option<&str>) -> bool {
+    exact.is_some_and(|id| record.id == id)
+}
+
+/// The record an exact query names: the id itself, or the one visible
+/// record containing a token the query repeats. `None` unless exactly
+/// one record answers, so an ambiguous token leaves the order to the
+/// vectors.
+fn exact_hit(candidates: &[MemoryRecord], text: &str) -> Option<String> {
+    let query = text.trim();
+    if query.is_empty() {
+        return None;
+    }
+    if let Some(record) = candidates.iter().find(|record| record.id == query) {
+        return Some(record.id.clone());
+    }
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .filter(|token| token.chars().count() >= 3 && !STOPWORDS.contains(token))
+        .map(str::to_owned)
+        .collect();
+    for token in tokens {
+        let mut hits = candidates.iter().filter(|record| mentions(record, &token));
+        let Some(first) = hits.next() else {
+            continue;
+        };
+        if hits.next().is_none() {
+            return Some(first.id.clone());
+        }
+    }
+    None
+}
+
+/// Presence only, in body, tags, or subject. The id is compared by
+/// equality above, never by substring: an id is a name, not prose.
+fn mentions(record: &MemoryRecord, token: &str) -> bool {
+    record
+        .tags
+        .iter()
+        .any(|tag| tag.to_lowercase().contains(token))
+        || record.body.to_lowercase().contains(token)
+        || record
+            .subject
+            .as_deref()
+            .is_some_and(|subject| subject.to_lowercase().contains(token))
+}
+
 /// The keyword order, labeled with why vectors did not answer.
 fn fallback(candidates: Vec<MemoryRecord>, query: &MemoryQuery, reason: &'static str) -> Ranking {
     let mut ranking = KeywordRanker.rank(candidates, query);
     ranking.mode = RankMode::Fallback(reason);
     ranking
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rhema_memory::{Decay, Scope, Source, Status};
+
+    fn record(id: &str, body: &str) -> MemoryRecord {
+        MemoryRecord {
+            id: id.to_owned(),
+            scope: Scope::Global,
+            tags: Vec::new(),
+            body: body.to_owned(),
+            created_at: 0,
+            updated_at: 1,
+            valid_from: 0,
+            valid_until: None,
+            decay: Decay::Permanent,
+            source: Source::default(),
+            subject: None,
+            status: Status::Active,
+            verified_at: None,
+            verify_hint: None,
+        }
+    }
+
+    #[test]
+    fn a_record_id_is_an_exact_hit() {
+        let records = [
+            record("20261124T231045-00000001", "a deploy note"),
+            record("20261124T240000-00000002", "another note"),
+        ];
+        assert_eq!(
+            exact_hit(&records, " 20261124T231045-00000001 "),
+            Some("20261124T231045-00000001".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_token_in_exactly_one_record_is_an_exact_hit() {
+        let records = [
+            record("a", "the ci failed on llvm-profdata"),
+            record("b", "the clang toolchain"),
+        ];
+        assert_eq!(
+            exact_hit(&records, "llvm-profdata clang CPython build"),
+            Some("a".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_token_in_two_records_leaves_the_order_to_vectors() {
+        let records = [
+            record("a", "bought the house in Toulouse"),
+            record("b", "looking in Toulouse again"),
+        ];
+        assert_eq!(exact_hit(&records, "Toulouse"), None);
+    }
+
+    #[test]
+    fn a_stopword_is_never_an_exact_hit() {
+        let records = [record("a", "the only record"), record("b", "another")];
+        assert_eq!(exact_hit(&records, "the"), None);
+    }
+
+    #[test]
+    fn an_unknown_token_does_not_stop_the_scan() {
+        // "what" hits nothing; "orcaslicer" hits one record.
+        let records = [record("a", "orcaslicer ci"), record("b", "other")];
+        assert_eq!(exact_hit(&records, "what orcaslicer"), Some("a".to_owned()));
+    }
 }

@@ -102,6 +102,27 @@ fn ids(records: &[MemoryRecord]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_record_id_finds_the_record_its_body_cannot() {
+    let dir = TempDir::new().unwrap();
+    let provider: Arc<ScriptEmbedder> = Arc::new(ScriptEmbedder);
+    let (ranker, store) = open(&dir, provider.clone());
+    let target = store
+        .put(MemoryDraft::new(Scope::Global, "the deploy note"))
+        .unwrap();
+    store
+        .put(MemoryDraft::new(Scope::Global, "the git account"))
+        .unwrap();
+    ranker.refresh(&store).unwrap();
+    warm(&ranker, &*provider).await;
+
+    // No word of the body relates to the query, and a cosine over the id
+    // is noise. The exact id is the only signal, and it must be enough.
+    let found = store.search_ranked(MemoryQuery::new(&target.id)).unwrap();
+    assert_eq!(found.mode, rhema_memory::RankMode::Semantic);
+    assert_eq!(found.records[0].record.id, target.id);
+}
+
+#[tokio::test]
 async fn a_warm_index_finds_a_record_with_no_shared_word() {
     let dir = TempDir::new().unwrap();
     let provider: Arc<ScriptEmbedder> = Arc::new(ScriptEmbedder);

@@ -209,7 +209,10 @@ two meet in one place, inside `rhema-memory-semantic`.
 
 The ranker owns a dedicated thread with a current-thread tokio runtime,
 a bounded request channel, and a query cache. `rank` sends the query
-text and waits at most `query_budget_ms` (default 250). Three outcomes:
+text and waits at most `query_budget_ms` (default 1000). One gateway
+measured 367 and 399 ms at p50, so a 250 ms deadline fell back on every
+cold first call of a session; 1000 clears that with room for a slow
+day. Three outcomes:
 
 - the vector arrives in time: score by cosine;
 - it does not: return the keyword ranker's order for this call, and let
@@ -218,6 +221,17 @@ text and waits at most `query_budget_ms` (default 250). Three outcomes:
 - the provider errors: cache the failure for `error_ttl_s` (default 30)
   and use the keyword ranker, so a dead endpoint is paid once, not on
   every search.
+
+Ahead of the score sits one exact rule: a query that is a record id, or
+a token that appears in exactly one visible record, puts that record
+first whatever its cosine. An identifier has no topic, so its vector is
+noise, and the id is not in `embed_text` (body, tags, subject), which
+makes an id query otherwise impossible. The rule fires only when the
+hit is unique, so a record sharing no word with the query still wins on
+meaning; that is why this is not the lexical fusion §6 rejects.
+
+The fallback is never silent: `Ranking` carries the mode, and the tool
+reply opens with the ranker that answered and why it fell back.
 
 An empty query never embeds. `find_conflicts` and the review sweep pass
 empty text and must not pay for a vector.
@@ -336,9 +350,10 @@ provider.
 2. `bge-m3` needs no prefixes; e5 and nomic do. `revision` keeps a
    config change safe, but the settings card has to show the prefixes,
    or a local model underperforms with no visible cause.
-3. The keyword ranker just changed. If the six-query rerun leaves no
-   residual beyond synonymy, §6 waits and the index is a cost without a
-   demonstration.
+3. Closed by measurement: the six-query rerun's residual is not only
+   synonymy. Exact-token recall is missing on its own (a bare identifier
+   carries no topic), which the exact rule above answers without fusing
+   scores. §6 waits.
 4. Index format versioning: `RMEMIDX1` is enough while one code path
    writes it. A second writer (another process on the memory root) needs
    a lock or a generation number.
@@ -368,7 +383,8 @@ provider.
    `ranked by keywords (the query embedding did not arrive in time)`)
    and every record carries `rel`, a cosine under vectors and the
    matched-term fraction under keywords.
-7. The tool description now describes meaning search instead of BM25.
+7. The tool description now describes meaning search instead of BM25,
+   and the exact rule its second clause claims is implemented.
 8. Next: a benchmark route over a fixture query set (rank, score, mode,
    latency), then multi-vector records (subject + tags + first line,
    bodies chunked at paragraph boundaries, max-pooled, with the chunker
