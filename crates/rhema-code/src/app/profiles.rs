@@ -184,6 +184,22 @@ impl App {
             mcp.reprobe();
         }
         self.mcp = mcp;
+        // The strip follows bash: a switch from a sandbox to local
+        // (or back) must not leave the previous session's view in
+        // place. Replacing the handle drops its stream before the new
+        // one seeds, so a job from the old backend cannot linger.
+        self.respawn_jobs();
+    }
+
+    /// Restarts the jobs view over the current sandbox: a host event
+    /// stream for local, a sandbox listing for a remote assembly, and
+    /// nothing for a kind that cannot observe its backend. The shell
+    /// tag does not move here; [`Self::adopt_conversation`] owns that.
+    fn respawn_jobs(&mut self) {
+        self.jobs = match &self.sandboxed {
+            None => crate::jobs::JobsHandle::spawn(self.jobs_tag.clone()),
+            Some(assembled) => assembled.spawn_jobs_handle(&self.jobs_tag),
+        };
     }
 
     /// Rebuilds the running agent carrying the conversation over, the

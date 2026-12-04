@@ -4165,6 +4165,26 @@ fn offered(docker: bool, lxd: bool, ecrou: bool, ssh: bool) -> crate::sandbox::S
     }
 }
 
+/// A started docker assembly, the shape a switch leaves on the app.
+fn assembled_docker() -> crate::sandbox::Sandboxed {
+    crate::sandbox::Sandboxed {
+        choice: SandboxChoice::Docker,
+        target: "rhema-sandbox-proj".to_owned(),
+        label: "rhema-sandbox-proj".to_owned(),
+        tools: std::sync::Arc::new(rhema_host_agent::ShellTools::new("/workspace")),
+        workspace: "/workspace".to_owned(),
+        skills: Vec::new(),
+        instance_lock: None,
+        managed: None,
+        shared: None,
+        mcp: crate::mcp_config::McpStore::local(None, &std::collections::BTreeSet::new()),
+        session: Default::default(),
+        sandbox: None,
+        remote: None,
+        remote_session: Default::default(),
+    }
+}
+
 #[test]
 fn startup_sandbox_prefers_the_stored_kind_while_it_is_offered() {
     let config = Config {
@@ -4376,6 +4396,62 @@ fn choosing_a_sandbox_stores_the_kind_notes_the_workspace_and_rebuilds() {
         Some("local"),
         "the workspace remembers the kind"
     );
+}
+
+#[test]
+fn switching_to_local_restarts_the_jobs_view() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.jobs_tag = "0000000000000001-00".to_owned();
+    // A view left over from the sandbox: it still holds a job the
+    // run on the host cannot see. Switching to local must replace
+    // it, not leave the sandbox's strip under a local shell.
+    let stale = crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
+        row: rhema_bash::jobs::JobRow {
+            id: "abc".to_owned(),
+            status: "running".to_owned(),
+            exit_code: None,
+            command: "npm run dev".to_owned(),
+            session: Some("s1".to_owned()),
+            started_at: None,
+        },
+        age: std::time::Duration::from_secs(65),
+    }]);
+    let stale_tag = stale.tag().to_owned();
+    h.app.jobs = Some(stale);
+    h.app.sandboxed = Some(assembled_docker());
+    h.app.sandbox_offered = offered(true, true, false, false);
+    let effects = h.app.choose_sandbox(SandboxChoice::Local);
+    assert!(effects.is_empty(), "local rebuilds inline: {effects:?}");
+    assert!(
+        h.app
+            .jobs
+            .as_ref()
+            .is_none_or(|jobs| jobs.tag() != stale_tag),
+        "the old sandbox's handle must be replaced"
+    );
+    assert!(h.app.job_entries().is_empty());
+}
+
+#[test]
+fn moving_to_a_sandbox_drops_the_host_jobs_view() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.jobs = Some(crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
+        row: rhema_bash::jobs::JobRow {
+            id: "abc".to_owned(),
+            status: "running".to_owned(),
+            exit_code: None,
+            command: "npm run dev".to_owned(),
+            session: Some("s1".to_owned()),
+            started_at: None,
+        },
+        age: std::time::Duration::from_secs(65),
+    }]));
+    h.app.replace_sandboxed(Some(assembled_docker()));
+    assert!(
+        h.app.jobs.is_none(),
+        "docker keeps no host stream: its jobs need their own view"
+    );
+    assert!(h.app.job_entries().is_empty());
 }
 
 #[test]
