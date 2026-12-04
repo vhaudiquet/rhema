@@ -162,20 +162,8 @@ pub(crate) fn visible(
 /// ranks. The stores call this; a ranker swap replaces the scoring and
 /// inherits the rules unchanged, so it can change *which* visible records
 /// answer a query but never *whether* a record is visible at all.
-pub(crate) fn select(
-    records: Vec<MemoryRecord>,
-    query: &MemoryQuery,
-    now: u64,
-    ranker: &dyn Ranker,
-) -> Vec<MemoryRecord> {
-    select_ranked(records, query, now, ranker)
-        .records
-        .into_iter()
-        .map(|ranked| ranked.record)
-        .collect()
-}
-
-/// [`select`], keeping the scores and naming the ranker that answered.
+/// The visibility rules, then the ranker: the reply keeps the scores and
+/// names the ranker that answered.
 pub(crate) fn select_ranked(
     records: Vec<MemoryRecord>,
     query: &MemoryQuery,
@@ -405,10 +393,6 @@ mod tests {
             .collect()
     }
 
-    fn ids_of(records: Vec<MemoryRecord>) -> Vec<String> {
-        records.into_iter().map(|record| record.id).collect()
-    }
-
     #[test]
     fn an_empty_query_means_recent() {
         let records = vec![
@@ -472,8 +456,8 @@ mod tests {
         let query = MemoryQuery::new("content")
             .with_scopes([Scope::Global])
             .with_tags(["wanted"]);
-        let found = select(vec![tagged, global], &query, 1, &KeywordRanker);
-        assert!(found.is_empty());
+        let found = select_ranked(vec![tagged, global], &query, 1, &KeywordRanker);
+        assert!(found.records.is_empty());
     }
 
     #[test]
@@ -504,7 +488,11 @@ mod tests {
     #[test]
     fn a_query_with_no_matching_term_returns_nothing() {
         let records = vec![record("a", 1, "deploys", &[])];
-        assert!(keyword_rank(records, &MemoryQuery::new("apartment")).records.is_empty());
+        assert!(
+            keyword_rank(records, &MemoryQuery::new("apartment"))
+                .records
+                .is_empty()
+        );
     }
 
     #[test]
@@ -569,27 +557,27 @@ mod tests {
         future.valid_from = 2 * day;
         let live = record("live", 1, "stable", &[]);
 
-        let found = select(
+        let found = select_ranked(
             vec![expired.clone(), dead.clone(), future.clone(), live.clone()],
             &MemoryQuery::new(""),
             day,
             &KeywordRanker,
         );
-        assert_eq!(ids_of(found), ["live"]);
+        assert_eq!(ids(found), ["live"]);
 
-        let widened = select(
+        let widened = select_ranked(
             vec![expired.clone(), dead.clone(), future.clone(), live.clone()],
             &MemoryQuery::new("").include_superseded(),
             day,
             &KeywordRanker,
         );
         assert_eq!(
-            ids_of(widened),
+            ids(widened),
             ["live", "dead"],
             "the window rule holds even widened; the dead one ranks below"
         );
 
-        let replayed = select(
+        let replayed = select_ranked(
             vec![expired, dead, future, live],
             &MemoryQuery::new("").as_of(day - 1),
             day,
@@ -598,7 +586,7 @@ mod tests {
         // At day-1 all three existed, had started, and were still active
         // *at that instant*, the set is what as_of owes; the order among
         // them stays the ranker's business.
-        assert_eq!(replayed.len(), 3);
-        assert!(!ids_of(replayed).contains(&"future".to_owned()));
+        assert_eq!(replayed.records.len(), 3);
+        assert!(!ids(replayed).contains(&"future".to_owned()));
     }
 }

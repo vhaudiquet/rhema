@@ -42,7 +42,10 @@ pub trait MemoryStore: Send + Sync {
         Ok(crate::Ranking {
             records: records
                 .into_iter()
-                .map(|record| crate::Ranked { record, score: None })
+                .map(|record| crate::Ranked {
+                    record,
+                    score: None,
+                })
                 .collect(),
             mode: crate::RankMode::Keyword,
         })

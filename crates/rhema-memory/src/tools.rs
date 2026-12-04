@@ -809,7 +809,10 @@ mod tests {
             "the reply names the ranker that answered: {found}"
         );
         assert!(found.contains(&id), "{found}");
-        assert!(found.contains("· rel "), "the reply carries a score: {found}");
+        assert!(
+            found.contains("· rel "),
+            "the reply carries a score: {found}"
+        );
         assert!(found.contains("deploys go through just release"), "{found}");
         assert!(found.contains("tags deploy"), "{found}");
         assert!(found.contains("/w"), "{found}");
