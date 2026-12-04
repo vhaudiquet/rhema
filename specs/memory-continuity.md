@@ -20,15 +20,25 @@ keys now mark it, and `rhema-core` is untouched: `session_started_at`,
 `last_turn_at`, and `seed`.
 
 The first dispatch of a turn records `last_turn_at`. When the next turn
-starts at least six hours after it (`RESET_AFTER` in `interactive.rs`),
-the session closes before the turn runs:
+starts after the configured gap (`reset_after_hours` in `claw.yaml`,
+six when unset, 0 disables), the session closes before the turn runs:
 
-1. one completion over the last 24 messages writes the episode;
+1. a session with substance gets one completion over its last 24
+   messages, which writes the episode;
 2. the history clears, the record and the transcript stay;
-3. the seed is computed from the episodes and the new session starts.
+3. the seed is computed from this key's episodes and the new session
+   starts.
+
+Substance is one tool call, two user messages, or four kilobytes of
+text; a greeting that idled for six hours pays nothing and writes
+nothing.
 
 The check is lazy, at dispatch, so no timer exists to miss. A steer
 round never resets; only round one does.
+
+A session that predates the marker has no `last_turn_at`, so `is_stale`
+is false on its first turn after the upgrade; the clock starts then,
+and the first real close comes after the next gap, not the first.
 
 ## The episode
 
@@ -39,8 +49,11 @@ Done, Open, Decided, names and numbers, no preamble, 150 to 300 words.
 The result lands through the ordinary store as a record:
 
 - subject `session/<YYYY-MM-DD>`,
-- tags `episode` and `session`,
+- tags `episode`, `session`, and the session key (`interactive:web`),
 - body `# Session <date>` then the model's text.
+
+One episode per day per key: a second close on the same day replaces
+the record instead of stacking a duplicate under the same subject.
 
 It is searchable like anything else, so the detail behind a seed line is
 one `memory_search` away.
@@ -52,9 +65,14 @@ touched by any of this.
 
 ## The seed
 
-The last three episode records, rendered as `## Where you left off` with
-each subject as a heading and the body truncated to 1500 characters. It
-is appended verbatim to the end of the system prompt.
+The last three episode records of the same key, rendered as
+`## Where you left off` with each subject as a heading and the body
+truncated to 1500 characters. It is appended verbatim to the end of the
+system prompt.
+
+The key filter is what keeps `interactive:images` from filling the main
+session's seed with its own nights. The episodes are global records, so
+any workspace can search them; only the seed is keyed.
 
 Computed once, at session start, and stored under `seed` in
 `driver_state`. Every dispatch of the session re-renders the same bytes,
@@ -66,8 +84,7 @@ a first session.
 
 ## Not in this slice
 
-- The reset gap is a constant, not a setting. The settings card can
-  carry it once there is a reason to change it.
+- The reset gap lives in `claw.yaml`, not the settings card.
 - Open threads are whatever the episode says. There is no separate
   structured field, and no review queue for them.
 - The close turn's tokens are not billed to the session's usage stats.
