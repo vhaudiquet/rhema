@@ -14,6 +14,10 @@
 //! between them. This module owns the cut and the sections; the
 //! summarizer seam and the section writers live in
 //! [`crate::compact`].
+//!
+//! The image cap rides the same view: past `max_view_images` the
+//! oldest images, tail included, become notes naming their message's
+//! zoom id. The text stays whole and the cut never moves for a count.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -55,13 +59,13 @@ pub struct TranscriptSettings {
     /// block, a full cache break, so it fires only past this cap,
     /// and merges down to half of it before stopping.
     pub max_block_bytes: usize,
-    /// The most whole images one request's band may carry. Providers
-    /// reject a request past a hard per-request image count, and an
-    /// image's flat budget charge never bounds the count, so the cap
-    /// is its own bound: a flush fires on whichever of bytes or
-    /// images binds first, sectioning the oldest image-bearing
-    /// messages. The tail keeps its exception: one turn may carry
-    /// more than this.
+    /// The most whole images one request may carry, band and tail
+    /// together. Providers reject a request past a hard per-request
+    /// image count, and an image's flat budget charge never bounds the
+    /// count, so the cap is its own bound. Past it, [`Transcript::render`]
+    /// drops the oldest images and leaves a note naming the message's
+    /// zoom id; the text stays whole and the cut never moves for images.
+    /// The tail's text keeps its exception, its images do not.
     pub max_view_images: usize,
 }
 
@@ -169,12 +173,13 @@ impl LogContent {
 pub struct TranscriptStats {
     /// Requests the decorator forwarded.
     pub requests: u64,
-    /// Requests below the budget, sent byte-identical: the whole
-    /// prefix a cache holds.
+    /// Requests the view left alone, sent byte-identical: no cut and
+    /// no image drop, the whole prefix a cache holds.
     pub pass_through: u64,
-    /// Requests carrying the compaction block plus the whole band.
+    /// Requests carrying a view: the block plus the band, or the log
+    /// with the image cap's drops.
     pub viewed: u64,
-    /// Flushes: cut movements, the only moments the view's prefix
+    /// Flushes: cut movements, the moments the view's text prefix
     /// breaks.
     pub flushes: u64,
     /// Consolidations: block rewrites past the block cap, each one a
@@ -203,11 +208,15 @@ pub struct TranscriptStats {
     /// end, at the last request.
     #[serde(default)]
     pub band_tokens: u64,
-    /// Whole images the band carried at the last request. The image
-    /// cap's gauge: past [`TranscriptSettings::max_view_images`] the
-    /// overflow is one oversized turn the tail rule kept whole.
+    /// Whole images the view carried at the last request, after
+    /// [`TranscriptSettings::max_view_images`] dropped the oldest.
     #[serde(default)]
     pub view_images: usize,
+    /// Images the image cap dropped from the last request's view, the
+    /// oldest first, each replaced by a note naming its message's
+    /// zoom id.
+    #[serde(default)]
+    pub dropped_images: u64,
     /// The current turn's bytes at the last request.
     pub tail_bytes: usize,
     /// The current turn's estimated tokens at the last request.
@@ -232,6 +241,75 @@ pub struct TranscriptStats {
     pub output_tokens: u64,
     /// The session's usage split by category.
     pub usage: UsageBreakdown,
+}
+
+/// Drops the oldest `drop` images from a rendered view, indexing the
+/// notes by `first_id`, the log id of `messages[0]`. The pixels stay in
+/// the log; the note names the `zoom` call that brings them back.
+/// Returns the number dropped.
+fn drop_view_images(messages: &mut [Message], first_id: usize, drop: usize) -> usize {
+    let mut left = drop;
+    for (offset, message) in messages.iter_mut().enumerate() {
+        if left == 0 {
+            break;
+        }
+        let id = first_id + offset;
+        // A message carries either bare image parts (a user's paste) or
+        // a tool result's images, not both; count the bare ones so the
+        // first dropped image can write one note for the group.
+        let bare = message
+            .content
+            .iter()
+            .filter(|content| matches!(content, Content::Image(_)))
+            .count();
+        let mut note_written = false;
+        let mut bare_skip = 0usize;
+        let mut content = Vec::with_capacity(message.content.len());
+        for block in message.content.drain(..) {
+            match block {
+                Content::Image(image) => {
+                    if left == 0 {
+                        content.push(Content::Image(image));
+                        continue;
+                    }
+                    if !note_written {
+                        let take = left.min(bare);
+                        content.push(Content::Text(image_drop_note(take, id)));
+                        bare_skip = take;
+                        note_written = true;
+                    }
+                    if bare_skip > 0 {
+                        bare_skip -= 1;
+                        left -= 1;
+                    } else {
+                        content.push(Content::Image(image));
+                    }
+                }
+                Content::ToolResult(mut result) => {
+                    let take = left.min(result.images.len());
+                    if take > 0 {
+                        result.images.drain(..take);
+                        if !result.content.is_empty() && !result.content.ends_with('\n') {
+                            result.content.push('\n');
+                        }
+                        result.content.push_str(&image_drop_note(take, id));
+                        left -= take;
+                    }
+                    content.push(Content::ToolResult(result));
+                }
+                other => content.push(other),
+            }
+        }
+        message.content = content;
+    }
+    drop - left
+}
+
+/// The note left where the image cap dropped `count` images from the
+/// message at log id `id`.
+fn image_drop_note(count: usize, id: usize) -> String {
+    let noun = if count == 1 { "image" } else { "images" };
+    format!("[{count} {noun} dropped to fit this request; zoom({id}, 1) to reopen]")
 }
 
 impl TranscriptStats {
@@ -283,6 +361,7 @@ impl TranscriptStats {
             self.band_bytes = saved.band_bytes;
             self.band_tokens = saved.band_tokens;
             self.view_images = saved.view_images;
+            self.dropped_images = saved.dropped_images;
             self.tail_bytes = saved.tail_bytes;
             self.tail_tokens = saved.tail_tokens;
             self.log_bytes = saved.log_bytes;
@@ -617,7 +696,7 @@ impl Transcript {
     }
 
     /// The image cap: how many whole images one zoom result may
-    /// carry, the same bound the band obeys. One number, so one zoom
+    /// carry, the same bound the view obeys. One number, so one zoom
     /// cannot smuggle past what a view itself may send.
     pub fn max_view_images(&self) -> usize {
         self.settings.max_view_images
@@ -925,24 +1004,10 @@ impl Transcript {
             }
         }
 
-        // The image cap's say: the band keeps at most
-        // `max_view_images` whole images, oldest out, whatever the
-        // byte budget says. The flat charge prices an image at one
-        // small message, so bytes alone never bound the count, and a
-        // provider rejects the request past its own. Both targets
-        // stop at the tail: it is never cut.
-        let mut image_target = self.cut;
-        let mut band_images: usize = self.images[self.cut..len].iter().sum();
-        while image_target < tail_start && band_images > self.settings.max_view_images {
-            band_images -= self.images[image_target];
-            image_target += 1;
-        }
-
-        // Whichever bound binds first moves the cut; the band must
-        // not open on a tool result either way: its call would stay
-        // behind in the last section. Trailing results come along
-        // into the block.
-        let mut c_new = byte_target.max(image_target);
+        // Only bytes move the cut. The image cap is render's: it
+        // drops the oldest images from the view, tail included, and
+        // never sends the turn's working text into a digest.
+        let mut c_new = byte_target;
         let mut pending = Vec::new();
         if c_new > self.cut {
             while c_new < tail_start && self.log[c_new].role == Role::Tool {
@@ -973,17 +1038,25 @@ impl Transcript {
     /// Builds the request view from the committed state. Called once
     /// per request, after any summarizer commits; updates the
     /// benchmark counters.
+    ///
+    /// `None` is the pass-through: nothing is sectioned and the image
+    /// cap is not binding, so the caller sends its own messages
+    /// unchanged. A view exists when the block is non-empty or when the
+    /// cap drops images; a drop alone sections nothing.
     pub fn render(&mut self) -> Option<Vec<Message>> {
         self.stats.requests += 1;
         self.stats.log_bytes = self.total_bytes;
         self.stats.log_content = self.content;
-        self.stats.view_images = self.images[self.cut..].iter().sum();
-        if self.cut == 0 {
+        let len = self.log.len();
+        let tail_start = self.tail_index();
+        let whole_images: usize = self.images[self.cut..].iter().sum();
+        self.stats.view_images = whole_images;
+        let drop = whole_images.saturating_sub(self.settings.max_view_images);
+        if self.cut == 0 && drop == 0 {
+            self.stats.dropped_images = 0;
             self.stats.pass_through += 1;
             return None;
         }
-        let len = self.log.len();
-        let tail_start = self.tail_index();
         self.stats.log_messages = len;
         self.stats.sectioned_messages = self.cut;
         self.stats.sections = self.sections.len();
@@ -995,6 +1068,28 @@ impl Transcript {
         self.stats.tail_tokens = self.tokens_between(tail_start, len);
         self.stats.viewed += 1;
 
+        let mut out = Vec::with_capacity(len - self.cut + usize::from(self.cut > 0));
+        if self.cut > 0 {
+            out.push(Message::text(Role::User, self.block_text()));
+        }
+        out.extend(self.log[self.cut..].iter().cloned());
+        // The block carries no images, so the notes' ids start at the
+        // cut: the band and tail are the log from there on.
+        let dropped = if self.cut == 0 {
+            drop_view_images(&mut out, 0, drop)
+        } else {
+            let (_, rest) = out.split_at_mut(1);
+            drop_view_images(rest, self.cut, drop)
+        };
+        debug_assert_eq!(dropped, drop, "the image cache and the log disagree");
+        self.stats.view_images = whole_images.saturating_sub(dropped);
+        self.stats.dropped_images = dropped as u64;
+        Some(out)
+    }
+
+    /// The compaction block's text: the header, every section, the
+    /// closing tag. Only a view with sections carries it.
+    fn block_text(&self) -> String {
         let mut text = String::from(
             "<transcript>\n\
              The blocks below cover this conversation's older messages,\n\
@@ -1002,7 +1097,8 @@ impl Transcript {
              from index id on, condensed. zoom(id, n) returns those n\n\
              messages whole; long output is cut and the note names the\n\
              `at` to resume at. The messages after the blocks are\n\
-             recent; they are whole.\n\n",
+             recent; they are whole. Images past this request's limit\n\
+             are replaced by a note naming their zoom id.\n\n",
         );
         for section in &self.sections {
             text.push_str(&format!(
@@ -1011,10 +1107,7 @@ impl Transcript {
             ));
         }
         text.push_str("</transcript>");
-        let mut out = Vec::with_capacity(len - self.cut + 1);
-        out.push(Message::text(Role::User, text));
-        out.extend(self.log[self.cut..].iter().cloned());
-        Some(out)
+        text
     }
 
     /// The last user message's index, clamped to the cut: the tail is

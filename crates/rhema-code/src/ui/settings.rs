@@ -364,6 +364,21 @@ fn view_shape(
         );
     }
     if stats.block_bytes == 0 {
+        // No block, but the image cap can still be binding: say what
+        // the request carried instead of claiming the log rode whole.
+        if stats.dropped_images > 0 {
+            return settings_field(
+                "View",
+                Span::raw(format!(
+                    "under budget · {} of {} images in view",
+                    stats.view_images,
+                    stats.view_images + stats.dropped_images as usize
+                ))
+                .fg(theme.text3),
+                theme,
+                width,
+            );
+        }
         return settings_field(
             "View",
             Span::raw(format!(
@@ -402,20 +417,26 @@ fn view_shape(
         theme,
         width,
     ));
-    // The band's whole images; zero shows nothing, the line stays
-    // about bytes then.
+    // The view's whole images, after the cap's drops; zero shows
+    // nothing, the line stays about bytes then.
     let images = if stats.view_images > 0 {
         format!(" · {} images", stats.view_images)
     } else {
         String::new()
     };
+    let dropped = if stats.dropped_images > 0 {
+        format!(" · {} dropped", stats.dropped_images)
+    } else {
+        String::new()
+    };
     lines.extend(settings_field(
-        "Band",
+        "Carried",
         Span::raw(format!(
-            "~{} carried whole · ~{} this turn{}",
+            "~{} carried whole · ~{} this turn{}{}",
             usage_k(stats.band_tokens),
             usage_k(stats.tail_tokens),
             images,
+            dropped,
         ))
         .fg(theme.text),
         theme,

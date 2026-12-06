@@ -851,6 +851,7 @@ fn a_carry_continues_the_saved_run() {
         consolidations: 1,
         summarizer_calls: 2,
         summarizer_failures: 1,
+        dropped_images: 7,
         input_tokens: 90_000,
         cached_input_tokens: 70_000,
         output_tokens: 10_000,
@@ -946,43 +947,41 @@ fn image_history(n: usize) -> Vec<Message> {
         .collect()
 }
 
-/// The cap flushes below the byte budget: five one-image turns at
-/// a cap of two section the oldest three, the band keeps its two
-/// newest images, and the digest covers the prefix.
+/// The cap drops below the byte budget: five one-image turns at a cap
+/// of two keep every message's text, drop the oldest three images, and
+/// note each loss with the message's zoom id.
 #[test]
-fn the_image_cap_flushes_below_the_byte_budget() {
+fn the_image_cap_drops_the_oldest_images_and_keeps_the_text() {
     let mut transcript = Transcript::new(TranscriptSettings {
         max_view_images: 2,
         ..settings(128_000)
     });
     let messages = image_history(5);
-    transcript.observe(&messages);
-    let pending = transcript.plan_flush();
-    assert!(
-        !pending.is_empty(),
-        "the cap flushes what bytes never would"
-    );
-    assert_eq!(transcript.cut, 3);
-    assert_eq!(transcript.stats.flushes, 1);
-    // The sections tile exactly the prefix the cut moved over.
-    let mut at = 0;
-    for section in &transcript.sections {
-        assert_eq!(section.range.id, at);
-        at += section.range.n;
+    let view = transcript.view(&messages).expect("the cap renders a view");
+    assert_eq!(transcript.stats().flushes, 0, "images do not move the cut");
+    assert_eq!(view.len(), 5, "no block: every message stays");
+    for (i, message) in view.iter().enumerate() {
+        let images = summary::message_images(message);
+        if i < 3 {
+            assert_eq!(images, 0, "the oldest images are gone");
+            let text = summary::render_message(message);
+            assert!(text.contains("1 image dropped"), "{text}");
+            assert!(text.contains(&format!("zoom({i}, 1)")), "{text}");
+        } else {
+            assert_eq!(images, 1, "the newest images stay whole");
+        }
     }
-    assert_eq!(at, 3);
-    // The digest names the images it covers: zoom has a reason.
-    let digest = &transcript.sections.last().unwrap().text;
-    assert!(digest.contains("3 images"), "{digest}");
-    transcript.render();
-    assert_eq!(transcript.stats().view_images, 2);
+    let stats = transcript.stats();
+    assert_eq!(stats.view_images, 2);
+    assert_eq!(stats.dropped_images, 3);
+    // The note is the view's: the mirror keeps every pixel for zoom.
+    assert_eq!(summary::message_images(transcript.message(0).unwrap()), 1);
 }
 
-/// The tail exception: one turn carrying more images than the cap
-/// sends whole, and the stat shows the overflow instead of a cut
-/// into the turn the model is working from.
+/// One turn past the cap drops its oldest images and keeps its newest:
+/// the tail's text is never cut, its images are.
 #[test]
-fn one_turn_past_the_image_cap_sends_whole_and_counts() {
+fn one_turn_past_the_image_cap_drops_its_oldest() {
     let mut transcript = Transcript::new(TranscriptSettings {
         max_view_images: 2,
         ..settings(128_000)
@@ -997,11 +996,141 @@ fn one_turn_past_the_image_cap_sends_whole_and_counts() {
             Content::Image(rhema_core::Image::new(rhema_core::ImageMediaType::Png, "C")),
         ],
     }];
-    transcript.observe(&messages);
-    assert!(transcript.plan_flush().is_empty());
+    let view = transcript.view(&messages).expect("the cap renders a view");
     assert_eq!(transcript.cut, 0);
-    transcript.render();
-    assert_eq!(transcript.stats().view_images, 3);
+    assert_eq!(transcript.stats().flushes, 0);
+    let images: Vec<&str> = view[0]
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            Content::Image(image) => Some(image.data.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, ["B", "C"], "the newest two stay");
+    let text = summary::render_message(&view[0]);
+    assert!(text.contains("1 image dropped"), "{text}");
+    assert!(text.contains("zoom(0, 1)"), "{text}");
+    let stats = transcript.stats();
+    assert_eq!(stats.view_images, 2);
+    assert_eq!(stats.dropped_images, 1);
+}
+
+/// A message with several bare images drops the oldest until the cap
+/// is met, not just the first one the loop sees.
+#[test]
+fn several_bare_images_drop_the_oldest_up_to_the_cap() {
+    let mut transcript = Transcript::new(TranscriptSettings {
+        max_view_images: 2,
+        ..settings(128_000)
+    });
+    let messages = vec![Message {
+        annotations: Default::default(),
+        role: Role::User,
+        content: vec![
+            Content::Text("four shots".into()),
+            Content::Image(rhema_core::Image::new(rhema_core::ImageMediaType::Png, "A")),
+            Content::Image(rhema_core::Image::new(rhema_core::ImageMediaType::Png, "B")),
+            Content::Image(rhema_core::Image::new(rhema_core::ImageMediaType::Png, "C")),
+            Content::Image(rhema_core::Image::new(rhema_core::ImageMediaType::Png, "D")),
+        ],
+    }];
+    let view = transcript.view(&messages).expect("the cap renders a view");
+    let images: Vec<&str> = view[0]
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            Content::Image(image) => Some(image.data.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, ["C", "D"], "the oldest two drop, the newest stay");
+    let text = summary::render_message(&view[0]);
+    assert!(text.contains("2 images dropped"), "{text}");
+    assert!(text.contains("zoom(0, 1)"), "{text}");
+    assert_eq!(transcript.stats().view_images, 2);
+    assert_eq!(transcript.stats().dropped_images, 2);
+}
+
+/// A tool result's images drop oldest first, and the note joins the
+/// result's text so the model does not read the old "visible to you".
+#[test]
+fn the_image_cap_drops_a_tool_results_oldest_images() {
+    let mut transcript = Transcript::new(TranscriptSettings {
+        max_view_images: 1,
+        ..settings(128_000)
+    });
+    let messages = vec![
+        Message {
+            annotations: Default::default(),
+            role: Role::Assistant,
+            content: vec![Content::ToolCall(ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({ "command": "see shot.png" }),
+                provider_data: serde_json::Value::Null,
+            })],
+        },
+        Message {
+            annotations: Default::default(),
+            role: Role::Tool,
+            content: vec![Content::ToolResult(
+                ToolResult::success("c1", "ok").with_images(vec![
+                    rhema_core::Image::new(rhema_core::ImageMediaType::Png, "A"),
+                    rhema_core::Image::new(rhema_core::ImageMediaType::Png, "B"),
+                ]),
+            )],
+        },
+    ];
+    let view = transcript.view(&messages).expect("the cap renders a view");
+    let result = match &view[1].content[0] {
+        Content::ToolResult(result) => result,
+        other => panic!("not a tool result: {other:?}"),
+    };
+    assert_eq!(result.images.len(), 1);
+    assert_eq!(result.images[0].data, "B", "the newest image stays");
+    assert!(
+        result.content.contains("1 image dropped"),
+        "{}",
+        result.content
+    );
+    assert!(result.content.contains("zoom(1, 1)"), "{}", result.content);
+}
+
+/// A band image drops with the log's own id: the block shifts the
+/// view, the note must name the message zoom can actually read.
+#[test]
+fn the_image_cap_names_the_log_id_across_the_block() {
+    let mut transcript = Transcript::new(TranscriptSettings {
+        max_view_bytes: 50_000,
+        max_view_images: 1,
+        ..settings(128_000)
+    });
+    let messages = vec![
+        Message::text(Role::User, "x".repeat(100_000)),
+        Message::text_with_images(
+            Role::User,
+            "first",
+            vec![rhema_core::Image::new(rhema_core::ImageMediaType::Png, "A")],
+        ),
+        Message::text_with_images(
+            Role::User,
+            "second",
+            vec![rhema_core::Image::new(rhema_core::ImageMediaType::Png, "B")],
+        ),
+        Message::text(Role::User, "tail"),
+    ];
+    let view = transcript.view(&messages).expect("budget and cap bind");
+    assert_eq!(transcript.cut, 1, "the big first message is sectioned");
+    assert_eq!(view.len(), 4, "the block plus the three whole messages");
+    // The oldest band image is message 1; the note's zoom id is the
+    // log's, not the view's offset (view[1] would be the wrong call).
+    let text = summary::render_message(&view[1]);
+    assert!(text.contains("1 image dropped"), "{text}");
+    assert!(text.contains("zoom(1, 1)"), "{text}");
+    assert_eq!(summary::message_images(&view[2]), 1);
+    assert_eq!(transcript.stats().view_images, 1);
+    assert_eq!(transcript.stats().dropped_images, 1);
 }
 
 /// The log-size snapshot: what the conversation holds, each
@@ -1162,6 +1291,36 @@ async fn the_decorator_rewrites_the_request_and_the_mirror_stays_whole() {
     assert_eq!(mirror.message(0), Some(&messages[0]));
     // The usage landed: the hit rate is reportable.
     assert_eq!(mirror.stats().cache_hit_rate(), Some(0.8));
+}
+
+#[tokio::test]
+async fn the_decorator_drops_images_from_the_request_not_the_mirror() {
+    let recording = Arc::new(Recording(StdMutex::new(Vec::new())));
+    let transcript = Arc::new(Mutex::new(Transcript::new(TranscriptSettings {
+        max_view_images: 2,
+        ..settings(128_000)
+    })));
+    let view = TranscriptView::new(recording.clone(), transcript.clone());
+    let messages = image_history(5);
+    let req = rhema_core::ModelRequest {
+        system: None,
+        messages: messages.clone(),
+        tools: Vec::new(),
+        params: rhema_core::ChatParams::new("m"),
+    };
+    let mut sink = NoopSink;
+    view.complete(req, &mut sink).await.unwrap();
+
+    let sent = recording.0.lock().unwrap();
+    assert_eq!(sent[0].len(), messages.len(), "the text stays whole");
+    let carried: usize = sent[0].iter().map(summary::message_images).sum();
+    assert_eq!(carried, 2, "the request obeys the cap");
+    // The mirror kept every pixel: zoom brings them back.
+    let mirror = transcript.lock().unwrap();
+    let kept: usize = (0..mirror.len())
+        .map(|i| summary::message_images(mirror.message(i).unwrap()))
+        .sum();
+    assert_eq!(kept, 5);
 }
 
 #[tokio::test]

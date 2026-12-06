@@ -760,6 +760,22 @@ fn the_usage_page_shows_the_views_shape() {
     );
     assert!(text.contains("whole"), "{text}");
 
+    // The image cap below the byte budget: the request carried ten of
+    // thirty-two images, and the page says so instead of claiming the
+    // log rode whole.
+    settings.transcript = Some(rhema_transcript::TranscriptStats {
+        requests: 2,
+        viewed: 2,
+        view_images: 10,
+        dropped_images: 22,
+        ..Default::default()
+    });
+    let text = draw(&settings);
+    assert!(
+        text.contains("under budget · 10 of 32 images in view"),
+        "{text}"
+    );
+
     settings.transcript = Some(rhema_transcript::TranscriptStats::default());
     let text = draw(&settings);
     assert!(text.contains("nothing measured yet"), "{text}");

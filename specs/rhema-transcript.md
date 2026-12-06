@@ -93,11 +93,12 @@ Given the log `[0, N)`, the budget `B` (bytes of UTF-8 counted over text
 blocks, tool-call arguments, and tool-result content):
 
 1. **The tail.** Let `u` be the index of the last `User` message. The
-   messages `[u, N)` go in whole. The model must see its instructions,
-   and a turn mid-flight holds the file contents and errors it is
-   working from. The tail is never bounded: a single turn larger than
-   `B` sends oversized, because the alternative is sending a request the
-   turn cannot continue from.
+   messages `[u, N)` go in whole, the image cap aside. The model must
+   see its instructions, and a turn mid-flight holds the file contents
+   and errors it is working from. The tail's text is never bounded: a single turn larger
+   than `B` sends oversized, because the alternative is sending a
+   request the turn cannot continue from. Its images answer to the
+   image cap below, the one bound that reaches the tail.
 2. **The recent past.** Walk `i = u - 1` downward. While message `i`
    fits in the remaining budget, it goes whole. The first message that
    does not fit ends the whole band.
@@ -118,32 +119,35 @@ by head, and the tool traffic by count and names, `line_head` caps each
 quoted head, `RANGE_HEAD` caps the digest. The model fill (§3a) rewrites
 the same ranges as dense markdown.
 
-**The image cap.** A second bound caps the band at `max_view_images`
-whole images (default 10). Providers reject a request past a hard
+**The image cap.** `max_view_images` (default 10) bounds the whole
+view, band and tail together. Providers reject a request past a hard
 per-request image count, and an image's flat budget charge prices one
 at a small message (§8), so the byte budget alone never bounds the
-count. When the band holds more, the next flush moves the cut past the
-oldest image-bearing messages, whatever the byte budget says: the
-flush fires on whichever bound binds first, the cut still moves only
-at flushes, and the same rounding keeps the band off an orphaned tool
-result. The tail keeps its exception: one turn holding more images
-than the cap sends them whole, and the `view_images` stat shows the
-overflow on the Usage page. Sectioned images do not vanish: the
-digest counts them (`3 images`), and `zoom` brings the pixels back
-(§4).
+count. When the view holds more, `render` drops the oldest images,
+message by message, and leaves a note where a message's images
+went: `[3 images dropped to fit this request; zoom(41, 1) to reopen]`.
+The text stays whole. The cap never moves the cut: cutting the tail
+would take the turn's working text with it, and cutting the band would
+spend the byte budget's blocks on a count `render` can trim for free.
+Sectioned images do not vanish either: the digest counts them
+(`3 images`), and `zoom` brings the pixels back (§4). `view_images`
+counts what the last request carried, `dropped_images` what it
+dropped.
 
-**Engagement.** Below `B` total request bytes the view is the log,
-byte-identical: the decorator is a pass-through and small sessions
-cannot tell the feature exists. `zoom` is advertised whenever the
-transcript is enabled, below the threshold too, it reads the log, which
-exists regardless.
+**Engagement.** Below `B` total request bytes and under the image
+cap, the view is the log, byte-identical: the decorator is a
+pass-through and small sessions cannot tell the feature exists.
+`zoom` is advertised whenever the transcript is enabled, below the
+threshold too, it reads the log, which exists regardless.
 
 **Stability.** The construction is deterministic in the log, so between
-two requests that differ only by appended messages the view differs only
-at its end. The cut moves only at flushes (§3a), never per step; the
-block sits left of every per-step change and is append-only between
-flushes. The prefix a prompt cache holds stays valid across the whole
-stretch between flushes, as long as the vendor's own TTL does.
+two requests that differ only by appended messages the view's text
+differs only at its end, with one exception: the image cap can replace
+an older image with a note when a new one pushes the count past its
+bound. The cut moves only at flushes (§3a), never per step; the block
+sits left of every per-step change and is append-only between flushes.
+The prefix a prompt cache holds stays valid across the whole stretch
+between flushes, as long as the vendor's own TTL does.
 
 ## 3a. The stepped compaction
 
@@ -156,8 +160,9 @@ gaps: each a `Range` of the log plus one condensed text, headed
 changes range, the block grows by appending new sections left of the
 band, so between flushes the block is byte-identical and the request
 prefix (system prompt, then block, then whole band) is append-only.
-This is what a prompt cache needs: the prefix breaks only at flushes,
-consolidations, and the vendor's own TTL.
+This is what a prompt cache needs: the text prefix breaks only at
+flushes, consolidations, and the vendor's own TTL; an image drop
+rewrites one message in place, a smaller break than a flush.
 
 **Flushes.** When a request's bytes breach the budget, the cut moves to
 the smallest position whose remaining band fits in *half* the
@@ -329,10 +334,10 @@ preview that omitted it would not be what turns send.
 
 1. **The session is never mutated by the transcript.** Everything
    derived recomputes from requests.
-2. **Below the threshold, requests are byte-identical** to the
-   unwrapped provider's.
-3. **The tail is whole and the last user message is present** in every
-   request.
+2. **Below the byte budget and the image cap, requests are
+   byte-identical** to the unwrapped provider's.
+3. **The tail's text is whole and the last user message is present**
+   in every request; its images may be the oldest the cap drops.
 4. **A summarizer call never blocks, delays, or fails a request.**
    Without one, the extractive fill is a pure function and the
    transcript makes no model calls; with one, the fill runs in a
@@ -341,9 +346,8 @@ preview that omitted it would not be what turns send.
 5. **Every tool result in a view has its call in the same view.**
 6. **`zoom` never fails silently**: a bad id is an in-band error naming
    the log's length.
-7. **The band carries at most `max_view_images` whole images**, one
-   oversized turn excepted; a sectioned image stays addressable by
-   `zoom`.
+7. **The view carries at most `max_view_images` whole images**; a
+   dropped or sectioned image stays addressable by `zoom`.
 
 ## 8. Decisions
 
@@ -393,10 +397,13 @@ preview that omitted it would not be what turns send.
   cost, and a budget priced in encoded length would flush the block
   over bytes compaction can never remove. The flat price leaves the
   image *count* unbounded, so a second setting, `max_view_images`,
-  caps the band: providers reject a request past a hard per-request
-  image count, and no byte budget can express that. Default 10:
-  generous against the strictest vision adapters, tight against the
-  rejection thresholds.
+  caps the whole view: providers reject a request past a hard
+  per-request image count, and no byte budget can express that.
+  Default 10: generous against the strictest vision adapters, tight
+  against the rejection thresholds. The old band-only cap moved the
+  cut when the tail overflowed, which sectioned the turn's working
+  text to save images the model could lose for free; `render` now
+  drops the oldest images and leaves every text byte in place.
 
 ## 9. Follow-ups (not v1)
 
@@ -443,6 +450,11 @@ preview that omitted it would not be what turns send.
   `view_images` shows the band's count on the Usage page, and a `zoom`
   over image-bearing messages returns the pixels as image blocks,
   newest first, past the limit with a named remainder.
+- **Landed, 2026-12-06:** the image cap now bounds the whole view
+  (§3): `render` drops the oldest images past
+  `max_view_images`, tail included, notes each message with its zoom
+  id, and never moves the cut for a count; `dropped_images` reports
+  the last request's drops. The band-only cap it replaced came before.
 - **ACP and claw opt-ins** for the summarizer, and a `rhema-config`
   profile key naming the worker model.
 - **Subagent runs pin nothing yet**: `rhema-subagents` attaches each
