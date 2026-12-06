@@ -167,6 +167,9 @@ pub(crate) fn request_from_json(text: &str) -> Result<DecisionRequest, String> {
 
 /// One invocation's whole answer before it reaches a stream. The host
 /// endpoint serializes it.
+// Only the Unix host endpoint reads it; the stub has no request to
+// answer, so the fields go unread there.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct Outcome {
     pub code: i32,
     pub stdout: String,
