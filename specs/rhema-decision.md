@@ -1,9 +1,10 @@
 # rhema-decision, decision models as shell data
 
-> **Status:** implemented. A local session execs the hidden
-> `__decision` mode; a sandboxed session with a route to the host
-> installs the `decide` shell function and posts to the session's host
-> endpoint. HTTP sandboxes have no host route yet. Revised the same
+> **Status:** implemented. Every session with a route to the host
+> installs the `decide` shell function, which posts its request to the
+> session's host endpoint. The host resolves the instance and makes the
+> call; no helper mode and no key reach the shell. HTTP sandboxes have
+> no host route yet. Revised the same
 > day: named instances and one default per profile, the turn providers'
 > shape, in place of the fallback chain the first draft had; and
 > OpenRouter as a third kind, the aggregator's Decisions route.
@@ -11,7 +12,7 @@
 > `specs/rhema-runtime-kit.md` (the BASH_ENV provision this macro rides);
 > `specs/rhema-websearch.md` (the macro family's fourth member, whose
 > shape this one follows: a seam crate, one adapter crate per vendor,
-> a registry, a bash function, a hidden binary mode).
+> a registry, and a bash function over the session endpoint).
 > **One-line promise:** `decide` in the agent's shell asks a decision
 > model (TypeSafe's Jev, Cloudflare's Clef, or one OpenRouter routes
 > to) typed questions about a state and prints calibrated
@@ -66,11 +67,11 @@ in `rhema-core`, the boundary would be wrong; it does not.
   base url), `DecisionSettings` (the instances and the default), and
   the `Profile` field `decision`, keys on the same three tiers as
   every other key.
-- `rhema-bash::decision`: the `decide` function's init file, the
-  wiring, the prompt section.
+- `rhema-bash::decision`: the `decide` function body, the prompt
+  section, and the host-endpoint wiring.
 - `rhema-host-agent`: one prompt-section field, `decision`.
-- `rhema-code`: the hidden `__decision` mode, the per-session host
-  endpoint, the session wiring, and the settings page: **Decision
+- `rhema-code`: the per-session host endpoint, the session wiring,
+  and the settings page: **Decision
   models** in the sidebar, its rows, the add dialog over the six rows
   (including OpenCode and OpenCode Go), the default, removal.
 
@@ -96,9 +97,9 @@ in `rhema-core`, the boundary would be wrong; it does not.
 
 ```
 the agent's bash          decide noul "state" "question?"
-        |                 $RHEMA_DECISION_BIN __decision …
+        |                 $RHEMA_CAP_SOCKET + token (a shell body)
         v
-rhema-code (__decision)   profile from RHEMA_DECISION_PROFILE
+rhema-code (cap)          POST /v1/decide {"argv": [...], "stdin": "..."}
         |                 settings + secrets -> the instance
         v                 registry -> adapter -> decide()
 rhema-decision            validate, one call, budget
@@ -114,13 +115,13 @@ adapter crates            one HTTP call, reqwest behind `native`
   request, makes the one call under a 15 s budget, and returns the
   response or the failure; the frontend holds the provider as `Arc<dyn
   DecisionProvider>` and names it in the output by its kind (`jev`).
-- The **macro half** lives in `rhema-bash::decision`: the init file,
-  the env map, the prompt section. It depends on `rhema-decision` for
-  nothing; the function's body is one exec, like `see`'s.
+- The **macro half** lives in `rhema-bash::decision`: the shell body,
+  the prompt section, and the host-endpoint wiring. It depends on
+  `rhema-decision` for nothing; the body only needs `curl` and `jq`.
 - The **settings** live in `rhema-config`.
-- The **assembly** lives in the frontend: rhema-code's `__decision`
-  mode reads the profile, resolves keys through the tiers, builds the
-  adapter through the registry, makes the call, prints. The mode is
+- The **assembly** lives in the frontend: rhema-code's endpoint parses
+  the request, resolves keys through the tiers, builds the adapter
+  through the registry, makes the call, and answers. The endpoint is
   the only place where settings, secrets, and adapters meet.
 
 ## 2. The wire
@@ -383,8 +384,9 @@ crates/
   rhema-config/              DecisionInstance, the two Profile
                               fields, key-tier resolution
   rhema-host-agent/          the `decision` prompt-section field
-  rhema-code/                __decision mode, decision_wire.rs (one wiring
-                              per session key, the gate), setup wiring
+  rhema-code/                decision_wire.rs (the host end: parse,
+                              instance, call, render), cap.rs (the
+                              session socket), setup wiring
 ```
 
 `rhema-decision` depends on `serde`, `serde_json` (the vocabulary
@@ -424,8 +426,8 @@ frontend edits.
   wires even keyless; a `base_url` routes a call to a localhost
   server, for the jev and the openrouter kinds; a blank model goes
   out on the wire as `default_model`'s spelling, per kind.
-- `rhema-bash` (via `init`): init file text, env map contents,
-  section verbatim.
+- `rhema-bash`: the shell body's request and reply framing, the env
+  map contents, the section verbatim.
 - `rhema-config`: the section round-trips and is strict at both
   levels, nulled reads as absent, an empty section is no instance,
   the default is the named instance else the first; the tiers, Debug
@@ -453,8 +455,8 @@ frontend edits.
   add row, the hints inside the dialog's width, the key masked to its
   length, the empty page's hint.
 
-No live-network test lands in CI. By hand, the mode was run against a
-local server speaking the wire, through the real binary, a temp
+No live-network test lands in CI. By hand, the endpoint was run against
+a local server speaking the wire, through the real binary, a temp
 `XDG_CONFIG_HOME`, and a `decision` section whose instances hold a
 `base_url`: the shorthand verbs, the JSON on stdin, `--json`, the
 default (`instance` named, else the first), a keyless default (exit
@@ -482,9 +484,9 @@ that does not build, so the call reports the entry's problem rather than
 the function vanishing), or the environment serves a kind. The switch
 closes both tiers. `decision_wire::wire_for_session` resolves the
 instance once on the host and asks `cap::wire` for the session endpoint.
-A local session execs `rhema __decision`; a sandboxed one gets the shell
-function that posts its request to the endpoint, and keys never enter
-the sandbox. HTTP has no route, so `cap::wire` returns `None` and the macro
+Every wired session gets the shell function that posts its request to
+the endpoint, local and sandboxed alike, and keys never leave the host
+process. HTTP has no route, so `cap::wire` returns `None` and the macro
 and its prompt section stay off. A backend with no forward path, such
 as an LXD VM, still gets the function but its calls exit 4.
 

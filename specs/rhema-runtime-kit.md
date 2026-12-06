@@ -1,15 +1,15 @@
 # rhema-runtime-kit, what a generated bash function needs and how it crosses a sandbox
 
 > **Status:** implemented for jobs, vision, search, and decide.
-> `see`, `search`, `decide`, and a sandboxed `job` are shell text;
-> `job` needs `gob`, not the rhema helper. `search` and `decide` hand
-> their argv to a per-session host endpoint. Local sessions still run
-> the host binary's hidden modes. The sandbox installer still installs
-> the `rhema` binary as the kit's version carrier, but no sandbox
-> feature executes that copy; removing the install is the remaining
-> work. MCP is no longer a kit: `mcp-cli` runs inside the sandbox and
-> reads its own config there. The bridge and socket sections below
-> describe the earlier host-side design and are kept as history.
+> `job`, `see`, `search`, and `decide` are shell text on every surface;
+> `job` needs `gob`, and `search` and `decide` hand their argv to a
+> per-session host endpoint. The `rhema` binary serves `__kit-version`
+> only. The sandbox installer still installs it as the kit's version
+> carrier, but no kit executes that copy; removing the install is the
+> remaining work. MCP is no longer a kit: `mcp-cli` runs inside the
+> sandbox and reads its own config there. The bridge and socket
+> sections below describe the earlier host-side design and are kept as
+> history.
 > **Grounding:** `specs/rhema-sandbox.md` (the seam and its two
 > families), `specs/rhema-mcp.md` (§5, §10, §12), `rhema-bash::init`
 > (today's provisioner), `app/setup.rs` (the five gates).
@@ -22,13 +22,13 @@
 ## 0. Scope
 
 Four features reach the model through the same mechanism: a function
-defined in a `BASH_ENV` init file. `job` is shell text over `gob` in a
-sandbox and the hidden `__jobs` mode on the host. `see` is shell text
-that stages an image. `search` and `decide` are shell text over a
-per-session host endpoint: the function sends its argv to the host
-over a Unix socket, and the host resolves the profile, providers, and
-keys in its own memory. `mcp` moved to its own CLI. Each one is placed
-wherever the session's bash runs.
+defined in a `BASH_ENV` init file. `job` is shell text over `gob`.
+`see` is shell text that stages an image. `search` and `decide` are
+shell text over a per-session host endpoint: the function sends its
+argv to the host over a Unix socket, and the host resolves the profile,
+providers, and keys in its own memory. `mcp` moved to its own CLI. Each
+one is placed wherever the session's bash runs. No feature runs a
+helper mode; the shell body is the whole implementation.
 
 **In scope:** one kit description shared by the four; placement into a
 local temp dir, a backend-shared dir, or a sandbox-side cache;
@@ -80,9 +80,10 @@ A kit is a pure description, no filesystem work:
 pub struct Kit {
     /// `jobs`, `vision`, `search`, `decision`.
     pub feature: Feature,
-    /// The stubs this feature adds: one per hidden-mode macro.
+    /// The stubs this feature may add: one per binary-backed macro.
+    /// Every current kit leaves this empty.
     pub stubs: Vec<Stub>,
-    /// The shell macros this feature adds: `see`.
+    /// The shell macros this feature adds.
     pub shells: Vec<Shell>,
     /// Env entries besides `BASH_ENV` and the bin var (token, profile,
     /// media dir, staging dir, session file).
@@ -104,9 +105,8 @@ four things where a mistake is a reviewed failure:
 
 `rhema_bash::runtime::init_text` generates the function text and the
 placement writes it. A shared root lets the host write the file
-directly; a sandbox with no shared root uploads the same text. The
-`__init` mode remains on the helper as a diagnostic, not as the
-placement path. The placement that talks to a sandbox lives in
+directly; a sandbox with no shared root uploads the same text. No
+helper mode generates it. The placement that talks to a sandbox lives in
 `rhema-sandbox::kit` (§12.1), because every frontend already depends on
 that crate and `rhema-sandbox` depends on `rhema-bash`, never the
 reverse.
@@ -207,16 +207,16 @@ session's kit set:
 
     <session>/init.sh
 
-The function bodies are static. A helper stub is
-`job() { "$RHEMA_JOBS_BIN" __jobs "$@"; }`; a shell macro carries its
-body verbatim, so `see` names no binary. The values that differ per
-session (bin, token, staging, jobs session, media) are env entries. A
-feature whose env is absent exits with "not available in this session".
+The function bodies are static. Every current kit is a shell macro: the
+body is the shell text itself, so `job` and `see` name no binary. The
+values that differ per session (staging, jobs session, endpoint socket
+and token) are env entries. A feature whose env is absent exits with
+"not available in this session".
 
 Under a shared root the host writes the file directly. A sandbox with
 no shared root gets the same text through `write_file`, once per kit
-set. The `__init` helper mode is still available for a manual
-diagnosis; it is no longer how a placement makes the file.
+set. No helper mode writes or regenerates the file; the placer writes
+the static text.
 
 ### 3.4 Cleanup
 
@@ -364,12 +364,12 @@ needs them.
 ## 7. The helper
 
 The helper is installed inside the sandbox, never copied from the host.
-No sandbox kit executes that copy now. `job`, `see`, `search`, and
-`decide` are shell text in a sandbox, and `mcp-cli` is its own binary.
+No kit executes that copy now. `job`, `see`, `search`, and `decide`
+are shell text on every surface, and `mcp-cli` is its own binary.
 The install remains as the version carrier every kit probes through
-`__kit-version`; removing it is tracked in §11. On the host, the same
-binary still serves the hidden `__jobs`, `__vision`, `__search`, and
-`__decision` modes.
+`__kit-version`; removing it is tracked in §11. The host binary serves
+`__kit-version` only: all four macros are shell text, so no feature,
+sandbox or host, executes a copy.
 The host's binary is the wrong OS and architecture for an ssh box or a
 container on another machine, and a copy is tens of megabytes at best.
 
@@ -399,7 +399,7 @@ host checked. The channel is `stable` for a release host and `edge` for
 a dev host; the version check decides whether the result is usable.
 
 `KIT_VERSION` is a small integer, bumped when the init contract or a
-hidden mode changes. It is separate from the package version: a newer
+helper mode surface changes. It is separate from the package version: a newer
 helper that reports a compatible `KIT_VERSION` is fine, so the host does
 not need its exact build. A helper that is too old gets the current
 release installed beside it, and the host's own binary is untouched.
@@ -416,7 +416,7 @@ same way.
 
 | feature | helper | shared state | bridge | secrets | note |
 |---|---|---|---|---|---|
-| jobs | install probe | yes: the jobs dir, or a pull | no | no | shell macro over `gob` in a sandbox |
+| jobs | install probe | yes: the jobs dir, or a pull | no | no | shell macro over `gob` on every surface |
 | vision | no | yes: the staging dir, or a pull | no | no | shell macro; fs-disjoint pulls the staged files |
 | search | install probe | no | yes: host endpoint | yes: host-side chain | shell macro; host resolves and runs the chain |
 | decide | install probe | no | yes: host endpoint | yes: host-side instance | shell macro; host resolves and runs the instance |
@@ -488,14 +488,15 @@ and `decide` take the host-endpoint route:
 
 - **Matrix.** For each backend capability set, each kit's `Needs` maps
   to placed or skipped, and the prompt section follows.
-- **Init.** `__init` emits every stub, guards a missing env with the
-  "not available" message, and is byte-stable for a stub set.
+- **Init.** One file carries every shell body and stub, guards a
+  missing env with the "not available" message, and is byte-stable for
+  a kit set.
 - **Local placement.** The existing wiring tests keep passing with the
   generated init; `BASH_ENV` and the bin vars reach the command.
 - **Shared placement.** The mock sandbox sees the root and the socket
   dir; drop removes the dir and unlinks the socket.
 - **Sandbox placement.** The mock sees `mktemp -d`, the install probe,
-  `__init`, the state pull, and the drop `rm -rf`.
+  the init text, the state pull, and the drop `rm -rf`.
 - **Stale sweep.** An old `rhema-*` dir goes, a fresh one stays, and a
   directory owned by another user stays.
 - **Bridge.** A real UDS in a temp dir accepts a connection, drop
@@ -508,7 +509,7 @@ and `decide` take the host-endpoint route:
 0. **Env channel.** `RunRequest.env` and the `ShellTools` map;
    verify with the scripted sandbox. One day.
 1. **Kit types, the static init, and local placement.** Move the five
-   wirings onto `Kit` and the helper's `__init`; add the cleanup guard
+   wirings onto `Kit` and the generated init; add the cleanup guard
    and the matrix/init tests; no behavior change; the local path stays a
    temp dir. Three days.
 2. **Shared placement and the installer.** The per-user root, the three
@@ -526,8 +527,8 @@ backend actually did, not what the table predicted.
 Status: the env channel, the local placement, the Docker/LXD/ecrou
 runtime mounts, the in-sandbox installer, and the SSH/HTTP placement are
 in. Every sandbox kit is gated on `__kit-version`, but the `rhema`
-binary the installer places is only a version carrier now; no sandbox
-feature executes that copy.
+binary the installer places is only a version carrier now; no feature,
+sandbox or host, executes that copy.
 SSH and HTTP install into `$HOME/.cache/rhema` and read the init file
 and the per-session state from there.
 
@@ -574,8 +575,8 @@ except a non-persistent ecrou sandbox.
 6. **Fail closed.** A kit that cannot be placed is absent from the
    prompt and the shell; it never half-works.
 7. **The init file is generated inside the sandbox and static per kit
-   version.** The function bodies are static (`job()` runs `gob` in a
-   sandbox, `see()` stages an image, `search()` and `decide()` post to
+   version.** The function bodies are static (`job()` runs `gob`,
+   `see()` stages an image, `search()` and `decide()` post to
    the host endpoint), and the per-session values are env. One file, no
    chain, no host write, no shared root.
 8. **The shared root is for the install, the session tree, and the host
@@ -641,5 +642,5 @@ except a non-persistent ecrou sandbox.
 - Should the helper install be per sandbox instance or per user path?
   A persisted container keeps it; a recreated one reinstalls unless the
   runtime root's `bin/` survives.
-- When the small helper ships, does the full `rhema` binary keep the
-  hidden modes, or do they leave `rhema-code` entirely?
+- `__kit-version` is now the only hidden mode; does the small helper
+  keep it, or does the installer read the version another way?
