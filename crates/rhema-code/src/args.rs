@@ -240,13 +240,17 @@ pub enum Command {
     Update,
     /// Prints the runtime kit version. The installer checks it after
     /// a copy and the host compares it before using an install.
-    #[command(name = "__kit-version")]
+    ///
+    /// Hidden from the help: the installer calls it, no user does.
+    #[command(name = "__kit-version", hide = true)]
     KitVersion,
     /// The pass-through that makes the agent shell's `job` macro work:
     /// `rhema __jobs …` owns the background-job verbs, which delegate to
     /// the backend CLI behind one shim (see [`rhema_bash::jobs`]).
     /// Outside a wired shell the verbs that need a session exit 4.
-    #[command(name = "__jobs")]
+    ///
+    /// Hidden from the help: the shell function calls it, no user does.
+    #[command(name = "__jobs", hide = true)]
     Jobs {
         /// The CLI's own argv, passed through untouched.
         #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
@@ -403,6 +407,7 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory as _;
 
     fn parse(args: &[&str]) -> Args {
         Args::parse_from(std::iter::once("rhema").chain(args.iter().copied()))
@@ -410,6 +415,20 @@ mod tests {
 
     fn try_parse(args: &[&str]) -> Result<Args, clap::Error> {
         Args::try_parse_from(std::iter::once("rhema").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn helper_verbs_stay_out_of_the_help() {
+        let command = Args::command();
+        for sub in command.get_subcommands() {
+            if sub.get_name().starts_with("__") {
+                assert!(
+                    sub.is_hide_set(),
+                    "{} must not appear in the help",
+                    sub.get_name()
+                );
+            }
+        }
     }
 
     #[test]
