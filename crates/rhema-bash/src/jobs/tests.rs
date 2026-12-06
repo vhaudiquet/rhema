@@ -287,6 +287,7 @@ fn a_backend_with_the_flag_is_ready() {
 }
 
 /// A record carrying a job payload, the shape `reconcile` hands a kind.
+#[cfg(unix)]
 fn job_record(tag: &str, id: &str, command: &str) -> rhema_submissions::Record {
     rhema_submissions::Record {
         id: rhema_submissions::SubmissionId::new("0000000000000001-00").unwrap(),
