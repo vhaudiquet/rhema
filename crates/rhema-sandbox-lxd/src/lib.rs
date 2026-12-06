@@ -269,7 +269,7 @@ fn instance_cwd(mounted: bool, workspace: &str, cwd: &str) -> Option<String> {
 /// its own `--cwd`, preferred over the shim's `cd` prefix, cleaner,
 /// and no shell quoting for the directory. Nothing after `--` is
 /// quoted: the argv rides the exec API intact, no shell reparse.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn exec_argv(
     instance: &str,
     mounted: bool,

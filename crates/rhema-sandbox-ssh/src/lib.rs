@@ -341,7 +341,7 @@ fn cd_prefix(cwd: &str) -> Option<String> {
 /// rides as one quoted word: the far end reparses the command
 /// string with the login shell, so an unquoted script would reach
 /// `bash -c` as a word list.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn exec_command(timeout_secs: u64, cwd: &str, command: &str) -> String {
     exec_command_env(
         timeout_secs,

@@ -144,7 +144,7 @@ fn container_cwd(workspace: &str, cwd: &str) -> Option<String> {
 /// <container> timeout --kill-after=5 <secs> bash -c <command>`.
 /// `docker exec` has its own `--workdir`, preferred over the shim's
 /// `cd` prefix, cleaner, and no shell quoting for the directory.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn exec_argv(
     container: &str,
     workspace: &str,
