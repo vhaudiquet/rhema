@@ -31,19 +31,6 @@ fn a_tag_longer_than_an_id_is_not_a_session() {
 }
 
 #[test]
-fn a_started_job_announces_its_id() {
-    assert_eq!(
-        parse_added_id("Added job M8c running: bash -c npm run dev\n"),
-        Some("M8c".to_owned())
-    );
-    assert_eq!(
-        parse_added_id("Job 8Pc already running (since 877ms ago)\n"),
-        Some("8Pc".to_owned())
-    );
-    assert_eq!(parse_added_id("something else\n"), None);
-}
-
-#[test]
 fn an_event_line_parses_into_its_row() {
     let added = r#"{"type":"job_added","job_id":"K62","job":{"id":"K62","pid":1916773,"status":"running","command":["bash","-c","echo hi; sleep 1"],"workdir":"/tmp","description":"[probe] sleep demo","created_at":"2026-11-21T18:58:31+01:00","started_at":"2026-11-21T18:58:31+01:00"}}"#;
     let event = parse_event_line(added).expect("an added line parses");
@@ -207,31 +194,6 @@ impl Fake {
 /// keeps the inode unexecutable until it execs. The window is a few
 /// milliseconds; the retry closes it without serializing the suite.
 #[cfg(unix)]
-fn call(fake: &Fake, argv: &[OsString], session: Option<&str>) -> i32 {
-    let mut code = EXIT_NO_BACKEND;
-    for _ in 0..50 {
-        code = run_cli(argv, &fake.backend, fake.dir.path(), session);
-        if code != EXIT_NO_BACKEND {
-            return code;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    code
-}
-
-/// [`owned_rows`], retried for the same reason [`call`] retries.
-#[cfg(unix)]
-fn rows(fake: &Fake, scope: Scope, session: Option<&str>) -> Vec<JobRow> {
-    for _ in 0..50 {
-        if let Ok(rows) = owned_rows(&fake.backend, fake.dir.path(), scope, session) {
-            return rows;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    owned_rows(&fake.backend, fake.dir.path(), scope, session).expect("rows")
-}
-
-#[cfg(unix)]
 fn listing(entries: &str) -> String {
     format!("[{entries}]")
 }
@@ -239,15 +201,6 @@ fn listing(entries: &str) -> String {
 #[cfg(unix)]
 fn entry(id: &str, status: &str, description: &str, exit_code: Option<i32>) -> String {
     entry_in(id, status, description, exit_code, None)
-}
-
-#[cfg(unix)]
-fn entry_with_command(id: &str, status: &str, description: &str, command: &str) -> String {
-    let escaped = command.replace('\\', "\\\\").replace('"', "\\\"");
-    format!(
-        "{{\"id\":\"{id}\",\"status\":\"{status}\",\"command\":[\"bash\",\"-c\",\"{escaped}\"],\
-         \"description\":\"{description}\",\"exit_code\":null,\"workdir\":null}}"
-    )
 }
 
 #[cfg(unix)]
@@ -270,401 +223,6 @@ fn entry_in(
 
 #[cfg(unix)]
 #[test]
-fn a_second_session_cannot_take_over_a_running_line() {
-    let fake = Fake::new(&listing(&entry("abc", "running", "[s1] npm run dev", None)));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("npm"),
-        OsString::from("run"),
-        OsString::from("dev"),
-    ];
-    let code = call(&fake, &argv, Some("s2"));
-    assert_eq!(code, 0);
-    // Refused: the backend never saw an `add`, so its dedupe cannot
-    // rewrite the owner's description.
-    assert!(
-        !fake.calls().contains("add"),
-        "the shim added a second job: {}",
-        fake.calls()
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn the_same_session_asking_again_is_told_the_id() {
-    let fake = Fake::new(&listing(&entry("abc", "running", "[s1] npm run dev", None)));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("npm"),
-        OsString::from("run"),
-        OsString::from("dev"),
-    ];
-    let code = call(&fake, &argv, Some("s1"));
-    assert_eq!(code, 0);
-    assert!(!fake.calls().contains("add"), "{}", fake.calls());
-}
-
-#[cfg(unix)]
-#[test]
-fn one_quoted_word_is_the_line_itself() {
-    // The shell hands `job run "a; b"` over as one word. Quoting it
-    // again would make `bash -c` look for a program named `a; b`.
-    let fake = Fake::new(&listing(""));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("a; b"),
-    ];
-    let code = call(&fake, &argv, Some("s1"));
-    assert_eq!(code, 0);
-    let calls = fake.calls();
-    assert!(
-        calls.contains("add --description [s1] a; b -- bash -c a; b"),
-        "the line was quoted again: {calls}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_free_line_starts_through_the_shell_wrapper() {
-    let fake = Fake::new(&listing(""));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("npm"),
-        OsString::from("run"),
-        OsString::from("dev"),
-    ];
-    let code = call(&fake, &argv, Some("s7"));
-    assert_eq!(code, 0);
-    let calls = fake.calls();
-    assert!(
-        calls.contains("add --description [s7] npm run dev -- bash -c npm run dev"),
-        "the job did not start wrapped and tagged: {calls}"
-    );
-}
-
-#[test]
-fn a_shell_word_that_needs_no_quotes_stays_bare() {
-    // The plain word list reads back exactly as the model wrote it,
-    // which is what the dedupe and the `ls` column compare against.
-    assert_eq!(
-        ["npm", "run", "dev"]
-            .iter()
-            .map(|w| requote(w))
-            .collect::<Vec<_>>()
-            .join(" "),
-        "npm run dev"
-    );
-}
-
-#[test]
-fn a_word_with_spaces_is_quoted_back_together() {
-    // `job run echo "a  b"` hands the shim two words, and the line
-    // the backend runs must keep the double space as one argument.
-    assert_eq!(
-        ["echo", "a  b"]
-            .iter()
-            .map(|w| requote(w))
-            .collect::<Vec<_>>()
-            .join(" "),
-        "echo 'a  b'"
-    );
-    // Metacharacters ride quoted too: unquoted, `bash -c` would
-    // glob, expand, or split them on the reparse.
-    assert_eq!(requote("*"), "'*'");
-    assert_eq!(requote("$HOME"), "'$HOME'");
-    assert_eq!(requote("it's"), "'it'\\''s'");
-    assert_eq!(requote(""), "''");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_quoted_argument_round_trips_through_the_backend_line() {
-    // The listing shows the job the shim would have started, its
-    // command carrying the quoted form: the same words ask again and
-    // find their own row, so quoting survives the trip both ways.
-    let quoted = listing(&entry_with_command(
-        "abc",
-        "running",
-        "[s1] echo 'a  b'",
-        "echo 'a  b'",
-    ));
-    let fake = Fake::new(&quoted);
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("echo"),
-        OsString::from("a  b"),
-    ];
-    let code = call(&fake, &argv, Some("s1"));
-    assert_eq!(code, 0);
-    let calls = fake.calls();
-    assert!(
-        !calls.contains("add"),
-        "the quoted line must dedupe against its own row: {calls}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_stopped_job_does_not_block_a_new_one() {
-    let fake = Fake::new(&listing(&entry(
-        "abc",
-        "stopped",
-        "[s1] npm run dev",
-        Some(0),
-    )));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("npm"),
-        OsString::from("run"),
-        OsString::from("dev"),
-    ];
-    assert_eq!(call(&fake, &argv, Some("s1")), 0);
-    assert!(fake.calls().contains("add"), "{}", fake.calls());
-}
-
-#[cfg(unix)]
-#[test]
-fn the_listing_is_the_sessions_own_unless_asked_for_all() {
-    let fake = Fake::new(&listing(&format!(
-        "{},{}",
-        entry("abc", "running", "[s1] npm run dev", None),
-        entry("def", "stopped", "[s2] cargo build", Some(0)),
-    )));
-    let mine = rows(&fake, Scope::Session, Some("s1"));
-    assert_eq!(
-        mine.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
-        ["abc"]
-    );
-    let all = rows(&fake, Scope::Machine, Some("s1"));
-    assert_eq!(
-        all.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
-        ["abc", "def"]
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_job_started_outside_the_shim_is_nobodys() {
-    let fake = Fake::new(&listing(&entry("abc", "running", "hand started", None)));
-    let mine = rows(&fake, Scope::Session, Some("s1"));
-    assert!(mine.is_empty());
-    let all = rows(&fake, Scope::Machine, Some("s1"));
-    assert_eq!(all.len(), 1);
-    assert_eq!(all[0].session, None);
-    assert_eq!(all[0].command, "npm run dev");
-}
-
-#[cfg(unix)]
-#[test]
-fn shutdown_stops_only_this_sessions_running_jobs() {
-    let fake = Fake::new(&listing(&format!(
-        "{},{},{}",
-        entry("abc", "running", "[s1] npm run dev", None),
-        entry("def", "running", "[s2] cargo build", None),
-        entry("ghi", "stopped", "[s1] cargo test", Some(0)),
-    )));
-    let code = shutdown_command(&fake.backend, fake.dir.path(), Some("s1"));
-    assert_eq!(code, 0);
-    let calls = fake.calls();
-    assert!(calls.contains("stop abc"), "{calls}");
-    assert!(!calls.contains("stop def"), "{calls}");
-    assert!(!calls.contains("stop ghi"), "{calls}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_stop_records_the_id_for_its_session() {
-    let fake = Fake::new(&listing(&entry(
-        "abc",
-        "running",
-        "[sr1] npm run dev",
-        None,
-    )));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("stop"),
-        OsString::from("abc"),
-    ];
-    assert_eq!(call(&fake, &argv, Some("sr1")), 0);
-    let recorded = stopped_ids_in(&stopped_record_path("sr1"));
-    assert!(recorded.contains("abc"), "the stop left no record");
-    forget_stopped_in(&stopped_record_path("sr1"));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_stop_the_backend_refused_is_not_recorded() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let state = dir.path().join("state.json");
-    std::fs::write(&state, "[]").expect("state");
-    let backend = script(
-        dir.path(),
-        "gob",
-        &format!(
-            "#!/bin/sh\ncase \"$1\" in\n  list) cat '{}'; exit 0;;\n  stop) exit 1;;\n  *) exit 0;;\nesac\n",
-            state.display()
-        ),
-    );
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("stop"),
-        OsString::from("abc"),
-    ];
-    assert_eq!(call_with(&backend, dir.path(), &argv, Some("sr2")), 1);
-    assert!(
-        stopped_ids_in(&stopped_record_path("sr2")).is_empty(),
-        "a refused stop recorded nothing"
-    );
-    forget_stopped_in(&stopped_record_path("sr2"));
-}
-
-#[cfg(unix)]
-#[test]
-fn shutdown_records_the_jobs_it_stopped() {
-    let fake = Fake::new(&listing(&format!(
-        "{},{}",
-        entry("abc", "running", "[sr3] npm run dev", None),
-        entry("def", "running", "[s2] cargo build", None),
-    )));
-    assert_eq!(
-        shutdown_command(&fake.backend, fake.dir.path(), Some("sr3")),
-        0
-    );
-    let recorded = stopped_ids_in(&stopped_record_path("sr3"));
-    assert!(recorded.contains("abc"), "the shutdown left no record");
-    assert!(
-        !recorded.contains("def"),
-        "another session's job recorded against this one"
-    );
-    forget_stopped_in(&stopped_record_path("sr3"));
-}
-
-#[cfg(unix)]
-#[test]
-fn an_absent_record_reads_as_nothing() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    assert!(
-        stopped_ids_in(&dir.path().join("absent")).is_empty(),
-        "no file, no ids"
-    );
-}
-
-#[cfg(unix)]
-fn call_with(backend: &Path, cwd: &Path, argv: &[OsString], session: Option<&str>) -> i32 {
-    let mut code = EXIT_NO_BACKEND;
-    for _ in 0..50 {
-        code = run_cli(argv, backend, cwd, session);
-        if code != EXIT_NO_BACKEND {
-            return code;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    code
-}
-
-#[cfg(unix)]
-#[test]
-fn a_missing_session_is_not_a_wired_shell() {
-    let fake = Fake::new(&listing(""));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("npm"),
-        OsString::from("run"),
-        OsString::from("dev"),
-    ];
-    assert_eq!(call(&fake, &argv, None), EXIT_NOT_WIRED);
-    assert!(fake.calls().is_empty(), "{}", fake.calls());
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unparsed_start_line_falls_back_to_the_tagged_listing() {
-    let fake = Fake::new(&listing(&entry("xyz", "running", "[s1] npm run dev", None)));
-    assert_eq!(
-        find_by_description(&fake.backend, fake.dir.path(), "[s1] npm run dev"),
-        Some("xyz".to_owned())
-    );
-    assert_eq!(
-        find_by_description(&fake.backend, fake.dir.path(), "[s1] other"),
-        None
-    );
-}
-
-#[cfg(unix)]
-fn fake_bin(dir: &std::path::Path) -> PathBuf {
-    script(dir, "rhema-fake", "#!/bin/sh\necho \"$@\"\n")
-}
-
-#[cfg(unix)]
-#[test]
-fn the_state_provision_writes_no_init_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let bin = fake_bin(dir.path());
-    let state = dir.path().join("state");
-    let wiring = provision_in_dir(state, None, Some(&bin), "no-init", false).expect("provisions");
-    assert!(!wiring.init_path.exists(), "production writes no init");
-    assert!(
-        !wiring.shell_env.contains_key(VAR_BASH_ENV),
-        "the kit placement names the one init file: {:?}",
-        wiring.shell_env
-    );
-    assert_eq!(
-        wiring.shell_env.get(VAR_BIN).map(String::as_str),
-        Some(bin.to_string_lossy().as_ref())
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn the_init_file_defines_the_function_in_a_noninteractive_shell() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let bin = fake_bin(dir.path());
-    let wiring = provision_with_bin(None, &bin, "s9").expect("wiring");
-    let out = std::process::Command::new("bash")
-        .env(VAR_BASH_ENV, &wiring.shell_env[VAR_BASH_ENV])
-        .env(VAR_BIN, &wiring.shell_env[VAR_BIN])
-        .env(VAR_SESSION, &wiring.shell_env[VAR_SESSION])
-        .arg("-c")
-        .arg("job run 'echo hi'")
-        .output()
-        .expect("bash");
-    assert!(out.status.success(), "{out:?}");
-    let text = String::from_utf8_lossy(&out.stdout);
-    // The fake binary prints its argv, so this is the function's forward
-    // and nothing more.
-    assert!(text.contains("__jobs run echo hi"), "{text}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_predecessor_init_still_defines_its_own_function() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let bin = fake_bin(dir.path());
-    let previous = dir.path().join("previous.bash");
-    std::fs::write(&previous, "previous_macro() { echo previous; }\n").expect("previous");
-    let wiring = provision_with_bin(Some(previous.into_os_string()), &bin, "s9").expect("wiring");
-    let out = std::process::Command::new("bash")
-        .env(VAR_BASH_ENV, &wiring.shell_env[VAR_BASH_ENV])
-        .env(VAR_BIN, &wiring.shell_env[VAR_BIN])
-        .arg("-c")
-        .arg("previous_macro && job ls")
-        .output()
-        .expect("bash");
-    assert!(out.status.success(), "{out:?}");
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("previous"), "{text}");
-    assert!(text.contains("__jobs ls"), "{text}");
-}
-
-#[cfg(unix)]
-#[test]
 fn a_job_started_elsewhere_in_the_session_still_belongs_to_it() {
     // The tag is the ownership record, not the directory: a server a
     // `cd` started belongs to the strip that started it.
@@ -678,69 +236,10 @@ fn a_job_started_elsewhere_in_the_session_still_belongs_to_it() {
         None,
         Some(elsewhere.to_str().expect("utf8 path")),
     )));
-    let mine = rows(&fake, Scope::Session, Some("s1"));
+    let mine = rows_for(&fake.backend, fake.dir.path(), "s1").expect("a listing");
     assert_eq!(
         mine.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
         ["abc"]
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn the_same_line_in_another_directory_is_a_different_job() {
-    // The backend dedupes by argv AND working directory, so a session
-    // starting the same command in its own directory must not be told
-    // about a job running somewhere else.
-    let fake = Fake::new("[]");
-    fake.set_listing(&listing(&entry_in(
-        "abc",
-        "running",
-        "[s1] npm run dev",
-        None,
-        Some("/somewhere/else"),
-    )));
-    let argv = vec![
-        OsString::from("job"),
-        OsString::from("run"),
-        OsString::from("npm"),
-        OsString::from("run"),
-        OsString::from("dev"),
-    ];
-    assert_eq!(call(&fake, &argv, Some("s2")), 0);
-    let calls = fake.calls();
-    assert!(calls.contains("add"), "the run was refused: {calls}");
-}
-
-#[cfg(unix)]
-#[test]
-fn the_init_file_is_exactly_the_forward_and_its_guard() {
-    // The manual end-to-end runs reproduce this text byte for byte, and
-    // the function is the model's whole interface: pin both.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let bin = fake_bin(dir.path());
-    let wiring = provision_with_bin(None, &bin, "s9").expect("wiring");
-    let text = std::fs::read_to_string(&wiring.init_path).expect("init");
-    assert_eq!(
-        text,
-        format!(
-            "# generated by rhema-bash; do not edit\n\
-             {NAME}() {{ \"${VAR_BIN}\" {MODE} \"$@\"; }}\n"
-        )
-    );
-
-    let previous = dir.path().join("previous.bash");
-    std::fs::write(&previous, "").expect("previous");
-    let chained =
-        provision_with_bin(Some(previous.clone().into_os_string()), &bin, "s9").expect("wiring");
-    let text = std::fs::read_to_string(&chained.init_path).expect("init");
-    assert_eq!(
-        text,
-        format!(
-            "# generated by rhema-bash; do not edit\n\
-             source '{}' || true\n\
-             {NAME}() {{ \"${VAR_BIN}\" {MODE} \"$@\"; }}\n",
-            previous.display()
-        )
     );
 }
 
@@ -946,13 +445,14 @@ fn a_stopped_row_nobody_tracked_is_not_adopted() {
 
 #[test]
 fn a_retag_moves_the_tag_the_wired_shell_reads() {
-    let wiring =
-        provision_with_bin(None, Path::new("/bin/true"), "0001794000000000-00").expect("wiring");
-    let file = wiring.session_path();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let wiring = provision_shared(state.clone(), "0001794000000000-00").expect("wiring");
+    let file = state.join("session");
     // The first shell reads the tag the process provisioned.
     assert_eq!(
-        session_tag(None, Some(&file)).as_deref(),
-        Some("0001794000000000-00")
+        std::fs::read_to_string(&file).expect("the tag file"),
+        "0001794000000000-00"
     );
     // A frontend that attaches another conversation rewrites the file,
     // and the shell's env map, frozen at provisioning time, follows.
@@ -962,26 +462,9 @@ fn a_retag_moves_the_tag_the_wired_shell_reads() {
         "the env map is the shell's, not the frontend's"
     );
     assert_eq!(
-        session_tag(Some(wiring.shell_env[VAR_SESSION].clone()), Some(&file)).as_deref(),
-        Some("0001794000000001-00")
+        std::fs::read_to_string(&file).expect("the tag file"),
+        "0001794000000001-00"
     );
-}
-
-#[test]
-fn a_wiring_without_a_tag_file_falls_back_to_the_env_var() {
-    assert_eq!(
-        session_tag(Some("s1".to_owned()), None).as_deref(),
-        Some("s1")
-    );
-    let dir = tempfile::tempdir().expect("tempdir");
-    let empty = dir.path().join("session");
-    std::fs::write(&empty, "").expect("empty");
-    assert_eq!(
-        session_tag(Some("s1".to_owned()), Some(&empty)).as_deref(),
-        Some("s1"),
-        "an empty tag file is no tag"
-    );
-    assert_eq!(session_tag(Some(String::new()), None), None);
 }
 
 #[cfg(unix)]

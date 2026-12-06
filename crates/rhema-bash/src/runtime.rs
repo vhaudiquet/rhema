@@ -20,7 +20,7 @@ pub const VAR_CAP_TOKEN: &str = "RHEMA_CAP_TOKEN";
 /// The kit contract's version: the init file shape and the helper's
 /// modes. Bumped when either changes, so an installed helper from an
 /// older contract is replaced instead of silently missing a mode.
-pub const KIT_VERSION: u32 = 5;
+pub const KIT_VERSION: u32 = 6;
 
 /// The generated surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,7 +60,7 @@ pub struct Needs {
 }
 
 impl Needs {
-    /// A macro over the helper and its per-session state: jobs.
+    /// A macro over the backend and its per-session state: jobs.
     pub const MACRO: Self = Self {
         exec: true,
         shared_state: true,

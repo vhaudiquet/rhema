@@ -161,14 +161,6 @@ pub async fn run(mut args: Args) -> anyhow::Result<()> {
             println!("{}", rhema_bash::runtime::KIT_VERSION);
             std::process::exit(0);
         }
-        // The jobs macro's road: `job …` in the agent shell execs
-        // `rhema __jobs …`, whose exit code owns the process.
-        Some(crate::args::Command::Jobs { args: rest }) => {
-            let mut argv = Vec::with_capacity(rest.len() + 1);
-            argv.push(std::ffi::OsString::from(rhema_bash::jobs::MODE));
-            argv.extend(rest);
-            std::process::exit(rhema_bash::jobs::cli_run(&argv));
-        }
         // The update verb prints for a pipe as happily as for a
         // terminal, so it runs before the terminal check below.
         Some(crate::args::Command::External(tokens)) => {

@@ -244,18 +244,6 @@ pub enum Command {
     /// Hidden from the help: the installer calls it, no user does.
     #[command(name = "__kit-version", hide = true)]
     KitVersion,
-    /// The pass-through that makes the agent shell's `job` macro work:
-    /// `rhema __jobs …` owns the background-job verbs, which delegate to
-    /// the backend CLI behind one shim (see [`rhema_bash::jobs`]).
-    /// Outside a wired shell the verbs that need a session exit 4.
-    ///
-    /// Hidden from the help: the shell function calls it, no user does.
-    #[command(name = "__jobs", hide = true)]
-    Jobs {
-        /// The CLI's own argv, passed through untouched.
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
-        args: Vec<std::ffi::OsString>,
-    },
     /// Any unrecognized subcommand: exit 2 like clap's old error
     /// shape. The MCP surface is the standalone `mcp` binary now.
     #[command(external_subcommand)]

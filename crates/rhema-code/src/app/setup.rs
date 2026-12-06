@@ -4,7 +4,7 @@
 //! agent builds read.
 
 use super::*;
-use rhema_bash::runtime::{Feature, Kit, Needs, Shell, Stub};
+use rhema_bash::runtime::{Feature, Kit, Needs, Shell};
 use rhema_provider_registry::build;
 
 /// Everything the runner fixed before the app started: flags, store,
@@ -1174,33 +1174,17 @@ pub(crate) fn session_agent_config(
                 .map(|wiring| (wiring.shell_env.clone(), wiring.section))
         }
     } else {
-        rhema_bash::jobs::wire(None, jobs_tag)
+        rhema_bash::jobs::wire(jobs_tag)
             .cloned()
             .map(|wiring| (wiring.shell_env.clone(), wiring.section))
     };
     if let Some((env, section)) = jobs {
-        // A sandbox drives `gob` from the init file: the helper binary
-        // is not installed for it. The host keeps the hidden mode, where
-        // the running binary is already there.
-        if sandboxed.is_some() {
-            kits.push(kit_for_shell(
-                Feature::Jobs,
-                env,
-                jobs_shell(),
-                Needs::MACRO,
-            ));
-        } else {
-            kits.push(kit_for(
-                Feature::Jobs,
-                env,
-                vec![builtin_stub(
-                    rhema_bash::jobs::NAME,
-                    rhema_bash::jobs::VAR_BIN,
-                    vec![rhema_bash::jobs::MODE],
-                )],
-                Needs::MACRO,
-            ));
-        }
+        kits.push(kit_for_shell(
+            Feature::Jobs,
+            env,
+            jobs_shell(),
+            Needs::MACRO,
+        ));
         sections.insert(Feature::Jobs, section);
     }
 
@@ -1371,39 +1355,24 @@ pub(crate) fn session_agent_config(
     (config, subagents, missing_tools)
 }
 
-/// The built-in kit stub: the names are constants, so an invalid one
-/// is a bug in this tree, not a session's input.
-pub(crate) fn builtin_stub(name: &str, bin_var: &str, args: Vec<&str>) -> Stub {
-    Stub::new(name, bin_var, args.into_iter().map(str::to_owned).collect())
-        .expect("the built-in kit stub is a valid bash identifier")
-}
-
 /// One kit from a wiring's env: `BASH_ENV` is the placement's, and the
 /// inherited file is baked into the init text, not carried as a var.
-pub(crate) fn kit_for(
-    feature: Feature,
-    env: std::collections::BTreeMap<String, String>,
-    stubs: Vec<Stub>,
-    needs: Needs,
-) -> Kit {
-    let vars = env
-        .into_iter()
-        .filter(|(name, _)| name != "BASH_ENV" && name != "RHEMA_INHERITED_BASH_ENV")
-        .collect();
-    Kit::new(feature, stubs, needs).with_vars(vars)
-}
-
-/// The same kit with one shell macro and no helper stub.
 pub(crate) fn kit_for_shell(
     feature: Feature,
     env: std::collections::BTreeMap<String, String>,
     shell: Shell,
     needs: Needs,
 ) -> Kit {
-    kit_for(feature, env, Vec::new(), needs).with_shell(shell)
+    let vars = env
+        .into_iter()
+        .filter(|(name, _)| name != "BASH_ENV" && name != "RHEMA_INHERITED_BASH_ENV")
+        .collect();
+    Kit::new(feature, Vec::new(), needs)
+        .with_vars(vars)
+        .with_shell(shell)
 }
 
-/// The `job` macro for a sandbox: `gob` and `jq`, no helper process.
+/// The `job` macro: `gob` and `jq`, no helper process.
 pub(crate) fn jobs_shell() -> Shell {
     rhema_bash::jobs::shell()
 }

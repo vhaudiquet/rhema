@@ -4,7 +4,7 @@
 //! The jobs themselves are the agent shell's: `job run` starts one
 //! through the backend, `job ls` lists this session's. The frontend
 //! holds one subscription to the backend's event stream (`gob events
-//! --all`, filtered on the session tag the shim writes into every job's
+//! --all`, filtered on the session tag the macro writes into every job's
 //! description) and splits what arrives in two. A `job_added` or
 //! `job_started` feeds the status strip. A `job_stopped` or
 //! `job_removed` for a job this subscription tracked running is a
@@ -25,10 +25,10 @@
 //! arrive in order on one pipe.
 //!
 //! One end is no finish at all: a job the session stopped through its
-//! own shim (`job stop`, `job rm`, `job shutdown`) mints nothing. The
+//! own macro (`job stop`, `job rm`, `job shutdown`) mints nothing. The
 //! model ordered that end, the stop's own output was the confirmation,
 //! and a notice would spend a turn telling the model what it just did.
-//! The shim's ending verbs
+//! The macro's ending verbs
 //! record the ids they stopped; the subscription reads the session's
 //! record before minting, so an ordered stop leaves the strip silently
 //! while a stop from anywhere else (the user's terminal, another
@@ -38,7 +38,7 @@
 //! into the very announcement the model never deserved. The record
 //! and the event
 //! race now that latency is the daemon's emit: `gob stop` returns
-//! before the shim's append lands, so an end re-reads the record once,
+//! before the macro's append lands, so an end re-reads the record once,
 //! a moment later, before minting.
 //!
 //! The tag is the conversation's checkpoint id, not a per-process name:
@@ -56,18 +56,18 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rhema_bash::jobs::{EXIT_NO_BACKEND, EventKind, JobEvent, JobRow};
+use rhema_bash::jobs::{EventKind, JobEvent, JobRow};
 use rhema_host_agent::Steering;
 use rhema_sandbox::{OutputOnly, RunRequest, Sandbox};
 
 /// How long the reconnect waits before reopening the stream, and how
-/// long a stop-record re-read gives the shim's append to land. Short:
+/// long a stop-record re-read gives the macro's append to land. Short:
 /// the first is a daemon restart, the second a file write that
 /// normally wins the race outright.
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
@@ -76,7 +76,7 @@ const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 /// the wait promptly instead of after the whole slice.
 const SLICE: Duration = Duration::from_millis(100);
 
-/// The grace a stop-record re-read gives the shim's append. The
+/// The grace a stop-record re-read gives the macro's append. The
 /// append follows `gob stop`'s exit within milliseconds; the event
 /// can arrive first, because the daemon emits as it kills.
 const STOP_RECORD_GRACE: Duration = Duration::from_millis(300);
@@ -104,12 +104,12 @@ const REMOTE_STOPPED_MARKER: &str = "__RHEMA_JOBS_STOPPED__";
 /// empty would mint a vanish-finish for every tracked job.
 const REMOTE_FAILED_MARKER: &str = "__RHEMA_JOBS_FAILED__";
 
-/// One job as the strip draws it: the shim's row plus the age this
+/// One job as the strip draws it: the listing's row plus the age this
 /// process has watched it, which is the only clock available without
 /// parsing the backend's timestamps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobEntry {
-    /// What the shim reported.
+    /// What the listing reported.
     pub row: JobRow,
     /// Time since this process first saw the job.
     pub age: Duration,
@@ -391,13 +391,11 @@ impl Drop for JobsHandle {
 
 impl JobsHandle {
     /// Starts the event subscription over `session`'s tag, or `None`
-    /// when there is nothing to subscribe to: no backend installed, or
-    /// no binary to run the shim from.
+    /// when there is no backend installed to subscribe to.
     pub fn spawn(session: String) -> Option<Self> {
         if !backend_ready() {
             return None;
         }
-        let bin = std::env::current_exe().ok()?;
         // A copy for the thread: the handle keeps its own, and the
         // record's cleanup reads the handle's after both.
         let thread_session = session.clone();
@@ -413,7 +411,6 @@ impl JobsHandle {
             .name("rhema-jobs".to_owned())
             .spawn(move || {
                 subscribe(
-                    bin,
                     thread_session,
                     thread_entries,
                     thread_feed,
@@ -437,7 +434,7 @@ impl JobsHandle {
     ///
     /// The local [`Self::spawn`] holds `gob events` open. A sandboxed
     /// session has no such stream: the daemon lives behind SSH or
-    /// HTTP. This poller runs the jobs shim inside the sandbox on a
+    /// HTTP. This poller runs the job listing inside the sandbox on a
     /// timer, reconciles the listing exactly like a reconnect, and
     /// mints the same finish feed. The trade is latency, not semantics.
     pub fn spawn_remote(
@@ -729,27 +726,16 @@ enum Listing {
 }
 
 /// One listing, as the seed and each reconnect's reconcile ask for it:
-/// the shim's own listing, scoped by the tag.
-fn listing(bin: &Path, session: &str) -> Listing {
-    let output = std::process::Command::new(bin)
-        .arg(rhema_bash::jobs::MODE)
-        .arg("ls")
-        .arg("--json")
-        .arg("--session")
-        .arg(session)
-        .output();
-    let Ok(output) = output else {
-        return Listing::Failed;
-    };
-    if output.status.code() == Some(EXIT_NO_BACKEND) {
-        return Listing::NoBackend;
+/// the backend's rows, scoped by the tag. A failed listing is not an
+/// empty one: reading it as empty would mint a vanish-finish for every
+/// tracked job.
+fn listing(session: &str) -> Listing {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match rhema_bash::jobs::rows_for(&backend_path(), &cwd, session) {
+        Ok(rows) => Listing::Rows(rows),
+        Err(rhema_bash::jobs::ListingError::NoBackend) => Listing::NoBackend,
+        Err(_) => Listing::Failed,
     }
-    // A listing that fails to parse is not an empty one: reading it
-    // as empty would mint a vanish-finish for every tracked job.
-    serde_json::from_slice::<Vec<JobRow>>(&output.stdout)
-        .map(Listing::Rows)
-        .map_err(|_| ())
-        .unwrap_or(Listing::Failed)
 }
 
 /// Rebuilds the strip's snapshot from the tracked running set. The
@@ -842,7 +828,6 @@ fn sleep_slices(stop: &AtomicBool, duration: Duration) -> bool {
 /// gap and open again. Exits when the handle drops or the backend
 /// vanishes.
 fn subscribe(
-    bin: PathBuf,
     session: String,
     shared: Arc<Mutex<Snapshot>>,
     feed: Arc<Mutex<Feed>>,
@@ -937,7 +922,7 @@ kill "$2" 2>/dev/null"#,
         // The seed, and every reconnect's reconcile: adopt what runs,
         // mint what this subscription tracked and the listing says
         // ended inside the gap.
-        match listing(&bin, &session) {
+        match listing(&session) {
             Listing::NoBackend => return,
             Listing::Rows(rows) => {
                 let stopped = rhema_bash::jobs::stopped_ids(&session);
@@ -967,7 +952,7 @@ kill "$2" 2>/dev/null"#,
             if event.row.session.as_deref() != Some(session.as_str()) {
                 continue;
             }
-            // The shim appends its stop record after `gob stop`
+            // The shell body appends its stop record after `gob stop`
             // returns, and the daemon emits as it kills, so at this
             // latency the record can lose the race. An end of a
             // tracked job re-reads the record once, a moment later,
@@ -1054,7 +1039,7 @@ fn poll_remote(
 
 /// One remote listing and the session's self-stop record, in one exec.
 /// `None` when the poll could not answer: an unreachable sandbox, a
-/// helper that failed, or a listing that did not parse. A missed poll
+/// listing script that failed, or a listing that did not parse. A missed poll
 /// is skipped, never read as an empty one.
 async fn remote_listing(
     jobs: &RemoteJobs,
