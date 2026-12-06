@@ -309,7 +309,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
                 .map(|wiring| (wiring.shell_env.clone(), wiring.section))
         }
     } else {
-        rhema_bash::vision::wire(None)
+        rhema_bash::vision::wire()
             .cloned()
             .map(|wiring| (wiring.shell_env.clone(), wiring.section))
     };

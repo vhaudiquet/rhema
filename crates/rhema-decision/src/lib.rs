@@ -28,10 +28,10 @@
 //! `specs/rhema-decision.md` §5.
 //!
 //! The macro that reaches the model (the `decide` bash function) is
-//! the frontend's wiring (`rhema-bash::decision` plus the
-//! `__decision` mode of the reference frontend); the claw and the
-//! cloud harness assemble their own agents and hold a provider behind
-//! the trait object, which is the whole point of the seam.
+//! the frontend's wiring (`rhema-bash::decision` plus the host
+//! endpoint the reference frontend serves); the claw and the cloud
+//! harness assemble their own agents and hold a provider behind the
+//! trait object, which is the whole point of the seam.
 //!
 //! Layout:
 //! - [`question`]: the three question kinds

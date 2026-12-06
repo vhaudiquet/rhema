@@ -1219,7 +1219,7 @@ pub(crate) fn session_agent_config(
                 .map(|wiring| (wiring.shell_env.clone(), wiring.section))
         }
     } else {
-        rhema_bash::vision::wire(None)
+        rhema_bash::vision::wire()
             .cloned()
             .map(|wiring| (wiring.shell_env.clone(), wiring.section))
     };

@@ -161,41 +161,6 @@ pub async fn run(mut args: Args) -> anyhow::Result<()> {
             println!("{}", rhema_bash::runtime::KIT_VERSION);
             std::process::exit(0);
         }
-        // The static init file: one call per kit install, printed for
-        // the host to write beside the helper. The file carries no
-        // session values; those are env.
-        Some(crate::args::Command::Init { stub }) => {
-            use rhema_bash::runtime::{Stub, stubs_text};
-            // The helper's directory carries `gob` beside it; every
-            // wired shell sees it on PATH.
-            if let Some(dir) = std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
-            {
-                let dir = dir.to_string_lossy().replace('\'', "'\\''");
-                println!("export PATH='{dir}':\"$PATH\"");
-            }
-            let mut stubs = Vec::with_capacity(stub.len());
-            for raw in &stub {
-                match Stub::parse(raw) {
-                    Ok(parsed) => stubs.push(parsed),
-                    Err(err) => {
-                        eprintln!("{err}");
-                        std::process::exit(2);
-                    }
-                }
-            }
-            print!("{}", stubs_text(&stubs));
-            std::process::exit(0);
-        }
-        // The vision CLI owns the process: its exit code is ours, its
-        // stderr is the model's error text.
-        Some(crate::args::Command::Vision { args: rest }) => {
-            let mut argv = Vec::with_capacity(rest.len() + 1);
-            argv.push(std::ffi::OsString::from(rhema_bash::vision::MODE));
-            argv.extend(rest);
-            std::process::exit(rhema_bash::vision::cli_run(&argv));
-        }
         // The jobs macro's road: `job …` in the agent shell execs
         // `rhema __jobs …`, whose exit code owns the process.
         Some(crate::args::Command::Jobs { args: rest }) => {
@@ -203,24 +168,6 @@ pub async fn run(mut args: Args) -> anyhow::Result<()> {
             argv.push(std::ffi::OsString::from(rhema_bash::jobs::MODE));
             argv.extend(rest);
             std::process::exit(rhema_bash::jobs::cli_run(&argv));
-        }
-        // The search macro's road: `search "query"` in the agent
-        // shell execs `rhema __search …`, whose exit code owns the
-        // process and whose stderr is the model's error text.
-        Some(crate::args::Command::Search { args: rest }) => {
-            let mut argv = Vec::with_capacity(rest.len() + 1);
-            argv.push(std::ffi::OsString::from(rhema_bash::websearch::MODE));
-            argv.extend(rest);
-            std::process::exit(crate::search_wire::cli_run(&argv));
-        }
-        // The decide macro's road: `decide …` in the agent shell execs
-        // `rhema __decision …`, whose exit code owns the process and
-        // whose stderr is the model's error text.
-        Some(crate::args::Command::Decision { args: rest }) => {
-            let mut argv = Vec::with_capacity(rest.len() + 1);
-            argv.push(std::ffi::OsString::from(rhema_bash::decision::MODE));
-            argv.extend(rest);
-            std::process::exit(crate::decision_wire::cli_run(&argv));
         }
         // The update verb prints for a pipe as happily as for a
         // terminal, so it runs before the terminal check below.

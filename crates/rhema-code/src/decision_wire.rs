@@ -1,34 +1,27 @@
-//! The `__decision` mode and the session wiring: the `decide` macro's
-//! other end.
+//! The `decide` macro's host end: the session wiring and the request
+//! the shell posts to it.
 //!
-//! The agent's shell calls the session's `decide` function. A local
-//! shell execs `rhema __decision …`; a sandboxed one posts the argv
-//! and any stdin to the host endpoint in [`crate::cap`]. Both paths
-//! share the same parser, the same provider resolution, and the same
-//! renderer.
+//! The agent's shell calls the session's `decide` function, which posts
+//! the argv and any stdin to the host endpoint in [`crate::cap`]. The
+//! host parses it, resolves the profile's decision instance, and
+//! returns the answers through the one renderer.
 //!
 //! A profile naming no decision provider wires nothing, no function
 //! and no prompt section (`specs/rhema-decision.md` §10). The host
 //! resolves the profile's instance once, at session setup, and keeps
-//! it in this process. The sandbox sees the session socket and its
+//! it in this process. The shell sees the session socket and its
 //! token, never the key.
 
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
-use std::io::Read as _;
 use std::sync::Arc;
 
 use rhema_config::secrets::SecretStore;
 use rhema_config::{DecisionInstance, Profile};
 use rhema_decision::{DecisionError, DecisionProvider, DecisionRequest, Question};
 
-/// The resolved instance the host hands a sandboxed helper: the
-/// profile's active decision entry with its key filled in. The local
-/// mode never sees it; its config and keychain are here.
-const VAR_INSTANCE: &str = "RHEMA_DECISION_INSTANCE";
-
-/// The usage text the mode prints on stderr, and the model reads, on
+/// The usage text the host endpoint returns on stderr, and the model reads, on
 /// an invocation it cannot serve as typed.
 const USAGE: &str = "decide: ask a decision model (Jev, Clef, or one OpenRouter routes to) typed questions about a state
 
@@ -42,11 +35,6 @@ const USAGE: &str = "decide: ask a decision model (Jev, Clef, or one OpenRouter 
     exit 0: answered              exit 1: the provider failed
     exit 2: bad usage             exit 3: the request was refused
     exit 4: not wired in this shell";
-
-/// The most bytes of JSON request one invocation reads from stdin or
-/// a file: a state plus questions is text, and an unbounded read of a
-/// misdirected pipe is a hang with output.
-const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Wires the session's decide macro: the profile's instance is
 /// resolved here, in the host process, and the shell only gets the
@@ -65,14 +53,13 @@ pub(crate) fn wire_for_session(
         sandboxed,
         crate::cap::Block::Decision(crate::cap::DecisionSetup { instance, key }),
     )?;
-    let wiring = rhema_bash::decision::provision_host_call(endpoint.env(), endpoint).ok()?;
+    let wiring = rhema_bash::decision::provision_host_call(endpoint.env(), endpoint);
     Some(Arc::new(wiring))
 }
 
 /// One parsed invocation: the request, and whether to print the raw
-/// response instead of the lines. `parse` is the mode's whole argv
-/// contract, `run` its whole behavior, so both are testable without a
-/// process or a secret store.
+/// response instead of the lines. `parse` is the whole argv contract,
+/// so it is testable without a process or a secret store.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Invocation {
     /// The request the call runs.
@@ -81,10 +68,9 @@ pub(crate) struct Invocation {
     pub json: bool,
 }
 
-/// What the argv asked for: a shorthand question, or a JSON request
-/// to read from stdin or a file. The mode reads the bytes only in the
-/// two `read` arms, so a shorthand never blocks on a stdin nobody
-/// writes.
+/// What the argv asked for: a shorthand question, or a JSON request.
+/// The shell resolves `-f` by reading the file into stdin, so `File`
+/// is a usage error at the endpoint; only a local caller could fill it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Shape {
     /// A `noul`, `choice`, or `score` verb with its words.
@@ -103,7 +89,7 @@ pub(crate) enum Shape {
     },
 }
 
-/// Parses the mode's argv (mode token already skipped). Flags come
+/// Parses the request's argv. Flags come
 /// before the verb: `--json` and `-f FILE`. A usage error is
 /// [`rhema_bash::decision::EXIT_USAGE`]; the caller prints [`USAGE`].
 pub(crate) fn parse(args: &[OsString]) -> Result<Shape, ()> {
@@ -179,36 +165,19 @@ pub(crate) fn request_from_json(text: &str) -> Result<DecisionRequest, String> {
     DecisionRequest::from_json(text).map_err(|err| format!("not a request: {err}"))
 }
 
-/// One invocation's whole answer before it reaches a stream. The
-/// modes print it; the host endpoint serializes it.
+/// One invocation's whole answer before it reaches a stream. The host
+/// endpoint serializes it.
 pub(crate) struct Outcome {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
 }
 
-/// Runs one invocation against a caller-supplied provider and prints
-/// the answer: the lines (or the JSON) on stdout, the failure's own
-/// text on stderr, the exit codes the usage table names. The seam the
-/// CLI tests drive; `cli_run` is this plus the process bits.
-///
-/// The future runs on its own thread: the binary's `main` is
-/// `#[tokio::main]`, so this sync mode can be entered from inside a
-/// runtime (the headless path), and a runtime built or blocked on
-/// right here would panic with the nested-runtime error. The search
-/// mode's arrangement.
-pub(crate) fn run(invocation: &Invocation, provider: Arc<dyn DecisionProvider>) -> i32 {
-    let outcome = run_outcome(invocation, provider);
-    if !outcome.stdout.is_empty() {
-        print!("{}", outcome.stdout);
-    }
-    if !outcome.stderr.is_empty() {
-        eprint!("{}", outcome.stderr);
-    }
-    outcome.code
-}
-
-/// [`run`] without the printing: the host endpoint's seam.
+/// Runs one invocation against a caller-supplied provider. The future
+/// runs on its own thread: the binary's `main` is `#[tokio::main]`, so
+/// this sync path can be entered from inside a runtime, and a runtime
+/// built or blocked on right here would panic with the nested-runtime
+/// error. The host endpoint's seam.
 pub(crate) fn run_outcome(invocation: &Invocation, provider: Arc<dyn DecisionProvider>) -> Outcome {
     let invocation = invocation.clone();
     let provider_thread = provider.clone();
@@ -310,110 +279,6 @@ pub(crate) fn execute_argv(
             }
         };
     run_outcome(&invocation, provider)
-}
-
-/// The mode's entry: the process exit code is ours, its stderr is the
-/// model's error text, the other modes' contract.
-pub fn cli_run(argv: &[OsString]) -> i32 {
-    // Parse first: a usage error needs no environment and no config,
-    // and it is the one exit code a test can pin without either.
-    let shape = match parse(&argv.iter().skip(1).cloned().collect::<Vec<_>>()) {
-        Ok(shape) => shape,
-        Err(()) => {
-            eprintln!("{USAGE}");
-            return rhema_bash::decision::EXIT_USAGE;
-        }
-    };
-    let invocation = match shape {
-        Shape::Shorthand(invocation) => invocation,
-        Shape::Stdin { json } => Invocation {
-            json,
-            request: match read_request(std::io::stdin().take(MAX_REQUEST_BYTES)) {
-                Ok(request) => request,
-                Err(problem) => {
-                    eprintln!("decide: {problem}");
-                    return rhema_bash::decision::EXIT_USAGE;
-                }
-            },
-        },
-        Shape::File { path, json } => {
-            let read = std::fs::File::open(&path)
-                .map(|file| file.take(MAX_REQUEST_BYTES))
-                .map_err(|err| format!("{}: {err}", path.display()));
-            let request = match read.map(read_request) {
-                Ok(Ok(request)) => request,
-                Ok(Err(problem)) | Err(problem) => {
-                    eprintln!("decide: {problem}");
-                    return rhema_bash::decision::EXIT_USAGE;
-                }
-            };
-            Invocation { json, request }
-        }
-    };
-    // The sandboxed helper: the host resolved the instance and handed
-    // it over as env. No config file, no keychain, no profile lookup.
-    if let Some(instance) = injected_instance() {
-        let key = instance.api_key.clone().unwrap_or_default();
-        return match rhema_decision_registry::build(&instance, key) {
-            Ok(provider) => run(&invocation, provider),
-            Err(err) => {
-                eprintln!("decide: {err}");
-                1
-            }
-        };
-    }
-    let Some(profile_name) = std::env::var(rhema_bash::decision::VAR_PROFILE)
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-    else {
-        eprintln!(
-            "decide: not wired in this shell (no {})",
-            rhema_bash::decision::VAR_PROFILE
-        );
-        return rhema_bash::decision::EXIT_NOT_WIRED;
-    };
-    // The stored settings, the headless run's convention: an
-    // unreadable file is the default document, never an error wall.
-    let doc = crate::store::Config::load().unwrap_or_default();
-    // The named profile, as the wiring named it at session start; a
-    // name the config lost reads as the default profile, the same
-    // leniency `effective` applies to an absent flag.
-    let profile = doc.effective(Some(&profile_name));
-    let secrets = rhema_config::Home::discover()
-        .ok()
-        .map(|home| home.secret_store());
-    // The profile's default instance, else the environment tier; the
-    // registry's text says which entry or variable falls short when
-    // neither builds.
-    let provider = rhema_decision_registry::resolve(Some(&profile), secrets.as_deref());
-    match provider {
-        Ok(provider) => run(&invocation, provider),
-        Err(err) => {
-            eprintln!("decide: profile \"{profile_name}\": {err}");
-            1
-        }
-    }
-}
-
-/// The instance the host handed this process, when
-/// [`VAR_INSTANCE`] holds one.
-fn injected_instance() -> Option<rhema_config::DecisionInstance> {
-    instance_from_injected(&std::env::var(VAR_INSTANCE).ok()?)
-}
-
-/// [`injected_instance`] over the raw value, the seam tests drive.
-fn instance_from_injected(raw: &str) -> Option<rhema_config::DecisionInstance> {
-    serde_json::from_str(raw).ok()
-}
-
-/// Reads a request off a reader, bounded, with the same messages the
-/// JSON arm gives.
-fn read_request(read: impl std::io::Read) -> Result<DecisionRequest, String> {
-    let mut text = String::new();
-    let mut read = read;
-    read.read_to_string(&mut text)
-        .map_err(|err| format!("reading the request failed: {err}"))?;
-    request_from_json(&text)
 }
 
 #[cfg(test)]
@@ -553,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn the_run_prints_the_lines_or_the_json_and_fails_with_the_codes() {
+    fn the_outcome_carries_the_lines_the_json_and_the_codes() {
         let winner = MockDecisionProvider::new("jev").shared();
         // Two scripted answers: the lines run and the json run.
         winner.push_ok(rhema_decision::DecisionResponse::new(
@@ -568,18 +433,18 @@ mod tests {
         let Shape::Shorthand(invocation) = parse(&os(&["noul", "state", "q"])).unwrap() else {
             panic!("expected a shorthand");
         };
-        assert_eq!(run(&invocation, winner.clone()), 0);
+        assert_eq!(run_outcome(&invocation, winner.clone()).code, 0);
         let Shape::Shorthand(verbatim) = parse(&os(&["--json", "noul", "state", "q"])).unwrap()
         else {
             panic!("expected a shorthand");
         };
         assert!(verbatim.json);
-        assert_eq!(run(&verbatim, winner), 0);
+        assert_eq!(run_outcome(&verbatim, winner).code, 0);
 
         let loser = MockDecisionProvider::new("clef").shared();
         loser.push_err(DecisionError::Auth);
         let loser: Arc<dyn DecisionProvider> = loser;
-        assert_eq!(run(&invocation, loser), 1);
+        assert_eq!(run_outcome(&invocation, loser).code, 1);
 
         // A request refused as invalid is the request's fault, its
         // own exit code, and never reaches the vendor: a shorthand
@@ -590,18 +455,19 @@ mod tests {
             panic!("expected a shorthand");
         };
         assert_eq!(
-            run(&one_option, provider.clone()),
+            run_outcome(&one_option, provider.clone()).code,
             rhema_bash::decision::EXIT_INVALID
         );
-        let request = read_request(&br#"{"state": "s", "questions": {}}"#[..]).unwrap();
+        let request = request_from_json(r#"{"state": "s", "questions": {}}"#).unwrap();
         assert_eq!(
-            run(
+            run_outcome(
                 &Invocation {
                     json: false,
                     request
                 },
                 provider
-            ),
+            )
+            .code,
             rhema_bash::decision::EXIT_INVALID
         );
         assert_eq!(untouched.calls(), 0);
@@ -645,8 +511,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_inside_a_runtime_does_not_panic() {
-        // The binary's main is #[tokio::main], and the headless path
-        // enters this mode from inside that runtime; the worker-thread
+        // The binary's main is #[tokio::main], and the host endpoint
+        // can be asked from inside that runtime; the worker-thread
         // escape survives the same context.
         let winner = MockDecisionProvider::new("jev").shared();
         winner.push_ok(rhema_decision::DecisionResponse::new(
@@ -657,17 +523,10 @@ mod tests {
         let Shape::Shorthand(invocation) = parse(&os(&["noul", "state", "q"])).unwrap() else {
             panic!("expected a shorthand");
         };
-        let code = tokio::task::spawn_blocking(move || run(&invocation, winner))
+        let outcome = tokio::task::spawn_blocking(move || run_outcome(&invocation, winner))
             .await
             .unwrap();
-        assert_eq!(code, 0);
-    }
-
-    #[test]
-    fn a_request_reads_off_a_reader_with_the_json_arms_messages() {
-        let good = r#"{"state": "s", "questions": {"q": {"type": "noul", "instructions": "x"}}}"#;
-        assert!(read_request(good.as_bytes()).is_ok());
-        assert!(read_request("garbage".as_bytes()).is_err());
+        assert_eq!(outcome.code, 0);
     }
 }
 
@@ -793,24 +652,5 @@ mod sandbox_tests {
                 .values()
                 .all(|value| !value.contains("literal-key"))
         );
-    }
-}
-
-#[cfg(test)]
-mod injected_tests {
-    use super::instance_from_injected;
-
-    #[test]
-    fn a_host_resolved_instance_parses() {
-        let raw = r#"{"provider":"jev","api_key":"k","model":"m","base_url":"http://box"}"#;
-        let instance = instance_from_injected(raw).expect("the host's shape parses");
-        assert_eq!(instance.provider, "jev");
-        assert_eq!(instance.api_key.as_deref(), Some("k"));
-        assert_eq!(instance.base_url.as_deref(), Some("http://box"));
-    }
-
-    #[test]
-    fn a_malformed_instance_falls_through() {
-        assert!(instance_from_injected("not json").is_none());
     }
 }

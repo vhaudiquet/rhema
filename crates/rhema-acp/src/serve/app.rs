@@ -294,7 +294,7 @@ impl App {
         // callbacks), so commands run on this host. The one init file
         // carries the stub; the connection's registry owns it.
         let inherited = std::env::var_os("BASH_ENV");
-        if let Some(wiring) = rhema_bash::vision::wire(None) {
+        if let Some(wiring) = rhema_bash::vision::wire() {
             let vars = wiring
                 .shell_env
                 .iter()

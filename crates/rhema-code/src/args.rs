@@ -242,51 +242,12 @@ pub enum Command {
     /// a copy and the host compares it before using an install.
     #[command(name = "__kit-version")]
     KitVersion,
-    /// Prints the static init file for a kit: the helper's `__init`
-    /// mode, called once per install. `--stub` names one function and
-    /// repeats: `job=RHEMA_JOBS_BIN:__jobs`.
-    #[command(name = "__init")]
-    Init {
-        /// One stub, `name=bin_var:args`, args whitespace-separated.
-        #[arg(long = "stub", value_name = "NAME=BIN_VAR:ARGS")]
-        stub: Vec<String>,
-    },
-    /// The pass-through that makes the agent shell's `see` macro work:
-    /// `rhema __vision …` execs this binary in the vision CLI, which
-    /// stages the piped bytes (or the named files) into the session's
-    /// staging directory. Outside a wired shell it exits 4 with a hint.
-    #[command(name = "__vision")]
-    Vision {
-        /// The CLI's own argv, passed through untouched.
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
-        args: Vec<std::ffi::OsString>,
-    },
     /// The pass-through that makes the agent shell's `job` macro work:
     /// `rhema __jobs …` owns the background-job verbs, which delegate to
     /// the backend CLI behind one shim (see [`rhema_bash::jobs`]).
     /// Outside a wired shell the verbs that need a session exit 4.
     #[command(name = "__jobs")]
     Jobs {
-        /// The CLI's own argv, passed through untouched.
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
-        args: Vec<std::ffi::OsString>,
-    },
-    /// The pass-through that makes the agent shell's `search` macro
-    /// work: `rhema __search "query"` execs this binary in the search
-    /// CLI, which runs the session profile's provider chain and prints
-    /// the markdown. Outside a wired shell it exits 4 with a hint.
-    #[command(name = "__search")]
-    Search {
-        /// The CLI's own argv, passed through untouched.
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
-        args: Vec<std::ffi::OsString>,
-    },
-    /// The pass-through that makes the agent shell's `decide` macro
-    /// work: `rhema __decision …` execs this binary in the decision
-    /// CLI, which asks the session profile's decision provider and
-    /// prints the answers. Outside a wired shell it exits 4.
-    #[command(name = "__decision")]
-    Decision {
         /// The CLI's own argv, passed through untouched.
         #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
         args: Vec<std::ffi::OsString>,
