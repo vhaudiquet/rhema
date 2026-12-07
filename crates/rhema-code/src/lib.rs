@@ -72,6 +72,7 @@ pub(crate) mod kits;
 pub mod markdown;
 pub(crate) mod mcp;
 pub(crate) mod mcp_config;
+pub(crate) mod notices;
 pub mod onboarding;
 mod open_url;
 pub mod palette;

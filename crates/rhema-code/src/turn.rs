@@ -512,6 +512,7 @@ pub async fn drive_turn_for_test(
             | UiEvent::ClipboardGrabbed { .. }
             | UiEvent::UpdateChecked { .. }
             | UiEvent::UpdateInstalled { .. }
+            | UiEvent::Notice { .. }
             | UiEvent::LoginUpdate(_) => {}
         }
     }

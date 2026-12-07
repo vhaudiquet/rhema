@@ -52,7 +52,7 @@ pub(crate) fn wire(root: &SharedRoot, key: &str, jobs_tag: &str) -> Wirings {
     let jobs = match rhema_bash::jobs::provision_shared(jobs, jobs_tag) {
         Ok(wiring) => Some(Arc::new(wiring)),
         Err(err) => {
-            eprintln!("warning: the sandbox jobs state did not provision: {err}");
+            crate::notices::warn(format!("the sandbox jobs state did not provision: {err}"));
             None
         }
     };
@@ -60,7 +60,7 @@ pub(crate) fn wire(root: &SharedRoot, key: &str, jobs_tag: &str) -> Wirings {
     let vision = match rhema_bash::vision::provision_shared(vision) {
         Ok(wiring) => Some(Arc::new(wiring)),
         Err(err) => {
-            eprintln!("warning: the sandbox vision state did not provision: {err}");
+            crate::notices::warn(format!("the sandbox vision state did not provision: {err}"));
             None
         }
     };

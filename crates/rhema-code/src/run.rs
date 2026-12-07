@@ -502,13 +502,19 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
         .thinking
         .map(rhema_core::request::ThinkingEffort::from)
         .unwrap_or_else(|| config.effective(Some(&profile)).thinking_effort());
+    // The TUI's event channel exists before the first assembly, the
+    // first step that can warn: the host's warnings ride this queue
+    // into the transcript instead of printing over the screen the TUI
+    // is about to take.
+    let (tx, mut rx) = unbounded_channel::<UiEvent>();
+    crate::notices::attach(tx.clone());
     // Where bash runs: the offered list is this machine's and this
     // profile's, the choice the same tiered resolution the picker
     // offers (`RHEMA_SANDBOX`/stored, else the workspace's remembered
     // kind, else local), and a non-local choice assembles, through the
     // headless path's shared `assemble`, before the first paint. A
-    // failed assembly degrades to the host with a warning: a
-    // remembered daemon that is down must not keep the UI from opening.
+    // failed assembly degrades to the host with a notice: a remembered
+    // daemon that is down must not keep the UI from opening.
     let sandbox_machines = crate::sandbox::SandboxMachines::probe();
     let sandbox_offered = sandbox_machines.offered_for(&effective);
     let sandboxed = match startup_sandbox(&config, &effective, &workspace, &sandbox_offered) {
@@ -519,10 +525,10 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
             {
                 Ok(assembled) => Some(assembled),
                 Err(err) => {
-                    eprintln!(
-                        "warning: the {} sandbox is unavailable ({err}); bash runs on this host",
+                    crate::notices::warn(format!(
+                        "the {} sandbox is unavailable ({err}); bash runs on this host",
                         non_local.stored_name()
-                    );
+                    ));
                     None
                 }
             }
@@ -694,7 +700,6 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
     };
     app.options.cursor.apply();
 
-    let (tx, mut rx) = unbounded_channel::<UiEvent>();
     let outcome = event_loop(&mut terminal, &mut app, &tx, &mut rx, &mut effects).await;
 
     restore_terminal();

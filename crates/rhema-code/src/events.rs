@@ -282,6 +282,16 @@ pub enum UiEvent {
         /// why the choice could not be stood up.
         result: Result<crate::sandbox::Sandboxed, String>,
     },
+    /// A host-side warning raised outside a turn: a sandbox that lost
+    /// its kits, a keeper that did not start, a helper that did not
+    /// install. The app lands it as one notice line and nothing answers
+    /// it; the headless runner never sees one, its sink prints to
+    /// stderr instead.
+    Notice {
+        /// The line, without its `warning:` prefix: the transcript's
+        /// styling carries the tone, the stderr spelling adds the word.
+        text: String,
+    },
     /// The version check answered: the channel's latest version, or
     /// why the check failed. The startup check, `/update` and the
     /// Update page's answer all land here.

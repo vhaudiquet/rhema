@@ -84,6 +84,12 @@ impl App {
                 }
                 Vec::new()
             }
+            UiEvent::Notice { text } => {
+                // A warning the host raised between turns: the assembly,
+                // the kit placement, a keeper. One line, no bubble.
+                self.push_notice(&text);
+                Vec::new()
+            }
             UiEvent::TurnFinished {
                 agent,
                 result,

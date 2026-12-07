@@ -1270,7 +1270,7 @@ pub(crate) fn session_agent_config(
                 Some(placed.env)
             }
             Err(err) => {
-                eprintln!("warning: the sandbox kit placement failed: {err}");
+                crate::notices::warn(format!("the sandbox kit placement failed: {err}"));
                 None
             }
         }

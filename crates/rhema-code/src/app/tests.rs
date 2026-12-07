@@ -4542,6 +4542,19 @@ fn a_failed_assembly_reports_in_band_and_keeps_the_running_tools() {
 }
 
 #[test]
+fn a_host_warning_lands_as_a_transcript_notice() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    let effects = h.app.on_event(crate::events::UiEvent::Notice {
+        text: "the sandbox kits did not place".to_owned(),
+    });
+    assert!(effects.is_empty(), "a notice asks for no effect");
+    assert_eq!(
+        h.app.transcript.lines().last(),
+        Some(&Line::Notice("the sandbox kits did not place".to_owned()))
+    );
+}
+
+#[test]
 fn a_sandbox_this_machine_does_not_offer_is_declined_in_band() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app.sandbox_offered = crate::sandbox::SandboxAvailability::default();

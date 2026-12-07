@@ -312,7 +312,9 @@ fn mounted_runtime() -> Option<PathBuf> {
     match runtime_root() {
         Ok(path) => Some(path),
         Err(err) => {
-            eprintln!("warning: no shared runtime root, the sandbox kits stay off: {err}");
+            crate::notices::warn(format!(
+                "no shared runtime root, the sandbox kits stay off: {err}"
+            ));
             None
         }
     }
@@ -566,7 +568,7 @@ pub async fn assemble(
                 match rhema_config::Home::discover() {
                     Ok(home) => bwrap_masks(&home, uid),
                     Err(err) => {
-                        eprintln!("warning: bwrap has no home to mask: {err}");
+                        crate::notices::warn(format!("bwrap has no home to mask: {err}"));
                         bwrap_service_masks(uid)
                     }
                 }
@@ -718,9 +720,9 @@ pub async fn assemble(
                 .and_then(|root| match ensure_private_dir(&root) {
                     Ok(()) => Some(root),
                     Err(err) => {
-                        eprintln!(
-                            "warning: no ecrou runtime share, the sandbox kits stay off: {err}"
-                        );
+                        crate::notices::warn(format!(
+                            "no ecrou runtime share, the sandbox kits stay off: {err}"
+                        ));
                         None
                     }
                 });
@@ -804,9 +806,9 @@ pub async fn assemble(
     if let Some(root) = shared.clone()
         && let Err(err) = install_helper(&*sandbox, &root).await
     {
-        eprintln!(
-            "warning: the sandbox kit helper did not install, the shell kits stay off: {err}"
-        );
+        crate::notices::warn(format!(
+            "the sandbox kit helper did not install, the shell kits stay off: {err}"
+        ));
         shared = None;
     }
     // No shared root, by posture or by a failed helper install: run
@@ -816,8 +818,8 @@ pub async fn assemble(
         if choice == SandboxChoice::Ecrou && !profile.sandbox_persist() {
             // A one-command rootfs loses the install before the next
             // probe can see it. Say so instead of paying for it.
-            eprintln!(
-                "warning: MCP stays off on a non-persistent ecrou sandbox; enable sandbox.persist"
+            crate::notices::warn(
+                "MCP stays off on a non-persistent ecrou sandbox; enable sandbox.persist",
             );
             None
         } else {
@@ -831,16 +833,16 @@ pub async fn assemble(
                 {
                     Ok(kit) => Some(kit),
                     Err(err) => {
-                        eprintln!(
-                            "warning: the sandbox kits did not place, their prompt sections stay off: {err}"
-                        );
+                        crate::notices::warn(format!(
+                            "the sandbox kits did not place, their prompt sections stay off: {err}"
+                        ));
                         None
                     }
                 },
                 Err(err) => {
-                    eprintln!(
-                        "warning: the sandbox helper did not install, the MCP client and kits stay off: {err}"
-                    );
+                    crate::notices::warn(format!(
+                        "the sandbox helper did not install, the MCP client and kits stay off: {err}"
+                    ));
                     None
                 }
             }
@@ -958,7 +960,7 @@ impl Sandboxed {
         }
         let keeper = keeper_env(shared, tag, &self.target);
         if keeper.is_empty() {
-            eprintln!("warning: the bwrap jobs state dir did not open; jobs stay off");
+            crate::notices::warn("the bwrap jobs state dir did not open; jobs stay off");
             return None;
         }
         let run = jobs_runtime(shared, tag, &self.target);
@@ -976,7 +978,7 @@ impl Sandboxed {
                 env: keeper,
             };
             if let Err(err) = sandbox.spawn_daemon(&request) {
-                eprintln!("warning: the bwrap jobs keeper did not start: {err}");
+                crate::notices::warn(format!("the bwrap jobs keeper did not start: {err}"));
                 return None;
             }
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -984,10 +986,10 @@ impl Sandboxed {
                 std::thread::sleep(Duration::from_millis(50));
             }
             if !socket_alive(&socket) {
-                eprintln!(
-                    "warning: the bwrap jobs keeper did not answer on {}",
+                crate::notices::warn(format!(
+                    "the bwrap jobs keeper did not answer on {}",
                     socket.display()
-                );
+                ));
                 return None;
             }
         }
@@ -1276,7 +1278,7 @@ fn keeper_env(
     };
     let state = run.join("state");
     if let Err(err) = std::fs::create_dir_all(&state) {
-        eprintln!("warning: the bwrap job state dir: {err}");
+        crate::notices::warn(format!("the bwrap job state dir: {err}"));
         return std::collections::BTreeMap::new();
     }
     #[cfg(unix)]
