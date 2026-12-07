@@ -286,7 +286,11 @@ the workspace and the runtime root writable, the rest of the machine
 read-only, read-write, or absent (`none`, the system tree only), the
 credential and session paths masked, and the network optionally
 unshared. It is a process and filesystem boundary, not a kernel
-boundary: the command runs as the same uid on the same kernel. The
+boundary: the command runs as the same uid on the same kernel.
+Because every exec gets a fresh PID namespace, a session that needs a
+daemon starts a detached keeper once, and later commands reach it
+through the session runtime dir. The keeper omits
+`--die-with-parent`; `gob shutdown` is its stop. The
 pinned page row runs the section's posture (read-only by default); the
 add dialog's bubblewrap form and `config.yaml` cover the rest. lxd
 landed as one driver and a launch flag, containers and `--vm`

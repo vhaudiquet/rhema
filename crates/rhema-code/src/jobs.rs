@@ -443,6 +443,7 @@ impl JobsHandle {
         session: String,
         init: String,
         session_file: String,
+        env: BTreeMap<String, String>,
     ) -> Option<Self> {
         if session.is_empty() {
             return None;
@@ -465,6 +466,7 @@ impl JobsHandle {
                         session: thread_session,
                         init,
                         session_file,
+                        env,
                     },
                     thread_entries,
                     thread_feed,
@@ -999,6 +1001,9 @@ struct RemoteJobs {
     session: String,
     init: String,
     session_file: String,
+    /// Extra environment for the listing exec, such as the session's
+    /// `XDG_RUNTIME_DIR` when the jobs daemon lives in a bwrap keeper.
+    env: BTreeMap<String, String>,
 }
 
 /// The remote poll loop: one listing every [`REMOTE_POLL_INTERVAL`],
@@ -1073,6 +1078,7 @@ async fn remote_listing(
         rhema_bash::jobs::VAR_SESSION_FILE.to_owned(),
         jobs.session_file.clone(),
     );
+    env.extend(jobs.env.clone());
     let mut progress = OutputOnly(|_| {});
     let outcome = jobs
         .sandbox
@@ -1525,6 +1531,7 @@ esac
             session: "s1".to_owned(),
             init: "/runtime/sessions/s1/init.sh".to_owned(),
             session_file: "/runtime/jobs/session".to_owned(),
+            env: BTreeMap::new(),
         };
         let (rows, stopped) = remote_listing(&jobs, &stop).await.expect("a listing");
         assert!(rows.is_empty());

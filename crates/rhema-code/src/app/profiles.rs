@@ -162,6 +162,7 @@ impl App {
     /// answer belongs to this moment, not to the process's end.
     pub(crate) fn replace_sandboxed(&mut self, assembled: Option<crate::sandbox::Sandboxed>) {
         if let Some(outgoing) = self.sandboxed.as_mut() {
+            outgoing.stop_keeper(&self.jobs_tag);
             outgoing.shutdown();
         }
         self.sandboxed = assembled;
@@ -198,7 +199,12 @@ impl App {
     fn respawn_jobs(&mut self) {
         self.jobs = match &self.sandboxed {
             None => crate::jobs::JobsHandle::spawn(self.jobs_tag.clone()),
-            Some(assembled) => assembled.spawn_jobs_handle(&self.jobs_tag),
+            Some(assembled) => assembled.spawn_jobs_handle(
+                &self.jobs_tag,
+                self.session_profile
+                    .as_deref()
+                    .unwrap_or(rhema_config::DEFAULT_PROFILE),
+            ),
         };
     }
 

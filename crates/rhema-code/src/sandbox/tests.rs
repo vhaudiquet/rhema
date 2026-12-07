@@ -896,3 +896,16 @@ fn the_static_sandbox_job_kit_drives_gob_from_shell() {
         "the macro drives gob directly"
     );
 }
+
+#[test]
+fn the_bwrap_jobs_runtime_is_stable_and_path_safe() {
+    let shared = rhema_sandbox::kit::SharedRoot::new(std::path::Path::new("/runtime"));
+    let first = jobs_runtime(&shared, "session-1", "profile/../box");
+    let second = jobs_runtime(&shared, "session-1", "profile/../box");
+    assert_eq!(first, second);
+    assert_eq!(
+        first,
+        std::path::Path::new("/runtime/jobs/session-1-profile____box/run")
+    );
+    assert!(!first.to_string_lossy().contains(".."));
+}

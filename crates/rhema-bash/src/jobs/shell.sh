@@ -1,6 +1,10 @@
 # The `job` macro: gob is the backend, jq reads its JSON. The session
 # tag is the ownership record; the stop file is the notification
 # record. No helper process sits between the model and gob.
+if [ -n "${RHEMA_JOBS_SOCKET:-}" ] && [ ! -S "$RHEMA_JOBS_SOCKET" ]; then
+  echo "job: the sandbox job supervisor is not running" >&2
+  return 1
+fi
 local verb="${1:-help}"
 if [ $# -gt 0 ]; then shift; fi
 local session="${RHEMA_SESSION:-}"

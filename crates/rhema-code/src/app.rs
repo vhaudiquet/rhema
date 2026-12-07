@@ -562,7 +562,14 @@ impl App {
             .unwrap_or_else(crate::jobs::fallback_tag);
         let jobs = match &setup.sandboxed {
             None => crate::jobs::JobsHandle::spawn(jobs_tag.clone()),
-            Some(assembled) => assembled.spawn_jobs_handle(&jobs_tag),
+            Some(assembled) => assembled.spawn_jobs_handle(
+                &jobs_tag,
+                setup
+                    .options
+                    .profile
+                    .as_deref()
+                    .unwrap_or(rhema_config::DEFAULT_PROFILE),
+            ),
         };
         // A session that came from a file may hold work the last process
         // left running. Loading tells the truth and starts nothing:

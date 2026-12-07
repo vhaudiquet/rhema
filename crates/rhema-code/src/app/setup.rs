@@ -1146,8 +1146,8 @@ pub(crate) fn session_agent_config(
         .and_then(|sandboxed| sandboxed.shared())
         .map(|shared| crate::shared_kit::wire(shared, &key, jobs_tag));
     let remote = sandboxed.and_then(|sandboxed| sandboxed.remote());
-    let jobs_ephemeral =
-        sandboxed.is_some_and(|sandboxed| sandboxed.choice == crate::args::SandboxChoice::Ecrou);
+    let jobs_ephemeral = sandboxed
+        .is_some_and(|sandboxed| sandboxed.daemon_host() == rhema_sandbox::kit::DaemonHost::None);
 
     let jobs = if sandboxed.is_some() {
         if jobs_ephemeral {
@@ -1291,7 +1291,10 @@ pub(crate) fn session_agent_config(
             .place(&kits, inherited.as_deref())
             .map(|placed| placed.env.clone())
     };
-    if let Some(env) = placed_env {
+    if let Some(mut env) = placed_env {
+        if let Some(sandboxed) = sandboxed {
+            env.extend(sandboxed.jobs_env(jobs_tag));
+        }
         config.shell_env = env;
         if let Some(section) = sections.get(&Feature::Jobs) {
             config.jobs = Some((*section).to_owned());

@@ -234,7 +234,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     let remote = sandboxed.as_ref().and_then(|sandboxed| sandboxed.remote());
     let jobs_ephemeral = sandboxed
         .as_ref()
-        .is_some_and(|sandboxed| sandboxed.choice == crate::args::SandboxChoice::Ecrou);
+        .is_some_and(|sandboxed| sandboxed.daemon_host() == rhema_sandbox::kit::DaemonHost::None);
     let jobs = if sandboxed.is_some() {
         if jobs_ephemeral {
             None
@@ -276,7 +276,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     let jobs_feed = if sections.contains_key(&rhema_bash::runtime::Feature::Jobs) {
         match &sandboxed {
             None => crate::jobs::JobsHandle::spawn(jobs_tag.clone()),
-            Some(assembled) => assembled.spawn_jobs_handle(&jobs_tag),
+            Some(assembled) => assembled.spawn_jobs_handle(&jobs_tag, &profile),
         }
     } else {
         None
@@ -393,7 +393,10 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
             .place(&kits, inherited.as_deref())
             .map(|placed| placed.env.clone())
     };
-    if let Some(env) = placed_env {
+    if let Some(mut env) = placed_env {
+        if let Some(sandboxed) = sandboxed.as_ref() {
+            env.extend(sandboxed.jobs_env(&jobs_tag));
+        }
         agent_config.shell_env = env;
         if let Some(section) = sections.get(&rhema_bash::runtime::Feature::Jobs) {
             agent_config.jobs = Some((*section).to_owned());

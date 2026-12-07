@@ -37,6 +37,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -208,6 +209,52 @@ impl BwrapSandbox {
         self.root.root().to_string_lossy().into_owned()
     }
 
+    /// Starts a command in a detached bwrap and returns once it is
+    /// spawned. The keeper omits `--die-with-parent` and sits in its
+    /// own session, so it outlives this frontend. `setsid` is the
+    /// detach; a host without it gets the same argv without the
+    /// session call, which still survives the parent but not a
+    /// terminal hangup.
+    pub fn spawn_daemon(&self, request: &RunRequest) -> Result<(), SandboxError> {
+        let spec = BwrapCommand {
+            posture: self.posture,
+            runtime: self.runtime.clone(),
+            masks: self.masks.clone(),
+            skill_mounts: self.skill_mounts.clone(),
+            die_with_parent: false,
+        }
+        .command(request, &self.root)?;
+        let mut command = Command::new("setsid");
+        command
+            .arg(&spec.program)
+            .args(&spec.args)
+            .current_dir(&spec.current_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (key, value) in &spec.envs {
+            command.env(key, value);
+        }
+        match command.spawn() {
+            Ok(_) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let mut direct = Command::new(&spec.program);
+                direct
+                    .args(&spec.args)
+                    .current_dir(&spec.current_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                for (key, value) in &spec.envs {
+                    direct.env(key, value);
+                }
+                direct.spawn()?;
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
     /// The local sandbox this instance's exec goes through: the same
     /// root and the command wrapper that carries the posture.
     fn local(&self) -> LocalSandbox {
@@ -218,6 +265,7 @@ impl BwrapSandbox {
                 runtime: self.runtime.clone(),
                 masks: self.masks.clone(),
                 skill_mounts: self.skill_mounts.clone(),
+                die_with_parent: true,
             }),
         )
     }
@@ -232,6 +280,10 @@ impl Sandbox for BwrapSandbox {
         progress: &mut dyn ToolProgress,
     ) -> Result<RunOutcome, SandboxError> {
         self.local().run(request, cancelled, progress).await
+    }
+
+    fn spawn_daemon(&self, request: &RunRequest) -> Result<(), SandboxError> {
+        BwrapSandbox::spawn_daemon(self, request)
     }
 
     async fn seed(&self, seed: &WorkspaceSeed) -> Result<(), SandboxError> {
@@ -261,6 +313,10 @@ struct BwrapCommand {
     runtime: Option<PathBuf>,
     masks: Vec<PathBuf>,
     skill_mounts: Vec<PathBuf>,
+    /// Whether the kernel kills the sandbox when this frontend exits.
+    /// A keeper turns it off and detaches, so its process space
+    /// survives the frontend that started it.
+    die_with_parent: bool,
 }
 
 impl CommandWrapper for BwrapCommand {
@@ -273,7 +329,9 @@ impl CommandWrapper for BwrapCommand {
         if self.posture.network {
             args.push("--share-net".into());
         }
-        args.push("--die-with-parent".into());
+        if self.die_with_parent {
+            args.push("--die-with-parent".into());
+        }
         args.push("--new-session".into());
         args.push("--cap-drop".into());
         args.push("ALL".into());
@@ -528,6 +586,10 @@ mod tests {
     }
 
     fn argv(posture: Posture) -> Vec<String> {
+        argv_with(posture, true)
+    }
+
+    fn argv_with(posture: Posture, die_with_parent: bool) -> Vec<String> {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = FsRoot::new(dir.path().to_path_buf()).expect("root");
         let command = BwrapCommand {
@@ -535,6 +597,7 @@ mod tests {
             runtime: None,
             masks: Vec::new(),
             skill_mounts: Vec::new(),
+            die_with_parent,
         };
         let spec = command
             .command(&request("true"), &root)
@@ -558,6 +621,16 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--unshare-all"), "{args:?}");
         assert!(args.iter().any(|arg| arg == "--clearenv"), "{args:?}");
         assert!(pair(&args, "--tmpfs", "/tmp"), "{args:?}");
+    }
+
+    #[test]
+    fn a_keeper_omits_die_with_parent() {
+        let args = argv_with(Posture::default(), false);
+        assert!(
+            !args.iter().any(|arg| arg == "--die-with-parent"),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|arg| arg == "--unshare-all"), "{args:?}");
     }
 
     #[test]
@@ -677,6 +750,7 @@ mod tests {
             runtime: None,
             masks: Vec::new(),
             skill_mounts: vec![skills.clone()],
+            die_with_parent: true,
         };
         let spec = command
             .command(&request("true"), &root)
@@ -741,6 +815,7 @@ mod tests {
             runtime: None,
             masks: vec![secret.clone()],
             skill_mounts: Vec::new(),
+            die_with_parent: true,
         };
         let spec = command
             .command(&request("true"), &root)
@@ -779,6 +854,7 @@ mod tests {
             runtime: None,
             masks: Vec::new(),
             skill_mounts: Vec::new(),
+            die_with_parent: true,
         };
         let mut req = request("true");
         req.cwd = workspace.clone();

@@ -137,6 +137,17 @@ pub trait Sandbox: Send + Sync {
         progress: &mut dyn ToolProgress,
     ) -> Result<RunOutcome, SandboxError>;
 
+    /// Starts a long-lived process in the backend's own process space
+    /// and returns once it is spawned, not once it exits. A backend
+    /// whose process space already outlives one run needs no override;
+    /// bubblewrap does, because every exec gets a fresh PID namespace.
+    /// The default says the backend has no way to keep one.
+    fn spawn_daemon(&self, _request: &RunRequest) -> Result<(), SandboxError> {
+        Err(SandboxError::Unavailable(
+            "this backend cannot keep a process between commands".to_owned(),
+        ))
+    }
+
     /// Seeds a fresh workspace. Calling this on a workspace that already
     /// has contents replaces them; callers seed when the DO storage says
     /// the workspace is new or was evicted, not on every turn.

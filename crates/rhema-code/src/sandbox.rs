@@ -126,6 +126,16 @@ pub struct Sandboxed {
     pub(crate) remote_session: std::sync::Mutex<Option<String>>,
 }
 
+/// The two sandbox-side paths a jobs poller sources and reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JobsFiles {
+    /// The session init file, which defines `job` and puts `gob` on
+    /// `PATH`.
+    pub init: String,
+    /// The tag file the shell reads after a frontend retag.
+    pub session_file: String,
+}
+
 impl Drop for Sandboxed {
     fn drop(&mut self) {
         let Some(sandbox) = self.sandbox.clone() else {
@@ -894,16 +904,36 @@ impl Sandboxed {
         self.remote.as_ref()
     }
 
-    /// Starts the remote jobs poller for `tag`, when this assembly has
-    /// a listing to poll: an init file, `gob` beside it, and the sandbox
-    /// to run the listing in.
-    pub(crate) fn spawn_jobs_handle(&self, tag: &str) -> Option<crate::jobs::JobsHandle> {
-        // Ecrou's one-shot machines lose the daemon between commands;
-        // polling one would only burn a boot per tick. SSH keeps a
-        // daemon, so its listing is the missing event stream.
-        if self.choice != crate::args::SandboxChoice::Ssh {
-            return None;
+    /// Starts the jobs poller for `tag`. SSH polls the daemon its host
+    /// keeps. Bubblewrap starts a keeper first, because its per-command
+    /// PID namespace would otherwise take the daemon down with the
+    /// command. Ecrou has no process space between boots and no jobs.
+    pub(crate) fn spawn_jobs_handle(
+        &self,
+        tag: &str,
+        session_key: &str,
+    ) -> Option<crate::jobs::JobsHandle> {
+        match self.choice {
+            crate::args::SandboxChoice::Ssh => self.spawn_ssh_jobs(tag),
+            crate::args::SandboxChoice::Bwrap => self.spawn_bwrap_jobs(tag, session_key),
+            _ => None,
         }
+    }
+
+    /// The init and tag files `place_shared` writes for `session_key`.
+    /// The paths are deterministic, so a keeper can start before the
+    /// files land; the poller's first failed listing is skipped.
+    fn jobs_files(&self, session_key: &str) -> Option<JobsFiles> {
+        let shared = self.shared.as_ref()?;
+        let key = crate::shared_kit::runtime_session_key(session_key);
+        let session = shared.session_dir(&key);
+        Some(JobsFiles {
+            init: session.join("init.sh").to_string_lossy().into_owned(),
+            session_file: session.join("jobs/session").to_string_lossy().into_owned(),
+        })
+    }
+
+    fn spawn_ssh_jobs(&self, tag: &str) -> Option<crate::jobs::JobsHandle> {
         let remote = self.remote.as_ref()?;
         if !remote.gob {
             return None;
@@ -915,7 +945,107 @@ impl Sandboxed {
             tag.to_owned(),
             remote.init.clone(),
             remote.jobs_session(tag),
+            std::collections::BTreeMap::new(),
         )
+    }
+
+    fn spawn_bwrap_jobs(&self, tag: &str, session_key: &str) -> Option<crate::jobs::JobsHandle> {
+        let shared = self.shared.as_ref()?;
+        let sandbox = self.sandbox.clone()?;
+        let files = self.jobs_files(session_key)?;
+        if jobs_env(shared, tag, &self.target).is_empty() {
+            return None;
+        }
+        let keeper = keeper_env(shared, tag, &self.target);
+        if keeper.is_empty() {
+            eprintln!("warning: the bwrap jobs state dir did not open; jobs stay off");
+            return None;
+        }
+        let run = jobs_runtime(shared, tag, &self.target);
+        let socket = job_socket(&run);
+        if !socket_alive(&socket) {
+            let _ = std::fs::remove_dir_all(run.join("gob"));
+            let gob = jobs_gob(shared);
+            let request = rhema_sandbox::RunRequest {
+                command: format!(
+                    "exec {} events --all >/dev/null 2>&1",
+                    rhema_sandbox::exec_util::shquote(&gob.to_string_lossy())
+                ),
+                cwd: PathBuf::from(&self.workspace),
+                timeout: Duration::ZERO,
+                env: keeper,
+            };
+            if let Err(err) = sandbox.spawn_daemon(&request) {
+                eprintln!("warning: the bwrap jobs keeper did not start: {err}");
+                return None;
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !socket_alive(&socket) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !socket_alive(&socket) {
+                eprintln!(
+                    "warning: the bwrap jobs keeper did not answer on {}",
+                    socket.display()
+                );
+                return None;
+            }
+        }
+        crate::jobs::JobsHandle::spawn_remote(
+            sandbox,
+            self.workspace.clone(),
+            tag.to_owned(),
+            files.init,
+            files.session_file,
+            jobs_env(shared, tag, &self.target),
+        )
+    }
+
+    /// Stops the bwrap keeper for `tag` on an explicit sandbox switch.
+    /// `gob shutdown` ends the keeper's event stream, the keeper's
+    /// bwrap exits, and its PID namespace takes the daemon with it.
+    pub(crate) fn stop_keeper(&self, tag: &str) {
+        if self.choice != crate::args::SandboxChoice::Bwrap {
+            return;
+        }
+        let Some(shared) = self.shared.as_ref() else {
+            return;
+        };
+        let run = jobs_runtime(shared, tag, &self.target);
+        let socket = job_socket(&run);
+        if !socket_alive(&socket) {
+            return;
+        }
+        let _ = std::process::Command::new(jobs_gob(shared))
+            .arg("shutdown")
+            .env("XDG_RUNTIME_DIR", &run)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    /// The env a bwrap shell needs to reach the keeper: the runtime
+    /// dir `gob` uses and the socket the `job` macro checks before it
+    /// lets `gob` autostart a throwaway daemon.
+    pub(crate) fn jobs_env(&self, tag: &str) -> std::collections::BTreeMap<String, String> {
+        match (self.shared.as_ref(), self.choice) {
+            (Some(shared), crate::args::SandboxChoice::Bwrap) => {
+                jobs_env(shared, tag, &self.target)
+            }
+            _ => std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The kinds whose process space is not the backend's own.
+    pub(crate) fn daemon_host(&self) -> rhema_sandbox::kit::DaemonHost {
+        match self.choice {
+            crate::args::SandboxChoice::Bwrap => rhema_sandbox::kit::DaemonHost::Spawn,
+            crate::args::SandboxChoice::Local | crate::args::SandboxChoice::Ecrou => {
+                rhema_sandbox::kit::DaemonHost::None
+            }
+            _ => rhema_sandbox::kit::DaemonHost::Backend,
+        }
     }
 
     /// Records the remote session tree so dropping the assembly removes
@@ -1101,6 +1231,129 @@ fn bwrap_settings(profile: &Profile) -> Option<&rhema_config::BwrapSettings> {
     match bwrap_active_instance(profile) {
         Some((_, instance)) => instance.bwrap.as_ref(),
         None => profile.sandbox_bwrap(),
+    }
+}
+
+/// The stable runtime dir a bwrap session's jobs daemon lives in. It
+/// is keyed by the conversation tag and the bwrap identity, not by the
+/// process id, so a new Rhema process can attach to the old keeper.
+pub(crate) fn jobs_runtime(shared: &SharedRoot, tag: &str, target: &str) -> PathBuf {
+    let clean = |value: &str| -> String {
+        value
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(96)
+            .collect()
+    };
+    shared
+        .host
+        .join("jobs")
+        .join(format!("{}-{}", clean(tag), clean(target)))
+        .join("run")
+}
+
+/// The socket `gob` creates under a runtime dir.
+pub(crate) fn job_socket(run: &Path) -> PathBuf {
+    run.join("gob/daemon.sock")
+}
+
+/// The keeper's environment: the runtime dir for the socket and a
+/// state dir of its own, so its `gob` daemon never reads or writes the
+/// host's job list. Jobs get the client's environment, not this one.
+fn keeper_env(
+    shared: &SharedRoot,
+    tag: &str,
+    target: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let Ok(run) = ensure_private_jobs_dir(shared, tag, target) else {
+        return std::collections::BTreeMap::new();
+    };
+    let state = run.join("state");
+    if let Err(err) = std::fs::create_dir_all(&state) {
+        eprintln!("warning: the bwrap job state dir: {err}");
+        return std::collections::BTreeMap::new();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700));
+    }
+    std::collections::BTreeMap::from([
+        (
+            "XDG_RUNTIME_DIR".to_owned(),
+            run.to_string_lossy().into_owned(),
+        ),
+        (
+            "XDG_STATE_HOME".to_owned(),
+            state.to_string_lossy().into_owned(),
+        ),
+    ])
+}
+
+/// The env that points a shell at a bwrap keeper.
+fn jobs_env(
+    shared: &SharedRoot,
+    tag: &str,
+    target: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let Ok(run) = ensure_private_jobs_dir(shared, tag, target) else {
+        return std::collections::BTreeMap::new();
+    };
+    std::collections::BTreeMap::from([
+        (
+            "XDG_RUNTIME_DIR".to_owned(),
+            run.to_string_lossy().into_owned(),
+        ),
+        (
+            "RHEMA_JOBS_SOCKET".to_owned(),
+            job_socket(&run).to_string_lossy().into_owned(),
+        ),
+    ])
+}
+
+/// Creates the jobs tree with owner-only permissions, the socket's
+/// parent included. A failure is the caller's no-jobs answer.
+fn ensure_private_jobs_dir(
+    shared: &SharedRoot,
+    tag: &str,
+    target: &str,
+) -> std::io::Result<PathBuf> {
+    let base = shared.host.join("jobs");
+    let run = jobs_runtime(shared, tag, target);
+    let session = run.parent().unwrap_or(&run);
+    for dir in [&base, session, &run] {
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(run)
+}
+
+/// The installed `gob`, host-visible beside the helper.
+fn jobs_gob(shared: &SharedRoot) -> PathBuf {
+    shared.install_dir(&KIT_VERSION.to_string()).join("gob")
+}
+
+/// Whether a Unix socket has a listener. The check never starts a
+/// daemon, so it is safe before the keeper exists.
+fn socket_alive(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::net::UnixStream::connect(path).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
     }
 }
 

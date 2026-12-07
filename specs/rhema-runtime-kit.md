@@ -255,6 +255,14 @@ pub struct Capabilities {
     pub upload: bool,
     /// The host can read the sandbox's files (`read_file`).
     pub pull: bool,
+    /// Where the jobs daemon's process space comes from.
+    pub daemon: DaemonHost,
+}
+
+pub enum DaemonHost {
+    None,    // no process outlives one exec
+    Backend, // the container, VM, or remote host outlives it
+    Spawn,   // the frontend starts and stops a keeper
 }
 
 pub struct Needs {
@@ -280,6 +288,7 @@ its availability is the installer's, not a kit's.
 | backend | shared root | upload | pull | kits |
 |---|---|---|---|---|
 | local | n/a | n/a | n/a | all |
+| bwrap | yes, runtime bind | yes | yes | jobs, vision, search/decide |
 | docker | yes, second bind mount | yes | yes | jobs, vision, search/decide |
 | lxd container | yes, disk device | yes | yes | jobs, vision, search/decide |
 | lxd vm | no | yes (seed) | yes | jobs, vision; search/decide have no host forward |
@@ -288,10 +297,15 @@ its availability is the installer's, not a kit's.
 | http | no | `PUT` (size cap) | yes | jobs, vision; search/decide have no host route |
 
 The table is the decision point: a backend is supported by declaring
-capabilities, not by adding another `if sandboxed`. Notifications are
-separate from placement: SSH and HTTP poll the sandbox's `gob` for job
-finishes, local holds `gob events`, and the mounted backends have no
-feed yet.
+capabilities, not by adding another `if sandboxed`. The process-space
+capability says where the jobs daemon lives: the backend itself
+(docker, lxd, ssh), a keeper the frontend starts (bwrap), or nowhere
+(ecrou). Jobs stay off when it is nowhere.
+
+Notifications are separate from placement. SSH and HTTP poll the
+sandbox's `gob` for job finishes; bwrap polls the `gob` inside its
+keeper; local holds `gob events`. Docker and LXD place the job macro
+but have no feed yet.
 
 ## 5. Transport
 
@@ -525,8 +539,9 @@ Each phase lands green, and the spec's matrix is updated with what the
 backend actually did, not what the table predicted.
 
 Status: the env channel, the local placement, the Docker/LXD/ecrou
-runtime mounts, the in-sandbox installer, and the SSH/HTTP placement are
-in. Every sandbox kit is gated on `__kit-version`, but the `rhema`
+runtime mounts, the in-sandbox installer, the SSH/HTTP placement, and
+the bwrap keeper are in. Every sandbox kit is gated on
+`__kit-version`, but the `rhema`
 binary the installer places is only a version carrier now; no feature,
 sandbox or host, executes that copy.
 SSH and HTTP install into `$HOME/.cache/rhema` and read the init file
@@ -534,8 +549,23 @@ and the per-session state from there.
 
 Vision works on every backend. Jobs work everywhere except ecrou, which
 boots a machine per command, so the gob daemon dies with it. Finish
-notifications work on local, SSH, and HTTP; the mounted backends place
-the job macro but have no feed yet, so the model polls `job ls` there.
+notifications work on local, bwrap, SSH, and HTTP; the mounted
+backends place the job macro but have no feed yet, so the model polls
+`job ls` there.
+
+bwrap cannot keep a process between commands. Its assembly starts a
+detached `gob events --all` in a bwrap without
+`--die-with-parent`; that process holds the PID namespace and the
+daemon. The keeper's `XDG_STATE_HOME` points inside the runtime tree,
+so its `gob` daemon never reads the host's job list; jobs still run
+with the client's environment. The host waits for
+`$XDG_RUNTIME_DIR/gob/daemon.sock` to answer, then attaches the same
+poller SSH uses. `gob shutdown` stops the daemon; the event stream
+exits and the namespace takes the jobs with it. The runtime path is
+keyed by the conversation tag and the bwrap identity, not the process
+id, so a restarted Rhema can attach to a keeper still running. A
+switch to another sandbox calls `gob shutdown`; a clean exit leaves
+the keeper for the next process.
 Search and decide use the per-session host endpoint on local, Docker,
 LXD containers, ecrou, and SSH. HTTP has no host route, and an LXD VM
 has no forward either. MCP is `mcp-cli` in the sandbox on every backend

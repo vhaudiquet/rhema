@@ -10,6 +10,20 @@ use std::time::{Duration, SystemTime};
 
 use rhema_bash::runtime::{Feature, KIT_VERSION, Kit, Needs};
 
+/// Where a backend's long-lived process space comes from, the
+/// capability the jobs kit turns on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonHost {
+    /// No process space outlives one exec: the jobs kit stays off.
+    None,
+    /// The backend itself outlives the exec: a container, VM, or remote
+    /// host. `gob` starts inside it and stays there.
+    Backend,
+    /// The backend needs a keeper process the frontend starts, the
+    /// way bubblewrap needs one for its per-command PID namespace.
+    Spawn,
+}
+
 /// What a backend offers the kit machinery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
@@ -19,6 +33,8 @@ pub struct Capabilities {
     pub upload: bool,
     /// The host can read the sandbox's files (`read_file`).
     pub pull: bool,
+    /// Whether a process space outlives one exec.
+    pub daemon: DaemonHost,
 }
 
 impl Capabilities {
@@ -28,6 +44,7 @@ impl Capabilities {
             shared_root: Some(root),
             upload: true,
             pull: true,
+            daemon: DaemonHost::Backend,
         }
     }
 
@@ -36,6 +53,7 @@ impl Capabilities {
         shared_root: None,
         upload: true,
         pull: true,
+        daemon: DaemonHost::Backend,
     };
 
     /// A sandbox whose files cannot be read back either.
@@ -43,6 +61,7 @@ impl Capabilities {
         shared_root: None,
         upload: false,
         pull: false,
+        daemon: DaemonHost::None,
     };
 }
 
@@ -312,7 +331,6 @@ pub async fn ensure_shared(
         std::fs::create_dir_all(session_dir.join(sub))?;
     }
     let session_file = session_dir.join("jobs/session");
-    std::fs::write(&session_file, session)?;
 
     let sandbox_session = Path::new(&shared.sandbox).join("sessions").join(session);
     let helper = sandbox_install.join("rhema");
@@ -375,7 +393,18 @@ pub async fn ensure_shared(
             .to_string_lossy()
             .into_owned(),
     );
-    env.insert("RHEMA_SESSION".to_owned(), session.to_owned());
+    // The jobs kit's own var is the conversation tag; the `session`
+    // argument names the runtime tree and is not the tag. Keep the
+    // kit's tag when it is there, and answer the tree key only for a
+    // placement that wired no jobs shell.
+    if !env.contains_key("RHEMA_SESSION") {
+        env.insert("RHEMA_SESSION".to_owned(), session.to_owned());
+    }
+    let tag = env
+        .get("RHEMA_SESSION")
+        .cloned()
+        .unwrap_or_else(|| session.to_owned());
+    std::fs::write(&session_file, tag)?;
 
     Ok(Placed {
         env,
@@ -629,9 +658,11 @@ const SESSION_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// spec's 30 days. The running version is never removed.
 const INSTALL_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// Removes a crashed host's leftovers: session trees older than seven
-/// days, and helper versions older than 30 days other than this
-/// process's. One level deep, no symlinks, errors ignored.
+/// Removes a crashed host's leftovers: session trees and dead job
+/// keepers older than seven days, and helper versions older than 30
+/// days other than this process's. A live keeper answers on its
+/// socket and is never removed. One level deep, no symlinks, errors
+/// ignored.
 pub fn sweep(shared: &SharedRoot) {
     sweep_dir(&shared.host.join("sessions"), SESSION_MAX_AGE, None);
     sweep_dir(
@@ -639,6 +670,52 @@ pub fn sweep(shared: &SharedRoot) {
         INSTALL_MAX_AGE,
         Some(&KIT_VERSION.to_string()),
     );
+    sweep_jobs(&shared.host.join("jobs"));
+}
+
+/// Removes dead job keepers' trees. A live keeper's socket answers, so
+/// its tree stays however old it is. The socket is the liveness check;
+/// no pid or metadata file decides this.
+fn sweep_jobs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let socket = entry.path().join("run/gob/daemon.sock");
+        if socket_alive(&socket) {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age > SESSION_MAX_AGE)
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Whether a Unix socket has a listener. The check never starts a
+/// daemon, which is what makes it safe before the keeper exists.
+fn socket_alive(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::net::UnixStream::connect(path).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn sweep_dir(dir: &Path, max_age: Duration, keep: Option<&str>) {
@@ -768,9 +845,15 @@ mod tests {
         kit.vars
             .insert("RHEMA_JOBS_BIN".into(), "/host/bin/rhema".into());
         kit.vars.insert("RHEMA_SEARCH_CHAIN".into(), "[]".into());
+        kit.vars.insert("RHEMA_SESSION".into(), "tag".into());
         let placed = place_shared(&shared, "s1", std::slice::from_ref(&kit)).unwrap();
         let env = placed.env;
         let init = env.get("BASH_ENV").expect("init");
+        assert_eq!(env.get("RHEMA_SESSION").map(String::as_str), Some("tag"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sessions/s1/jobs/session")).unwrap(),
+            "tag"
+        );
         assert_eq!(
             init,
             &dir.path()

@@ -517,3 +517,22 @@ fn the_shell_macro_records_a_self_stop() {
     let text = std::fs::read_to_string(record).expect("the stop record");
     assert_eq!(text.trim(), "abc");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_missing_keeper_socket_refuses_the_macro() {
+    let fake = Fake::new("[]");
+    let missing = fake.dir.path().join("no-keeper.sock");
+    let Some(out) = shell_output(
+        &fake,
+        &format!(
+            "export RHEMA_JOBS_SOCKET={}\njob run 'echo hi'",
+            missing.display()
+        ),
+    ) else {
+        return;
+    };
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("supervisor"), "{stderr}");
+}
