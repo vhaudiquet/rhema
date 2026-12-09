@@ -1003,7 +1003,7 @@ fn one_turn_past_the_image_cap_drops_its_oldest() {
         .content
         .iter()
         .filter_map(|content| match content {
-            Content::Image(image) => Some(image.data.as_str()),
+            Content::Image(image) => Some(image.data.as_ref()),
             _ => None,
         })
         .collect();
@@ -1040,7 +1040,7 @@ fn several_bare_images_drop_the_oldest_up_to_the_cap() {
         .content
         .iter()
         .filter_map(|content| match content {
-            Content::Image(image) => Some(image.data.as_str()),
+            Content::Image(image) => Some(image.data.as_ref()),
             _ => None,
         })
         .collect();
@@ -1088,7 +1088,7 @@ fn the_image_cap_drops_a_tool_results_oldest_images() {
         other => panic!("not a tool result: {other:?}"),
     };
     assert_eq!(result.images.len(), 1);
-    assert_eq!(result.images[0].data, "B", "the newest image stays");
+    assert_eq!(&*result.images[0].data, "B", "the newest image stays");
     assert!(
         result.content.contains("1 image dropped"),
         "{}",

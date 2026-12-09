@@ -14,7 +14,7 @@ mock = []
 
 [dependencies]
 # Session and message types must round-trip for driver-side checkpointing
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 # Typed public errors
 thiserror = { workspace = true }

@@ -343,7 +343,7 @@ mod tests {
         assert!(
             out.images
                 .iter()
-                .all(|image| image.data == "Z0" || image.data == "Z1")
+                .all(|image| &*image.data == "Z0" || &*image.data == "Z1")
         );
     }
 
@@ -365,7 +365,7 @@ mod tests {
             "{}",
             out.content
         );
-        assert!(out.images.iter().all(|image| image.data != "Z0"));
+        assert!(out.images.iter().all(|image| &*image.data != "Z0"));
     }
 
     #[test]

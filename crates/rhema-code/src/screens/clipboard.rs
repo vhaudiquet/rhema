@@ -213,7 +213,7 @@ mod tests {
             image.data
         );
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(&image.data)
+            .decode(image.data.as_bytes())
             .unwrap();
         // The encoding is real PNG, by the same magic-byte rule a
         // block's media_type answers to.

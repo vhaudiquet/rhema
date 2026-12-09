@@ -6,6 +6,7 @@
 //! containing them (SPEC.md §6).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -177,17 +178,22 @@ impl ImageMediaType {
 /// MIME header, no newlines. Core only carries the encoding, frontends
 /// produce it and provider adapters shape it for their wire format, so the
 /// block round-trips through session checkpoints byte-for-byte.
+///
+/// The bytes are shared, not copied: a session holds every screenshot it
+/// ever sent, a request clones the history, and the transcript mirror keeps
+/// its own log, so a `String` here cost a megabyte per copy per screenshot.
+/// Clone hands out another handle to the same bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Image {
     /// The format of the decoded bytes.
     pub media_type: ImageMediaType,
     /// Base64-encoded file bytes: no `data:` prefix, no newlines.
-    pub data: String,
+    pub data: Arc<str>,
 }
 
 impl Image {
     /// An image from its format and base64-encoded data.
-    pub fn new(media_type: ImageMediaType, data: impl Into<String>) -> Self {
+    pub fn new(media_type: ImageMediaType, data: impl Into<Arc<str>>) -> Self {
         Self {
             media_type,
             data: data.into(),

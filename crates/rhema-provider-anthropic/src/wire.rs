@@ -411,7 +411,7 @@ fn tool_result_content(result: &rhema_core::tool::ToolResult) -> WireToolContent
         source: WireImageSource {
             kind: "base64",
             media_type: image.media_type.as_str().to_owned(),
-            data: image.data.clone(),
+            data: image.data.to_string(),
         },
     }));
     WireToolContent::Blocks(blocks)
@@ -908,7 +908,7 @@ pub fn request_body_with(
                         source: WireImageSource {
                             kind: "base64",
                             media_type: image.media_type.as_str().to_owned(),
-                            data: image.data.clone(),
+                            data: image.data.to_string(),
                         },
                         cache_control: None,
                     }),

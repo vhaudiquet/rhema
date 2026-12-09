@@ -560,7 +560,7 @@ pub fn request_body_with(
                         parts.push(WirePart {
                             inline_data: Some(WireInlineData {
                                 mime_type: image.media_type.as_str().to_owned(),
-                                data: image.data.clone(),
+                                data: image.data.to_string(),
                             }),
                             ..WirePart::default()
                         });
@@ -569,7 +569,7 @@ pub fn request_body_with(
                 Content::Image(image) => parts.push(WirePart {
                     inline_data: Some(WireInlineData {
                         mime_type: image.media_type.as_str().to_owned(),
-                        data: image.data.clone(),
+                        data: image.data.to_string(),
                     }),
                     ..WirePart::default()
                 }),
