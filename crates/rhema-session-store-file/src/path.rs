@@ -1,7 +1,7 @@
 //! [`PathStore`]: one explicit file, the `--save`/`--resume` shape.
 
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
 use rhema_core::Session;
@@ -34,19 +34,28 @@ impl PathStore {
     /// The session at [`Self::path`]; `None` when the file is missing.
     /// A file that does not parse is an error: a resume surfaces it.
     pub fn load(&self) -> Result<Option<Session>, StoreError> {
-        match fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str(&raw).map(Some).map_err(|err| {
-                StoreError::Backend(format!(
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(StoreError::Io {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+        serde_json::from_reader(BufReader::new(file))
+            .map(Some)
+            .map_err(|err| match err.io_error_kind() {
+                Some(kind) => StoreError::Io {
+                    path: self.path.clone(),
+                    source: io::Error::new(kind, err.to_string()),
+                },
+                None => StoreError::Backend(format!(
                     "session file {} does not parse: {err}",
                     self.path.display()
-                ))
-            }),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(StoreError::Io {
-                path: self.path.clone(),
-                source,
-            }),
-        }
+                )),
+            })
     }
 
     /// Atomically replaces the file, creating its parent `0700` when the
@@ -64,6 +73,7 @@ impl PathStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use rhema_core::{Message, Role};
 
     fn session_with(prompt: &str) -> Session {

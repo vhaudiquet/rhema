@@ -1,7 +1,7 @@
 //! [`FileStore`]: the managed layout, one bare-JSON session per file.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -93,18 +93,30 @@ impl FileStore {
     }
 
     /// Reads and parses one record; the shared body of [`Self::load`].
+    ///
+    /// The parse streams off the file instead of reading it whole: a
+    /// screenshot-heavy session is hundreds of megabytes, and the raw
+    /// document would sit beside the parsed one for the length of the
+    /// parse.
     fn read(&self, id: &SessionId) -> Result<Option<Session>, StoreError> {
         let path = self.path_for(id);
-        match fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw)
-                .map(Some)
-                .map_err(|source| StoreError::Corrupt {
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(StoreError::Io { path, source }),
+        };
+        serde_json::from_reader(BufReader::new(file))
+            .map(Some)
+            .map_err(|source| match source.io_error_kind() {
+                Some(kind) => StoreError::Io {
+                    path,
+                    source: io::Error::new(kind, source.to_string()),
+                },
+                None => StoreError::Corrupt {
                     id: id.clone(),
                     source,
-                }),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(StoreError::Io { path, source }),
-        }
+                },
+            })
     }
 }
 
