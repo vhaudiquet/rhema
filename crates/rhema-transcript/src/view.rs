@@ -1231,8 +1231,8 @@ impl Transcript {
                 id: at,
                 n: stop - at,
             };
-            let messages = self.log[at..stop].to_vec();
-            let text = compact::section_digest(&messages);
+            let text = compact::section_digest(&self.log[at..stop]);
+            let messages = compact::summary_messages(&self.log[at..stop]);
             // The digest of whatever sits directly before this chunk:
             // the stand-in committed for the previous chunk, or the
             // block's last section for the first chunk of a flush.
@@ -1272,13 +1272,13 @@ impl Transcript {
                 .checked_add(range.n)
                 .and_then(|end| self.log.get(range.id..end))
             {
-                Some(messages) => messages.to_vec(),
+                Some(messages) => messages,
                 // Sections whose arithmetic does not hold against the
                 // log (file-derived, adopted past validation): skip
                 // the merge rather than panic on it.
                 None => return pending,
             };
-            let mut text = compact::section_digest(&messages);
+            let mut text = compact::section_digest(messages);
             // The union keeps whatever bodies the merged sections
             // carried: the pin outlives the merge, re-appended after
             // the digest so the block never loses a skill's text. The
@@ -1314,11 +1314,15 @@ impl Transcript {
                 },
             );
             // The union is the block's first section: nothing sits
-            // before it to resolve references against.
+            // before it to resolve references against. An earlier
+            // merge's handoff is superseded, its section gone, so the
+            // fill keeps only the last union instead of one snapshot
+            // per step of the walk.
+            pending.clear();
             pending.push(PendingSummary {
                 section: 0,
                 range,
-                messages,
+                messages: compact::summary_messages(messages),
                 context: None,
             });
             self.stats.consolidations += 1;

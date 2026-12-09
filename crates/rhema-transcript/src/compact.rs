@@ -28,8 +28,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rhema_core::{
-    ChatParams, Content, Event, EventSink, Message, ModelProvider, ModelRequest, ProviderError,
-    Role,
+    ChatParams, Content, Event, EventSink, ImageMediaType, Message, ModelProvider, ModelRequest,
+    ProviderError, Role, ToolResult,
 };
 
 use crate::summary;
@@ -350,6 +350,54 @@ pub(crate) fn skill_section_text(name: &str, body: &str) -> String {
     format!("skill {name}, read whole and in force:\n\n{body}")
 }
 
+/// The messages a [`Summarizer`] receives: the range as the log holds
+/// it, with every image replaced by a note naming its format. A worker
+/// writes prose from text and renders the pixels as such a note anyway
+/// ([`summary::render_message`]); carrying the base64 instead would
+/// clone a session's whole pixel payload once per section, and once
+/// per consolidation merge on top, which is how a 900K-token session
+/// with a screenshot per step reached tens of gigabytes.
+pub(crate) fn summary_messages(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .map(|message| Message {
+            role: message.role,
+            content: message.content.iter().map(summary_content).collect(),
+            annotations: message.annotations.clone(),
+        })
+        .collect()
+}
+
+/// One block of [`summary_messages`]: everything but the pixels, which
+/// become the note [`summary::render_message`] would have written.
+fn summary_content(content: &Content) -> Content {
+    match content {
+        Content::Image(image) => Content::Text(image_note(image.media_type)),
+        Content::ToolResult(result) => {
+            let mut text = result.content.clone();
+            for image in &result.images {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&image_note(image.media_type));
+            }
+            Content::ToolResult(ToolResult {
+                id: result.id.clone(),
+                content: text,
+                is_error: result.is_error,
+                code: result.code,
+                images: Vec::new(),
+            })
+        }
+        other => other.clone(),
+    }
+}
+
+/// What an image leaves in a summary's copy of its range.
+fn image_note(media_type: ImageMediaType) -> String {
+    format!("[image: {}]", media_type.as_str())
+}
+
 /// The text a re-read's section carries: a pointer to the section
 /// already holding the body, so the block never keeps two copies.
 pub(crate) fn skill_pointer_text(name: &str, carried: Range) -> String {
@@ -362,7 +410,42 @@ pub(crate) fn skill_pointer_text(name: &str, carried: Range) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhema_core::{ModelOutput, StopReason, ToolCall, ToolResult, Usage};
+    use rhema_core::{Image, ModelOutput, StopReason, ToolCall, ToolResult, Usage};
+
+    /// The handoff a compression worker reads carries the range's text
+    /// and a note per image, never the base64. The pixels were cloned
+    /// once per section and once more per consolidation merge on a
+    /// resumed session whose block sat just over its cap, which is how
+    /// a 900K-token conversation with a screenshot per step reached
+    /// tens of gigabytes before the first request went out.
+    #[test]
+    fn a_summary_handoff_carries_no_pixels() {
+        let mut round = call_round("call_1", 1);
+        round.push(Message::text_with_images(
+            Role::User,
+            "look",
+            vec![Image::new(ImageMediaType::Png, "aGVsbG8=".repeat(10_000))],
+        ));
+        if let Some(Content::ToolResult(result)) = round[1].content.first_mut() {
+            result
+                .images
+                .push(Image::new(ImageMediaType::Jpeg, "d29ybGQ=".to_owned()));
+        }
+        let handoff = summary_messages(&round);
+        assert_eq!(handoff.len(), round.len());
+        for message in &handoff {
+            for content in &message.content {
+                assert!(!matches!(content, Content::Image(_)), "a pixel survived");
+                if let Content::ToolResult(result) = content {
+                    assert!(result.images.is_empty(), "a tool result kept pixels");
+                    assert!(result.content.ends_with("[image: image/jpeg]"));
+                }
+            }
+        }
+        assert!(handoff[2].content.iter().any(
+            |content| matches!(content, Content::Text(text) if text.contains("[image: image/png]"))
+        ));
+    }
 
     fn call_round(id: &str, result_kb: usize) -> Vec<Message> {
         vec![
