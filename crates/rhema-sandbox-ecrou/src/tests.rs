@@ -894,6 +894,12 @@ async fn a_command_past_its_budget_is_a_timeout_and_the_machine_dies() {
     );
 }
 
+/// How many times a spawn refused by the host is retried before the
+/// outcome is read as the run's own: a forked-out pid table recovers
+/// within a few hundred milliseconds, and the refusal says nothing
+/// about what the test measures.
+const SPAWN_REFUSALS: u32 = 4;
+
 /// A fake `ecrou` script: the first boot (`--persist`) burns most
 /// of the budget with a real sleep, then refuses on the mismatch;
 /// the reset boot (`--persist-reset`) tries to run its own fresh
@@ -922,19 +928,41 @@ async fn the_persist_retry_does_not_extend_the_budget() {
     // The budget that pays for both boots together: the first
     // boot spends 1.4s of it, and the retry must die inside the
     // remainder instead of sleeping its own fresh 1.4s out.
-    let started = Instant::now();
-    let error = run(
-        &sandbox,
-        RunRequest {
-            command: "true".into(),
-            cwd: "/".into(),
-            timeout: Duration::from_secs(2),
+    //
+    // A loaded host refuses the fork outright (`Resource temporarily
+    // unavailable`), which happens before any boot and so measures
+    // nothing about the budget: the suite runs beside the live
+    // machine tests, and a small runner runs out of processes. Each
+    // attempt starts its own clock, since the assertions below read
+    // the elapsed time of the one that actually spawned.
+    let mut refusals = 0;
+    let (started, error) = loop {
+        let started = Instant::now();
+        let outcome = run(
+            &sandbox,
+            RunRequest {
+                command: "true".into(),
+                cwd: "/".into(),
+                timeout: Duration::from_secs(2),
 
-            ..Default::default()
-        },
-    )
-    .await
-    .expect_err("one budget cannot pay for two boots");
+                ..Default::default()
+            },
+        )
+        .await;
+        match outcome {
+            Err(SandboxError::Unavailable(why)) if refusals < SPAWN_REFUSALS => {
+                refusals += 1;
+                eprintln!("retrying after the host refused the spawn: {why}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            outcome => {
+                break (
+                    started,
+                    outcome.expect_err("one budget cannot pay for two boots"),
+                );
+            }
+        }
+    };
     assert_eq!(error, SandboxError::Timeout(2));
     assert!(
         started.elapsed() < Duration::from_millis(2800),
