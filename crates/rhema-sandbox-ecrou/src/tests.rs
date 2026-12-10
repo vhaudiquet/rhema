@@ -14,7 +14,9 @@ use std::sync::Arc;
 /// a current binary (the `--capture` flag exists), an alpine tarball
 /// already in the cache, the tests run no downloads, and one smoke
 /// boot with a shared tempdir, the exact posture the tests use. The
-/// answer is cached: the smoke boot is a real machine, and the four
+/// smoke boot carries the whole argv a test crosses with, so a flag
+/// that moved is a skip here, not a failure four tests later. The
+/// answer is cached: the smoke boot is a real machine, and the five
 /// live tests want it once.
 #[cfg(all(test, unix))]
 fn ecrou_ready() -> bool {
@@ -138,62 +140,6 @@ fn the_payload_line_prefers_bash_and_falls_back_to_sh() {
 }
 
 #[test]
-fn the_persist_state_rides_as_run_flags_ahead_of_the_image() {
-    let argv = run_argv(
-        "ecrou",
-        "ubuntu",
-        Path::new("/tmp/io"),
-        &["/w:/w"],
-        "/w",
-        "echo hi",
-        &BTreeMap::new(),
-        None,
-        Some("proj-1"),
-        false,
-    );
-    let at = argv
-        .iter()
-        .position(|a| a == "--persist")
-        .expect("the persist pair is in the argv");
-    assert_eq!(argv[at + 1], "proj-1");
-    assert!(at < argv.iter().position(|a| a == "ubuntu").unwrap());
-
-    let reset = run_argv(
-        "ecrou",
-        "ubuntu",
-        Path::new("/tmp/io"),
-        &["/w:/w"],
-        "/w",
-        "echo hi",
-        &BTreeMap::new(),
-        None,
-        Some("proj-1"),
-        true,
-    );
-    let at = reset
-        .iter()
-        .position(|a| a == "--persist-reset")
-        .expect("the reset flag is in the argv");
-    assert_eq!(reset[at + 1], "proj-1");
-    assert!(!reset.contains(&"--persist".to_owned()));
-
-    let none = run_argv(
-        "ecrou",
-        "ubuntu",
-        Path::new("/tmp/io"),
-        &["/w:/w"],
-        "/w",
-        "echo hi",
-        &BTreeMap::new(),
-        None,
-        None,
-        false,
-    );
-    assert!(!none.contains(&"--persist".to_owned()));
-    assert!(!none.contains(&"--persist-reset".to_owned()));
-}
-
-#[test]
 fn the_command_is_quoted_inside_the_payload_line() {
     let line = shell_line("echo it's; rm -rf $HOME");
     assert!(
@@ -213,8 +159,6 @@ fn the_run_argv_names_capture_share_workdir_then_the_payload() {
         "echo hi",
         &BTreeMap::new(),
         None,
-        None,
-        false,
     );
     let expected = [
         "ecrou",
@@ -251,8 +195,6 @@ fn the_request_env_rides_as_pairs_ahead_of_the_image() {
         "echo hi",
         &env,
         None,
-        None,
-        false,
     );
     let at = argv
         .iter()
@@ -279,8 +221,6 @@ fn the_runtime_share_rides_beside_the_workspace() {
         "echo hi",
         &BTreeMap::new(),
         None,
-        None,
-        false,
     );
     let shares: Vec<&str> = argv
         .windows(2)
@@ -313,8 +253,6 @@ fn the_run_argv_points_git_at_the_staged_config_only_when_staged() {
         "echo hi",
         &BTreeMap::new(),
         Some(&env),
-        None,
-        false,
     );
     let at = argv
         .iter()
@@ -336,8 +274,6 @@ fn the_run_argv_points_git_at_the_staged_config_only_when_staged() {
         "echo hi",
         &BTreeMap::new(),
         None,
-        None,
-        false,
     );
     assert!(!bare.contains(&"--env".to_owned()));
 }
@@ -427,119 +363,6 @@ fn multiline_values_survive_the_round_trip() {
 /// Skipped until the machine's image carries git: a pristine
 /// distro tarball has none, and the provisioning that adds it is
 /// the assembly's business, not this test's download.
-#[tokio::test]
-async fn a_persisted_state_carries_a_write_across_two_boots() {
-    if !ecrou_ready() {
-        println!("skipping: no runnable ecrou or no cached alpine image");
-        return;
-    }
-    let (dir, key) = {
-        let dir = scratch_dir().expect("tempdir");
-        let key = format!(
-            "rhema-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        (dir, key)
-    };
-    // The state is the test's own; a killed run must not leave it
-    // behind for the next run of the suite.
-    // The state files carry an arch in their name; the prefix is
-    // the stable part, so cleanup walks the cache directory.
-    struct Cleanup(String);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let prefix = format!("persist-{}-", self.0);
-            if let Some(home) = std::env::var_os("HOME") {
-                let cache = std::path::PathBuf::from(home).join(".cache/ecrou");
-                if let Ok(entries) = std::fs::read_dir(&cache) {
-                    for entry in entries.flatten() {
-                        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _cleanup = Cleanup(key.clone());
-
-    let root = FsRoot::new(dir.path().to_path_buf()).expect("the sandbox root builds");
-    let ws = dir.path().to_string_lossy().into_owned();
-    let sandbox = EcrouSandbox::new("alpine:3.23", root, ws).with_persist(key);
-
-    // A rootfs write outside the workspace share, committed by a
-    // clean exit: the next boot starts from it.
-    let first = run(
-        &sandbox,
-        RunRequest {
-            command: "mkdir -p /opt && echo persisted > /opt/marker && echo wrote".into(),
-            cwd: "/".into(),
-            timeout: Duration::from_secs(60),
-
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("the first boot");
-    assert_eq!(first.code, Some(0), "first boot: {:?}", first.stderr);
-
-    let second = run(
-        &sandbox,
-        RunRequest {
-            command: "cat /opt/marker".into(),
-            cwd: "/".into(),
-            timeout: Duration::from_secs(60),
-
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("the second boot");
-    assert_eq!(second.code, Some(0), "second boot: {:?}", second.stderr);
-    assert!(
-        String::from_utf8_lossy(&second.stdout).contains("persisted"),
-        "the write crossed the boots: {:?}",
-        second.stdout
-    );
-
-    // A failed command drops its changes: the state stays what the
-    // last clean run left.
-    let dirty = run(
-        &sandbox,
-        RunRequest {
-            command: "echo dirty > /opt/marker; exit 3".into(),
-            cwd: "/".into(),
-            timeout: Duration::from_secs(60),
-
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("the dirty boot");
-    assert_eq!(dirty.code, Some(3));
-
-    let after = run(
-        &sandbox,
-        RunRequest {
-            command: "cat /opt/marker".into(),
-            cwd: "/".into(),
-            timeout: Duration::from_secs(60),
-
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("the boot after the dirty one");
-    assert!(
-        !String::from_utf8_lossy(&after.stdout).contains("dirty"),
-        "a failed command must not commit: {:?}",
-        after.stdout
-    );
-}
-
 #[tokio::test]
 async fn a_commit_inside_the_machine_is_the_hosts_commit() {
     if !ecrou_ready() {
@@ -890,83 +713,6 @@ async fn a_command_past_its_budget_is_a_timeout_and_the_machine_dies() {
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "the kill lands near the budget, the boot inside it: {:?}",
-        started.elapsed()
-    );
-}
-
-/// How many times a spawn refused by the host is retried before the
-/// outcome is read as the run's own: a forked-out pid table recovers
-/// within a few hundred milliseconds, and the refusal says nothing
-/// about what the test measures.
-const SPAWN_REFUSALS: u32 = 4;
-
-/// A fake `ecrou` script: the first boot (`--persist`) burns most
-/// of the budget with a real sleep, then refuses on the mismatch;
-/// the reset boot (`--persist-reset`) tries to run its own fresh
-/// budget of sleep. If the retry shares the deadline, the second
-/// boot dies inside the first budget's remainder; a fresh clock
-/// would let it finish.
-fn fake_machine(dir: &Path, first_boot: f64, second_boot: f64) -> std::path::PathBuf {
-    let body = format!(
-        "#!/bin/sh\n             case \"$*\" in\n               *--persist-reset*) sleep {second_boot}; exit 0;;\n\
-               *) sleep {first_boot}; echo 'Error: persist base mismatch' >&2; exit 3;;\n\
-             esac\n"
-    );
-    let path = dir.join("ecrou-fake");
-    std::fs::write(&path, body).expect("the fake is written");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("the fake is executable");
-    path
-}
-
-#[tokio::test]
-async fn the_persist_retry_does_not_extend_the_budget() {
-    let (mut sandbox, dir) = sandbox();
-    sandbox.bin = fake_machine(dir.path(), 1.4, 1.4).display().to_string();
-    sandbox.persist = Some("proj-1".to_owned());
-    // The budget that pays for both boots together: the first
-    // boot spends 1.4s of it, and the retry must die inside the
-    // remainder instead of sleeping its own fresh 1.4s out.
-    //
-    // A loaded host refuses the fork outright (`Resource temporarily
-    // unavailable`), which happens before any boot and so measures
-    // nothing about the budget: the suite runs beside the live
-    // machine tests, and a small runner runs out of processes. Each
-    // attempt starts its own clock, since the assertions below read
-    // the elapsed time of the one that actually spawned.
-    let mut refusals = 0;
-    let (started, error) = loop {
-        let started = Instant::now();
-        let outcome = run(
-            &sandbox,
-            RunRequest {
-                command: "true".into(),
-                cwd: "/".into(),
-                timeout: Duration::from_secs(2),
-
-                ..Default::default()
-            },
-        )
-        .await;
-        match outcome {
-            Err(SandboxError::Unavailable(why)) if refusals < SPAWN_REFUSALS => {
-                refusals += 1;
-                eprintln!("retrying after the host refused the spawn: {why}");
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            outcome => {
-                break (
-                    started,
-                    outcome.expect_err("one budget cannot pay for two boots"),
-                );
-            }
-        }
-    };
-    assert_eq!(error, SandboxError::Timeout(2));
-    assert!(
-        started.elapsed() < Duration::from_millis(2800),
-        "the retry restarted the wall clock: {:?}",
         started.elapsed()
     );
 }

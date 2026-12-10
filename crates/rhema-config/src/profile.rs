@@ -666,10 +666,11 @@ impl Profile {
             .filter(|image| !image.is_empty())
     }
 
-    /// Whether the `ecrou` sandbox keeps rootfs state between
-    /// commands. Default on: a session's installs survive its
-    /// commands, which is what an agent session expects of a machine.
-    /// `sandbox.persist: false` restores the one-command rootfs.
+    /// Whether the profile asks for an `ecrou` rootfs that outlives
+    /// one command. Stored only: ecrou 0.3 boots one machine per
+    /// command and has no persisted rootfs, so no assembly honors it
+    /// yet. The control-mode keeper is what will; the key stays parsed
+    /// so a profile survives the upgrade that brings it.
     pub fn sandbox_persist(&self) -> bool {
         self.sandbox
             .as_ref()

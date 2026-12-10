@@ -707,11 +707,10 @@ pub async fn assemble(
             // directory a skills mount would name.
             let root = FsRoot::new(workspace.to_path_buf())
                 .map_err(|err| anyhow::anyhow!("ecrou sandbox root: {err}"))?;
-            // Rootfs state survives between commands by default: the
-            // workspace's derived name keys ecrou's persisted upper,
-            // so a session's installs are its next command's starting
-            // point. `sandbox.persist: false` restores the one-command
-            // rootfs, where only the workspace persists.
+            // ecrou 0.3 boots one machine per command: the rootfs is
+            // thrown away with it, and only the shares persist. A
+            // `sandbox.persist` profile stays parsed and unsupported
+            // until the backend grows a control-mode keeper.
             // The runtime root rides an extra share on every boot. The
             // snap's private `/tmp` cannot see the host's root, so a
             // snap install keeps it under the snap's durable area.
@@ -732,11 +731,6 @@ pub async fn assemble(
             // sandbox-side fallback.
             shared = runtime.as_ref().map(SharedRoot::new);
             let sandbox = EcrouSandbox::new(image, root, host_workspace.clone());
-            let sandbox = if profile.sandbox_persist() {
-                sandbox.with_persist(name)
-            } else {
-                sandbox
-            };
             let sandbox = match &runtime {
                 Some(root) => sandbox.with_shared_root(root.to_string_lossy()),
                 None => sandbox,
@@ -815,11 +809,11 @@ pub async fn assemble(
     // the same installer into a sandbox-side cache. The MCP store puts
     // that cache on PATH and reads the config through the shell.
     let remote = if shared.is_none() {
-        if choice == SandboxChoice::Ecrou && !profile.sandbox_persist() {
+        if choice == SandboxChoice::Ecrou {
             // A one-command rootfs loses the install before the next
             // probe can see it. Say so instead of paying for it.
             crate::notices::warn(
-                "MCP stays off on a non-persistent ecrou sandbox; enable sandbox.persist",
+                "MCP stays off on a one-command ecrou sandbox: the install would not survive the boot",
             );
             None
         } else {

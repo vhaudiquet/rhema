@@ -9,17 +9,14 @@
 //! up or stop: ecrou runs one-shot machines, so every exec boots a
 //! fresh VM from the image, runs the command with the workspace
 //! shared in, and powers the machine off when the command exits.
-//! By default rootfs state, package installs, daemons, `/tmp`,
-//! lives exactly one command and the workspace is what persists.
-//! With [`EcrouSandbox::with_persist`] the session names a persisted
-//! state (`--persist KEY`): the boots share one writable upper over a
-//! read-only base, so an install is the next command's starting
-//! point, and a command that fails or dies drops its changes. The
-//! workspace persists either way, which is the seam's whole contract.
+//! Rootfs state, package installs, daemons, `/tmp`, lives exactly one
+//! command: the workspace share and the runtime share are what
+//! persists, which is the seam's whole contract. ecrou 0.3 has no
+//! persisted rootfs (`--persist` never shipped); its one long-lived
+//! machine is a control-mode run, and this backend has not grown one.
 //!
 //! Exec is `ecrou run --quiet --capture <io> -v <ws>:<ws>
-//! [--persist KEY] --workdir <cwd> <image> -- /bin/sh -c <line>`: the
-//! workspace share
+//! --workdir <cwd> <image> -- /bin/sh -c <line>`: the workspace share
 //! mounts at its own host path (the docker 1:1 posture), the cwd
 //! rides `--workdir`, and the line runs the command through `bash -c`
 //! when the image carries bash, through its `sh` when it does not.
@@ -45,11 +42,7 @@
 //! ecrou cache, every command pays its extract-plus-boot (under 2 s
 //! on a warm alpine, more on a distro rootfs). Anything `ecrou`
 //! itself reports (`Error:` on its stderr) is an unavailable sandbox,
-//! not a guest result. One refusal is answered instead of reported:
-//! ecrou refuses to boot a persisted state against a base it was not
-//! built on (`persist base mismatch`), and the retry resets the state
-//! and says so through `progress`, the state is regenerable, the
-//! model should know its installs are gone.
+//! not a guest result.
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,11 +100,6 @@ pub struct EcrouSandbox {
     /// names, stripped from sandbox paths before they map through
     /// [`FsRoot`] or join the guest's mount point.
     pub(crate) workspace: String,
-    /// The persist key, when the session keeps rootfs state between
-    /// commands: `--persist KEY` rides every exec, the base stays
-    /// read-only, and what the commands install survives them in the
-    /// key's upper. `None` is the one-command rootfs.
-    pub(crate) persist: Option<String>,
     /// The backend binary every boot spawns: `ecrou` in production, a
     /// fake the tests substitute.
     pub(crate) bin: String,
@@ -128,7 +116,6 @@ impl EcrouSandbox {
             image: image.into(),
             root,
             workspace: workspace.into(),
-            persist: None,
             bin: "ecrou".to_owned(),
             shared: None,
         }
@@ -139,14 +126,6 @@ impl EcrouSandbox {
     /// the workspace-share mechanism.
     pub fn with_shared_root(mut self, path: impl Into<String>) -> Self {
         self.shared = Some(path.into());
-        self
-    }
-
-    /// Names the persisted state rootfs changes land in. The key is
-    /// the workspace's derivation, stable across sessions, so a
-    /// session's installs are its next command's starting point.
-    pub fn with_persist(mut self, key: impl Into<String>) -> Self {
-        self.persist = Some(key.into());
         self
     }
 
@@ -202,52 +181,18 @@ impl Sandbox for EcrouSandbox {
         // config, no git here) the pair is simply not passed, and git
         // behaves as it always has.
         let git_env = self.stage_git_config();
-        // One deadline for the whole request, the mismatch retry
-        // included: the boot that discovered the mismatch already
-        // spent part of the budget, and the reset boot runs on what
-        // is left, so one nominal budget cannot pay for two boots.
         let deadline = Instant::now() + request.timeout;
-        let outcome = self
-            .run_machine(
-                &workdir,
-                &mount,
-                &request,
-                cancelled,
-                progress,
-                &capture,
-                git_env.as_ref(),
-                false,
-                deadline,
-            )
-            .await;
-        match outcome {
-            // The persisted state is the workspace's, and ecrou
-            // refuses to boot it against a base it was not built on.
-            // The state is regenerable and the refusal exists to be
-            // answered: reset and retry once, saying plainly what the
-            // reset costs, the session's installs are gone.
-            Err(SandboxError::Unavailable(detail))
-                if detail.contains("persist base mismatch") && self.persist.is_some() =>
-            {
-                progress.output(
-                    "# ecrou: the sandbox image changed since this workspace's state was saved; \
-                     the state was reset and this command starts fresh (reinstall anything missing)\n",
-                );
-                self.run_machine(
-                    &workdir,
-                    &mount,
-                    &request,
-                    cancelled,
-                    progress,
-                    &capture,
-                    git_env.as_ref(),
-                    true,
-                    deadline,
-                )
-                .await
-            }
-            other => other,
-        }
+        self.run_machine(
+            &workdir,
+            &mount,
+            &request,
+            cancelled,
+            progress,
+            &capture,
+            git_env.as_ref(),
+            deadline,
+        )
+        .await
     }
 
     async fn seed(&self, seed: &WorkspaceSeed) -> Result<(), SandboxError> {
@@ -289,9 +234,7 @@ impl Sandbox for EcrouSandbox {
 impl EcrouSandbox {
     /// Boots one machine for `request` and sees it through: spawn,
     /// the capture-file pump, the budget and cancel, the classify.
-    /// One call is one `ecrou run`; the reset retry calls this twice
-    /// under the caller's `deadline`, the same request-budget wall
-    /// clock, so the retry runs on the budget's remainder.
+    /// One call is one `ecrou run`.
     #[allow(clippy::too_many_arguments)]
     async fn run_machine(
         &self,
@@ -302,7 +245,6 @@ impl EcrouSandbox {
         progress: &mut dyn ToolProgress,
         capture: &tempfile::TempDir,
         git_env: Option<&GitEnv>,
-        persist_reset: bool,
         deadline: Instant,
     ) -> Result<RunOutcome, SandboxError> {
         use std::process::Stdio;
@@ -322,8 +264,6 @@ impl EcrouSandbox {
             &request.command,
             &request.env,
             git_env,
-            self.persist.as_deref(),
-            persist_reset,
         );
         let mut child = tokio::process::Command::new(&argv[0])
             .args(&argv[1..])

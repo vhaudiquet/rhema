@@ -119,8 +119,6 @@ pub(crate) fn run_argv(
     command: &str,
     env: &BTreeMap<String, String>,
     git_env: Option<&GitEnv>,
-    persist: Option<&str>,
-    persist_reset: bool,
 ) -> Vec<String> {
     let mut argv = vec![
         bin.to_owned(),
@@ -144,14 +142,6 @@ pub(crate) fn run_argv(
     if let Some(env) = git_env {
         argv.push("--env".to_owned());
         argv.push(format!("GIT_CONFIG_GLOBAL={}", env.guest_config_path));
-    }
-    if let Some(key) = persist {
-        if persist_reset {
-            argv.push("--persist-reset".to_owned());
-        } else {
-            argv.push("--persist".to_owned());
-        }
-        argv.push(key.to_owned());
     }
     argv.push(image.to_owned());
     argv.push("--".to_owned());

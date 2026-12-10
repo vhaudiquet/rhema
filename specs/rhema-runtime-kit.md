@@ -191,8 +191,8 @@ With a shared root, the session tree sits under it at mode `0700` and
 the host reads it directly. Without one, the same tree is the sandbox's
 `mktemp -d` directory and the host pulls it through `read_file`; the
 socket is TCP or absent. When the sandbox's `/tmp` does not survive a
-command (ecrou with persistence off), the state tree moves under the
-shared root, or the kit is skipped.
+command (every ecrou sandbox: one machine per command), the state tree
+moves under the shared root, or the kit is skipped.
 
 The helper install survives the session; the per-session dirs do not.
 A new version installs beside the old one, and a sweep removes a
@@ -569,7 +569,7 @@ the keeper for the next process.
 Search and decide use the per-session host endpoint on local, Docker,
 LXD containers, ecrou, and SSH. HTTP has no host route, and an LXD VM
 has no forward either. MCP is `mcp-cli` in the sandbox on every backend
-except a non-persistent ecrou sandbox.
+except ecrou, whose one-command rootfs would lose the install.
 
 ## 12. Decisions
 
