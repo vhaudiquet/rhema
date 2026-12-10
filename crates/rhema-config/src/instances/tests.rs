@@ -134,6 +134,7 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
         disabled_subagents: BTreeSet::new(),
+        subagent_jobs: None,
     };
     Settings::save_to(&path, &settings).unwrap();
     let loaded = Settings::load_from(&path).unwrap();

@@ -90,6 +90,8 @@ pub(crate) struct App {
     secrets: Option<std::sync::Arc<dyn rhema_config::secrets::SecretStore>>,
     /// The rendered base prompt from the user's SYSTEM.md, when present.
     base_system: Option<String>,
+    /// The settings' subagent concurrency cap, when they carry one.
+    subagent_jobs: Option<usize>,
     /// Where sessions persist; `None` when no cache dir exists (turns
     /// still run; only `session/load` across restarts is lost). The
     /// load handler reads it directly.
@@ -159,6 +161,7 @@ impl App {
             options,
             effective,
             secrets,
+            subagent_jobs: config.subagent_jobs,
             base_system,
             base,
             sessions: Mutex::new(HashMap::new()),
@@ -290,6 +293,7 @@ impl App {
         // survives config switches and a `session/load` across
         // restarts, so a resumed conversation keeps its sticky bucket.
         config.session_id = Some(session_id.to_owned());
+        config.subagent_jobs = self.subagent_jobs;
         // The `bash` tool does its own I/O here (no fs/terminal
         // callbacks), so commands run on this host. The one init file
         // carries the stub; the connection's registry owns it.

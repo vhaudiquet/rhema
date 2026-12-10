@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::event::{Event, EventSink};
 use crate::message::{Content, Message, Role};
 use crate::output::{ModelOutput, Step, StopReason};
-use crate::provider::{ModelProvider, ProviderError};
+use crate::provider::{CapacityRefusal, ModelProvider, ProviderError};
 use crate::request::{ChatParams, ModelRequest};
 use crate::session::Session;
 use crate::tool::{
@@ -65,6 +65,18 @@ impl AgentError {
     /// come back, or the work itself, which will not.
     pub fn is_retryable(&self) -> bool {
         matches!(self, AgentError::Provider(err) if err.is_retryable())
+    }
+
+    /// The capacity wall this failure names, when it names one (see
+    /// [`ProviderError::capacity`]). A background runner meets this
+    /// class with a backoff of its own: the turn's ladder may already
+    /// have given up on a window that outlives it, while the work
+    /// itself is intact and waits.
+    pub fn capacity(&self) -> Option<CapacityRefusal> {
+        match self {
+            AgentError::Provider(err) => err.capacity(),
+            _ => None,
+        }
     }
 }
 

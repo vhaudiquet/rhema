@@ -53,6 +53,13 @@ pub struct Settings {
     /// out, only discovery filters them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_subagents: BTreeSet<String>,
+    /// How many subagent jobs may run at once, the settings Subagents
+    /// page's "Maximum parallel subagents" row. A start past the limit
+    /// queues under its minted id until a running job frees a slot.
+    /// Unset keeps the framework's own default and draws as `default`
+    /// on that row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_jobs: Option<usize>,
 }
 
 /// The profile the flags and stores fall back to: fresh setups seed it,
@@ -77,6 +84,7 @@ impl Default for Settings {
             skills_disabled: BTreeSet::new(),
             disabled_mcp_servers: BTreeSet::new(),
             disabled_subagents: BTreeSet::new(),
+            subagent_jobs: None,
         }
     }
 }

@@ -1031,6 +1031,7 @@ fn agent_config(
     session_id: Option<&str>,
     disabled_skills: &std::collections::BTreeSet<String>,
     disabled_subagents: &std::collections::BTreeSet<String>,
+    subagent_jobs: Option<usize>,
 ) -> HostAgentConfig {
     HostAgentConfig {
         max_turn_steps: options.max_steps,
@@ -1039,6 +1040,9 @@ fn agent_config(
         base_system: options.base_system.clone(),
         disabled_skills: disabled_skills.clone(),
         disabled_subagents: disabled_subagents.clone(),
+        // The registry's width is fixed when the tool is built, so the
+        // value has to land before the wire runs.
+        subagent_jobs,
         // The conversation's own key rides the OpenRouter dialect's
         // sticky-routing `session_id`; the checkpoint id is stable
         // across a restart, so a resumed conversation keeps its bucket
@@ -1091,6 +1095,7 @@ pub(crate) fn session_agent_config(
     provider: Arc<dyn ModelProvider>,
     disabled_skills: &std::collections::BTreeSet<String>,
     disabled_subagents: &std::collections::BTreeSet<String>,
+    subagent_jobs: Option<usize>,
     profile: &rhema_config::Profile,
     session_key: &str,
     session_id: Option<&str>,
@@ -1111,6 +1116,7 @@ pub(crate) fn session_agent_config(
         session_id,
         disabled_skills,
         disabled_subagents,
+        subagent_jobs,
     );
     // The subagent tool's cross-provider `model` spellings resolve
     // through the same per-kind answers the model picker's catalog

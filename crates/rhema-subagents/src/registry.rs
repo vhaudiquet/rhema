@@ -15,7 +15,10 @@
 //!
 //! Concurrency: at most `max_running` top-level jobs run
 //! at once; a start beyond the cap queues, the id is still minted and
-//! returned at once, and the job begins when a slot frees.
+//! returned at once, and the job begins when a slot frees. The width
+//! can change while the session runs (`set_max_running`, the settings
+//! row): a narrowed registry keeps the jobs already running and starts
+//! nothing new until it is back under its width.
 //!
 //! Three surfaces leave the registry. [`Registry::status`] is the
 //! subscription the UI's redraw tick renders one working line per job
@@ -73,6 +76,16 @@ use rhema_submissions::Outcome;
 /// How many top-level jobs run at once when the constructor knob is
 /// not set.
 pub const DEFAULT_MAX_RUNNING: usize = 4;
+
+/// The narrowest concurrency cap the settings row offers: one job at a
+/// time, which is what a provider enforcing "one request per key"
+/// leaves usable.
+pub const MIN_JOBS: usize = 1;
+
+/// The widest cap the settings row offers. Past this the ceiling is the
+/// provider's, not the machine's: no plan sells more parallel calls than
+/// it, and a wider registry only makes the refusal land later.
+pub const MAX_JOBS: usize = 32;
 
 /// How often a queued job polls for a freed slot. A job's start is not
 /// latency-critical, its report is announced when it finishes, and a
@@ -158,20 +171,59 @@ pub enum JobFailure {
     /// so the job never restarts; the model reads the reason and may
     /// delegate differently.
     Permanent(String),
+    /// The provider refused the work for its own capacity: a rate
+    /// limit, a concurrency ceiling, an overloaded endpoint. The work
+    /// is intact and the run can continue once the wall clears, so the
+    /// job requeues behind a backoff instead of failing. A wall that
+    /// names a wait too long for a background job to ride out, or one
+    /// that outlasts the wait budget, surfaces as
+    /// [`JobFailure::Transient`]: retryable by hand, never restarted
+    /// into the same wall.
+    Capacity {
+        /// The provider's own error text.
+        reason: String,
+        /// The wait the provider named, when it named one.
+        retry_after: Option<std::time::Duration>,
+    },
 }
 
 impl JobFailure {
     /// The failure worded for the model and the transcript.
     pub fn reason(&self) -> &str {
         match self {
-            JobFailure::Transient(reason) | JobFailure::Permanent(reason) => reason,
+            JobFailure::Transient(reason)
+            | JobFailure::Permanent(reason)
+            | JobFailure::Capacity { reason, .. } => reason,
         }
     }
 
-    /// Whether the failure is one `restart_failed` picks
-    /// up.
+    /// The capacity wall this failure reports, when it reports one (see
+    /// [`ProviderError::capacity`](rhema_core::ProviderError::capacity)).
+    pub fn capacity(&self) -> Option<rhema_core::CapacityRefusal> {
+        match self {
+            JobFailure::Capacity { retry_after, .. } => Some(rhema_core::CapacityRefusal {
+                retry_after: *retry_after,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The same failure as a transient one: a capacity wall that no
+    /// wait inside the job will clear now reports what it is, the
+    /// infrastructure refusing for a while, so the user's retry command
+    /// owns it instead of the job's backoff.
+    pub fn into_transient(self) -> JobFailure {
+        match self {
+            JobFailure::Capacity { reason, .. } => JobFailure::Transient(reason),
+            other => other,
+        }
+    }
+
+    /// Whether the failure is one `restart_failed` picks up: the
+    /// infrastructure's own, which may come back, and a capacity wall
+    /// whose waits ran out.
     pub fn is_transient(&self) -> bool {
-        matches!(self, JobFailure::Transient(_))
+        matches!(self, JobFailure::Transient(_) | JobFailure::Capacity { .. })
     }
 }
 
@@ -317,8 +369,13 @@ pub(crate) struct Minted {
 /// The state machine one job moves through.
 #[derive(Debug)]
 enum State {
-    /// Registered, waiting for a concurrency slot.
-    Queued,
+    /// Registered, waiting: for a concurrency slot, or for a provider
+    /// capacity wall to clear.
+    Queued {
+        /// Why it waits, when the reason is not the cap alone: the
+        /// phase the status line shows instead of `queued`.
+        note: Option<String>,
+    },
     /// Its task holds a slot and the inner turn is working.
     Running {
         phase: String,
@@ -365,7 +422,60 @@ struct Job {
 /// The jobs of one agent: ids, states, the report cache, the cap.
 pub struct Registry {
     inner: Mutex<RegistryInner>,
-    permits: Arc<tokio::sync::Semaphore>,
+    slots: Arc<Slots>,
+}
+
+/// The concurrency window, held apart from [`Registry`] so a running
+/// job's [`Slot`] keeps only this alive: the registry must still be
+/// free to drop, that drop is the stop switch.
+#[derive(Debug)]
+pub(crate) struct Slots {
+    state: Mutex<(usize, usize)>,
+}
+
+impl Slots {
+    fn new(max: usize) -> Self {
+        Self {
+            state: Mutex::new((max.max(MIN_JOBS), 0)),
+        }
+    }
+
+    /// A slot, when the window has room: the free count drops and the
+    /// returned guard gives it back on drop.
+    fn take(self: &Arc<Self>) -> Option<Slot> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (max, used) = *state;
+        if used >= max {
+            return None;
+        }
+        *state = (max, used + 1);
+        Some(Slot(Arc::clone(self)))
+    }
+
+    /// The width in force.
+    fn max(&self) -> usize {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    /// Moves the window. A widening frees the waiters on their next
+    /// poll, since the acquire loop polls rather than parks. A
+    /// narrowing takes effect as the running jobs give their slots
+    /// back, one finish at a time.
+    fn set_max(&self, max: usize) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 = max.max(MIN_JOBS);
+    }
+}
+
+/// One job's claim on the concurrency window, given back on drop.
+#[derive(Debug)]
+pub(crate) struct Slot(Arc<Slots>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.1 = state.1.saturating_sub(1);
+    }
 }
 
 /// The most jobs one registry retains, working or finished. Finished
@@ -424,14 +534,31 @@ impl Registry {
                 settled: Vec::new(),
                 spend: BTreeMap::new(),
             }),
-            permits: Arc::new(tokio::sync::Semaphore::new(max_running.max(1))),
+            slots: Arc::new(Slots::new(max_running)),
         }
     }
 
     /// A concurrency slot, when one is free. A queued job's task polls
     /// this until it takes one, watching the registry stay alive.
-    pub(crate) fn try_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        self.permits.clone().try_acquire_owned().ok()
+    pub(crate) fn try_slot(&self) -> Option<Slot> {
+        self.slots.take()
+    }
+
+    /// How many jobs run at once right now: the constructor's width,
+    /// moved by [`Self::set_max_running`]. It is the cap a start reads,
+    /// not the jobs in flight, so a narrowed window reports the new
+    /// number while the jobs it already let start finish.
+    pub fn max_running(&self) -> usize {
+        self.slots.max()
+    }
+
+    /// Changes how many jobs run at once, from the settings row: the
+    /// starts after it read the new width, the queued ones begin on
+    /// their next poll, and the running ones finish into a window that
+    /// shrank under them, so a cap never preempts work it already let
+    /// start. Clamped to [`MIN_JOBS`].
+    pub fn set_max_running(&self, max: usize) {
+        self.slots.set_max(max);
     }
 
     /// Mints a job: the id is returned at once and the job sits queued
@@ -451,7 +578,7 @@ impl Registry {
                 seq,
                 cancel: cancel.clone(),
                 started_at: Instant::now(),
-                state: State::Queued,
+                state: State::Queued { note: None },
                 billed: None,
                 rerun: None,
             },
@@ -496,10 +623,24 @@ impl Registry {
         }
     }
 
+    /// Puts a running job back in the queue: its provider had no room
+    /// for it, and its next attempt waits on a backoff. The record
+    /// keeps everything a re-run reads, its ingredients, its child, its
+    /// spend, and its clock, so the status line shows one job waiting,
+    /// not a new one. A task that already took its slot writes this
+    /// from outside any state race: only its own run reaches here.
+    pub(crate) fn requeue(&self, id: &str, note: String) {
+        if let Some(job) = self.lock().jobs.get_mut(id)
+            && matches!(job.state, State::Running { .. })
+        {
+            job.state = State::Queued { note: Some(note) };
+        }
+    }
+
     /// The job's task took a slot: the inner turn starts working.
     pub(crate) fn mark_running(&self, id: &str, model: Option<String>) {
         if let Some(job) = self.lock().jobs.get_mut(id)
-            && matches!(job.state, State::Queued)
+            && matches!(job.state, State::Queued { .. })
         {
             job.state = State::Running {
                 phase: "thinking".to_owned(),
@@ -605,7 +746,7 @@ impl Registry {
             return Fetched::Unknown;
         };
         let fetched_state = match &job.state {
-            State::Queued | State::Running { .. } => Fetched::Busy {
+            State::Queued { .. } | State::Running { .. } => Fetched::Busy {
                 name: job.name.clone(),
             },
             State::Finished { outcome, .. } => match outcome {
@@ -778,7 +919,7 @@ impl Registry {
                 let cancel = Arc::new(AtomicBool::new(false));
                 job.cancel = cancel.clone();
                 job.started_at = Instant::now();
-                job.state = State::Queued;
+                job.state = State::Queued { note: None };
                 job.billed = None;
                 Some(RestartJob {
                     id,
@@ -808,7 +949,7 @@ impl Registry {
             return Sent::Unknown;
         };
         match job.state {
-            State::Queued | State::Running { .. } => Sent::Busy {
+            State::Queued { .. } | State::Running { .. } => Sent::Busy {
                 name: job.name.clone(),
             },
             State::Finished { .. } => {
@@ -822,7 +963,7 @@ impl Registry {
                 let cancel = Arc::new(AtomicBool::new(false));
                 job.cancel = cancel.clone();
                 job.started_at = Instant::now();
-                job.state = State::Queued;
+                job.state = State::Queued { note: None };
                 job.billed = None;
                 // A fetched failure queued its ledger settle; the work
                 // is being continued, so that stale verdict retires
@@ -858,7 +999,12 @@ impl Registry {
         jobs.iter()
             .map(|(id, job)| {
                 let (phase, context, spent, model) = match &job.state {
-                    State::Queued => ("queued".to_owned(), None, None, None),
+                    State::Queued { note } => (
+                        note.clone().unwrap_or_else(|| "queued".to_owned()),
+                        None,
+                        None,
+                        None,
+                    ),
                     State::Running {
                         phase,
                         context,
@@ -1021,9 +1167,7 @@ fn notification_lines(inner: &RegistryInner) -> Vec<String> {
 /// Waits for a concurrency slot while the owning registry stays alive.
 /// Returns `None` when the registry dropped first: the job's agent is
 /// gone and the queued job never starts.
-pub(crate) async fn acquire_slot(
-    registry: &std::sync::Weak<Registry>,
-) -> Option<tokio::sync::OwnedSemaphorePermit> {
+pub(crate) async fn acquire_slot(registry: &std::sync::Weak<Registry>) -> Option<Slot> {
     loop {
         // Take the strong ref only for the check: a queued job never
         // keeps a dropped registry alive.

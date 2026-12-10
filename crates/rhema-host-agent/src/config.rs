@@ -185,6 +185,14 @@ pub struct HostAgentConfig {
     /// like any other, and a set holding every discovered name leaves
     /// no catalog, which drops the tool whole.
     pub disabled_subagents: std::collections::BTreeSet<String>,
+    /// How many subagent jobs the wire lets run at once. A start past
+    /// it queues under its minted id until a running job frees a
+    /// slot, and `None` keeps the framework's own default. A frontend
+    /// reads this out of its stored settings, the sibling of
+    /// [`disabled_subagents`](Self::disabled_subagents); a change after
+    /// wire time goes through `SubagentHandle::set_max_running`, which
+    /// moves the running registry rather than rebuilding it.
+    pub subagent_jobs: Option<usize>,
     /// Resolves a provider kind to a turn provider, for the subagent
     /// tool's `model` argument (`<provider>/<model>`) and the same
     /// spelling in a definition's `model` frontmatter: a subagent can
@@ -323,6 +331,7 @@ impl HostAgentConfig {
             shell_env: std::collections::BTreeMap::new(),
             mcp: None,
             disabled_subagents: std::collections::BTreeSet::new(),
+            subagent_jobs: None,
             subagent_providers: None,
             environment: None,
             user_preferences: None,

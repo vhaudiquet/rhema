@@ -85,6 +85,21 @@ impl SubagentHandle {
         self.registry.note_finished(finished);
     }
 
+    /// The width in force: the cap a start reads now, which a narrowed
+    /// window may sit below the jobs already running.
+    pub fn max_running(&self) -> usize {
+        self.registry.max_running()
+    }
+
+    /// How many jobs run at once, changed while the session runs: the
+    /// settings row's live edit. Queued jobs start on their next poll,
+    /// the ones already running finish first, and the width a rebuild
+    /// starts from is the config's, so a stored value and this call
+    /// agree after the next build.
+    pub fn set_max_running(&self, max: usize) {
+        self.registry.set_max_running(max);
+    }
+
     /// The starts the parent's ledger has not recorded yet: the child
     /// session and the recipe a record needs. The frontend submits them
     /// into the session and saves once. Empty after a drain.
@@ -179,13 +194,17 @@ pub fn wire_at(global: Option<&Path>, config: &mut HostAgentConfig) -> SubagentH
     // tools array, and the built-in answers to its folder name like
     // any other definition.
     defs.retain(|def| !config.disabled_subagents.contains(&def.name));
+    // The concurrency cap the settings carry, the framework's own when
+    // they carry none: both registries this function can return run at
+    // this width, so the status handle and the tool agree.
+    let jobs = config
+        .subagent_jobs
+        .unwrap_or(crate::registry::DEFAULT_MAX_RUNNING);
     if defs.is_empty() {
         // Reachable only when every name, the built-in included,
         // sits in the disabled set; the config stays untouched rather
         // than advertising an empty catalog.
-        return SubagentHandle::from_registry(Arc::new(Registry::new(
-            crate::registry::DEFAULT_MAX_RUNNING,
-        )));
+        return SubagentHandle::from_registry(Arc::new(Registry::new(jobs)));
     }
     // The shared shell carries the config's env, the wiring's
     // provisioned BASH_ENV and socket ride it. Building `ShellTools::new`
@@ -208,6 +227,7 @@ pub fn wire_at(global: Option<&Path>, config: &mut HostAgentConfig) -> SubagentH
             config.model.clone(),
         )
         .with_thinking(config.thinking)
+        .with_max_jobs(jobs)
         .with_base_system(subagent_base_system(config, shell.workspace()))
         // The frontend's credential answers, when it carries any:
         // the `model` argument's `<provider>/<model>` spellings
@@ -353,6 +373,181 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 usage: rhema_core::Usage::default(),
             })
+        }
+    }
+
+    /// Holds every call until [`Self::open`] flips, then answers: what
+    /// makes the first job sit on its slot while the second queues.
+    #[derive(Default)]
+    struct Held {
+        open: std::sync::atomic::AtomicBool,
+        ready: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for Held {
+        async fn complete(
+            &self,
+            _req: rhema_core::ModelRequest,
+            _sink: &mut dyn EventSink,
+        ) -> Result<ModelOutput, ProviderError> {
+            use std::sync::atomic::Ordering;
+            while !self.open.load(Ordering::SeqCst) {
+                self.ready.notified().await;
+            }
+            Ok(ModelOutput {
+                message: Message::text(Role::Assistant, "the report"),
+                stop_reason: StopReason::EndTurn,
+                usage: rhema_core::Usage::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_configs_job_cap_reaches_the_registry() {
+        use rhema_core::{ToolCall, ToolResolver};
+        let empty = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        def_in(
+            workspace.path().join(".rhema").join("subagents").as_path(),
+            "scout",
+            "scouts ahead",
+        );
+        let held = Arc::new(Held::default());
+        let mut config = HostAgentConfig::new(
+            held.clone(),
+            "m",
+            workspace.path(),
+            rhema_host_agent::AllowAll,
+        );
+        // The settings' cap, not the framework's default: one job runs
+        // and the next start queues behind it.
+        config.subagent_jobs = Some(1);
+        let handle = wire_at(Some(empty.path()), &mut config);
+        let resolver = config.extra_resolver.as_ref().expect("the tool is wired");
+        let ctx = rhema_core::ToolContext {
+            cwd: workspace.path().to_path_buf(),
+            run_id: "turn-1".into(),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let start = |id: &'static str| ToolCall {
+            id: id.into(),
+            name: "subagent".into(),
+            args: serde_json::json!({ "name": "scout", "prompt": "go" }),
+            provider_data: serde_json::Value::Null,
+        };
+        let first = resolver.resolve(start("c1"), &ctx).await;
+        let second = resolver.resolve(start("c2"), &ctx).await;
+        assert!(!first.is_error, "{}", first.content);
+        assert!(!second.is_error, "{}", second.content);
+
+        // One slot, so exactly one line works and the other waits.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let phases: Vec<String> = handle.status().iter().map(|s| s.phase.clone()).collect();
+            if phases == ["thinking", "queued"] {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the cap never showed: {phases:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // Open the held provider and let both jobs finish.
+        held.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        held.ready.notify_waiters();
+        loop {
+            if handle.status().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a job never finished: {:?}",
+                handle.status()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_widened_cap_starts_the_job_that_was_queued() {
+        use rhema_core::{ToolCall, ToolResolver};
+        let empty = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        def_in(
+            workspace.path().join(".rhema").join("subagents").as_path(),
+            "scout",
+            "scouts ahead",
+        );
+        let held = Arc::new(Held::default());
+        let mut config = HostAgentConfig::new(
+            held.clone(),
+            "m",
+            workspace.path(),
+            rhema_host_agent::AllowAll,
+        );
+        config.subagent_jobs = Some(1);
+        let handle = wire_at(Some(empty.path()), &mut config);
+        let resolver = config.extra_resolver.as_ref().expect("the tool is wired");
+        let ctx = rhema_core::ToolContext {
+            cwd: workspace.path().to_path_buf(),
+            run_id: "turn-1".into(),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let start = |id: &'static str| ToolCall {
+            id: id.into(),
+            name: "subagent".into(),
+            args: serde_json::json!({ "name": "scout", "prompt": "go" }),
+            provider_data: serde_json::Value::Null,
+        };
+        for id in ["c1", "c2"] {
+            let result = resolver.resolve(start(id), &ctx).await;
+            assert!(!result.is_error, "{}", result.content);
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let phases = |handle: &SubagentHandle| -> Vec<String> {
+            handle.status().iter().map(|s| s.phase.clone()).collect()
+        };
+        loop {
+            if phases(&handle) == ["thinking", "queued"] {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the cap never showed: {:?}",
+                phases(&handle)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // The settings row's live edit, no rebuild: the second job
+        // takes the freed width on its next poll.
+        handle.set_max_running(2);
+        assert_eq!(handle.max_running(), 2);
+        loop {
+            if phases(&handle) == ["thinking", "thinking"] {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the queued job never started: {:?}",
+                phases(&handle)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        held.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        held.ready.notify_waiters();
+        loop {
+            if handle.status().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a job never finished: {:?}",
+                handle.status()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
 

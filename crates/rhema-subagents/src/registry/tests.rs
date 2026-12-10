@@ -58,6 +58,41 @@ fn arm_child(registry: &Registry, id: &str, child: &str) {
 }
 
 #[test]
+fn the_width_moves_under_the_jobs_already_running() {
+    let registry = registry();
+    assert_eq!(registry.max_running(), 2);
+    let first = registry.try_slot().expect("a fresh window is free");
+    let second = registry.try_slot().expect("the second slot is free");
+    assert!(registry.try_slot().is_none(), "the window is full");
+    // Widening hands the queued start a slot.
+    registry.set_max_running(3);
+    assert_eq!(registry.max_running(), 3);
+    let third = registry.try_slot().expect("the widened window has room");
+    // Narrowing takes the free slots and leaves the running jobs
+    // alone: the width drops below them and nothing new starts.
+    registry.set_max_running(1);
+    assert_eq!(registry.max_running(), 1);
+    drop(third);
+    assert!(
+        registry.try_slot().is_none(),
+        "a job still runs past the cap"
+    );
+    drop(first);
+    assert!(
+        registry.try_slot().is_none(),
+        "the cap is one while two run"
+    );
+    drop(second);
+    assert!(
+        registry.try_slot().is_some(),
+        "the last finish frees the slot"
+    );
+    // Zero is not a width: the narrowest window is one job.
+    registry.set_max_running(0);
+    assert_eq!(registry.max_running(), 1);
+}
+
+#[test]
 fn ids_are_minted_in_order_and_unique() {
     let registry = registry();
     assert_eq!(registry.mint("a").id, "job-1");
@@ -281,6 +316,57 @@ fn a_delivered_finish_queues_its_childs_settle() {
         }
     );
     assert!(registry.take_settled().is_empty());
+}
+
+#[test]
+fn a_requeued_job_reads_as_queued_and_finishes_where_it_left_off() {
+    let registry = registry();
+    let job = registry.mint("scout");
+    arm(&registry, &job.id);
+    registry.mark_running(&job.id, Some("parent-model".to_owned()));
+    assert_eq!(registry.status().len(), 1, "one working line");
+
+    // The provider had no room: the job is back in the queue, still
+    // the same job under the same id, and nothing was announced.
+    registry.requeue(&job.id, "provider at capacity, retrying in 15s".into());
+    let line = &registry.status()[0];
+    assert_eq!(line.phase, "provider at capacity, retrying in 15s");
+    assert!(matches!(registry.fetch(&job.id), Fetched::Busy { .. }));
+    assert!(registry.take_notifications().is_empty());
+
+    // Its next attempt takes a slot and finishes like any other run.
+    registry.mark_running(&job.id, Some("parent-model".to_owned()));
+    assert_eq!(registry.status()[0].phase, "thinking");
+    registry.finish(&job.id, Ok("the report".to_owned()));
+    assert_eq!(
+        registry.fetch(&job.id),
+        Fetched::Report {
+            name: "scout".into(),
+            report: "the report".into()
+        }
+    );
+}
+
+#[test]
+fn a_capacity_wall_is_a_retryable_failure() {
+    let wall = JobFailure::Capacity {
+        reason: "anthropic api error (HTTP 429): rate_limit_error".to_owned(),
+        retry_after: None,
+    };
+    assert_eq!(
+        wall.reason(),
+        "anthropic api error (HTTP 429): rate_limit_error"
+    );
+    assert!(wall.is_transient(), "the retry command picks it up");
+    assert_eq!(
+        wall.capacity(),
+        Some(rhema_core::CapacityRefusal { retry_after: None })
+    );
+    // Out of the job's budget it files as transient, keeping the text.
+    assert_eq!(
+        wall.into_transient(),
+        JobFailure::Transient("anthropic api error (HTTP 429): rate_limit_error".to_owned())
+    );
 }
 
 #[test]

@@ -255,6 +255,47 @@ impl ModelProvider for Flaky {
     }
 }
 
+/// Refuses its first `refusals` calls as the provider's own capacity
+/// wall, then answers with the report. The shape a rate limit or a
+/// concurrency ceiling has to one job.
+struct Refused {
+    refusals: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+impl Refused {
+    fn new(refusals: usize) -> Arc<Self> {
+        Arc::new(Self {
+            refusals: AtomicUsize::new(refusals),
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ModelProvider for Refused {
+    async fn complete(
+        &self,
+        _req: ModelRequest,
+        _sink: &mut dyn EventSink,
+    ) -> Result<ModelOutput, ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let left = self.refusals.load(Ordering::SeqCst);
+        if left > 0 {
+            self.refusals.store(left - 1, Ordering::SeqCst);
+            return Err(ProviderError::Api {
+                message: "anthropic api error (HTTP 429): rate_limit_error".into(),
+                status: Some(429),
+            });
+        }
+        Ok(end_turn("the report after the wall"))
+    }
+}
+
 /// Answers its first call only after [`Self::release`] fires, then
 /// answers every call with a distinct text. Drives the cap test: the
 /// first job holds the slot until released, the second queues.
@@ -1342,6 +1383,70 @@ async fn a_dead_link_inside_a_job_retries_and_completes() {
     let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(!report.is_error, "{}", report.content);
     assert_eq!(report.content, "the report");
+}
+
+#[tokio::test]
+async fn a_capacity_refusal_requeues_the_job_instead_of_failing_it() {
+    // A bare 429 names no wait and is not retryable inside a step, so
+    // the wrapper surfaces it at once: the job backs off, gives its
+    // slot back, and takes a fresh one for its next attempt, which
+    // answers. No failure reaches the parent, no retry command needed.
+    let provider = Refused::new(1);
+    let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
+    let tools = Arc::new(
+        SubagentTools::new(provider.clone(), vec![worker_def()], shell, "parent-model")
+            .with_retry_ladders(vec![], vec![])
+            .with_capacity_backoff(Duration::from_millis(1)),
+    );
+    let handle = tools.handle();
+    let id = job_id(
+        &tools
+            .resolve(call("worker", "go"), &ToolContext::default())
+            .await,
+    );
+    wait_finished(&handle, &id).await;
+
+    assert_eq!(provider.calls(), 2, "one backoff, then the second try");
+    assert_eq!(
+        handle.take_finished().len(),
+        1,
+        "one finish, no failure line"
+    );
+    let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
+    assert!(!report.is_error, "{}", report.content);
+    assert_eq!(report.content, "the report after the wall");
+}
+
+#[tokio::test]
+async fn a_capacity_wall_that_outlasts_its_budget_fails_transiently() {
+    // Every attempt meets the wall: the job spends its backoff budget
+    // and files the wall as a transient failure, so the retry command
+    // owns it and the parent reads why.
+    let provider = Refused::new(usize::MAX);
+    let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
+    let tools = Arc::new(
+        SubagentTools::new(provider.clone(), vec![worker_def()], shell, "parent-model")
+            .with_retry_ladders(vec![], vec![])
+            .with_capacity_backoff(Duration::from_millis(1)),
+    );
+    let handle = tools.handle();
+    let id = job_id(
+        &tools
+            .resolve(call("worker", "go"), &ToolContext::default())
+            .await,
+    );
+    wait_finished(&handle, &id).await;
+
+    // Eight waits (the budget) and the attempt after each: nine
+    // refusals, then the failure.
+    assert_eq!(provider.calls(), 9);
+    let line = &handle.take_finished()[0].line;
+    assert!(
+        line.contains("with an error") && line.contains("429"),
+        "{line}"
+    );
+    let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
+    assert!(report.is_error, "{}", report.content);
 }
 
 #[tokio::test]

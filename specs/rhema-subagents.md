@@ -230,7 +230,9 @@ subagents on its own.
    base prompt off the config (the parent's own sections, the shell's
    workspace), build the shell and the `SubagentTools`, installing the
    config's `subagent_providers` factory when the frontend carries one,
-   set both fields, return. The frontends apply the prompt sections before the
+   set both fields, return. The registry's width is the config's
+   `subagent_jobs` when a frontend carries one, four otherwise; a start
+   past it queues. The frontends apply the prompt sections before the
    wire, so the stamp carries them. Each frontend calls it at
    its agent-construction sites (TUI, headless one-shot; the claw and
    ACP when they adopt the feature). The `/system` preview goes through

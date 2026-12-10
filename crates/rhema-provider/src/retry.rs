@@ -93,7 +93,11 @@ const RATE_LIMIT_SLACK: Duration = Duration::from_millis(500);
 /// Re-issues failed model requests with backoff from a per-failure
 /// ladder.
 ///
-/// No jitter: one process, one user, nothing to de-synchronize.
+/// Every wait is stretched by a random share of itself: subagent jobs
+/// fan one conversation out over one provider, so attempts that failed
+/// together must not come back together, or the herd walks into the
+/// same wall. The share is [`DEFAULT_JITTER`] unless
+/// [`with_jitter`](Self::with_jitter) sets another.
 pub struct Retrying {
     inner: Arc<dyn ModelProvider>,
     /// Waits before each retry of a dead link; the first entry follows
@@ -106,6 +110,30 @@ pub struct Retrying {
     /// The pause between attempts, injected so runtimes without tokio's
     /// timers (the wasm hosts) supply their own.
     sleeper: Arc<dyn Sleeper>,
+    /// The share of each wait added on top at random, see [`jitter`].
+    jitter: f64,
+}
+
+/// The share of a wait added at random when a wrapper sets none: a
+/// quarter, enough to spread a herd of jobs without making a short
+/// ladder rung noticeably longer.
+pub const DEFAULT_JITTER: f64 = 0.25;
+
+/// Stretches `delay` by a random share of itself, up to `spread` of it.
+/// Only upward: a wait the provider named is a floor, never a target to
+/// come back under.
+pub fn jitter(delay: Duration, spread: f64) -> Duration {
+    if spread <= 0.0 || delay.is_zero() {
+        return delay;
+    }
+    // `RandomState` seeds itself per instance, so consecutive calls
+    // land on different points of the range without a clock or a
+    // dependency, both of which the wasm hosts lack.
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(delay.as_nanos().min(u64::MAX as u128) as u64);
+    let unit = (hasher.finish() >> 11) as f64 / (1u64 << 53) as f64;
+    delay.mul_f64(1.0 + spread * unit)
 }
 
 impl std::fmt::Debug for Retrying {
@@ -146,6 +174,7 @@ impl Retrying {
             network_ladder,
             server_ladder,
             sleeper: Arc::new(TokioSleeper),
+            jitter: DEFAULT_JITTER,
         }
     }
 
@@ -154,6 +183,19 @@ impl Retrying {
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
         self.sleeper = sleeper;
         self
+    }
+
+    /// Replaces the jitter share: `0.0` makes every wait exact, which a
+    /// test asserting the ladder's rungs wants, and a positive share
+    /// spreads a herd. See [`jitter`].
+    pub fn with_jitter(mut self, spread: f64) -> Self {
+        self.jitter = spread.max(0.0);
+        self
+    }
+
+    /// The wait one rung asks for, jittered.
+    fn wait(&self, delay: Duration) -> Duration {
+        jitter(delay, self.jitter)
     }
 }
 
@@ -297,6 +339,7 @@ impl ModelProvider for Retrying {
                 // local link.
                 Ok(_) => {
                     if let Some(&delay) = self.server_ladder.get(server_spent as usize) {
+                        let delay = self.wait(delay);
                         sink.emit(Event::RetryWait {
                             error: "the provider closed the stream without content",
                             delay,
@@ -322,7 +365,7 @@ impl ModelProvider for Retrying {
                         if rate_spent >= RATE_LIMIT_RETRIES {
                             return Err(err);
                         }
-                        let delay = *retry_after + RATE_LIMIT_SLACK;
+                        let delay = self.wait(*retry_after + RATE_LIMIT_SLACK);
                         let message = err.to_string();
                         sink.emit(Event::RetryWait {
                             error: &message,
@@ -358,6 +401,7 @@ impl ModelProvider for Retrying {
                     let Some(&delay) = ladder.get(spent as usize) else {
                         return Err(err);
                     };
+                    let delay = self.wait(delay);
                     let message = err.to_string();
                     sink.emit(Event::RetryWait {
                         error: &message,
@@ -559,6 +603,30 @@ mod tests {
             vec![Duration::from_millis(10), Duration::from_millis(20)],
             vec![Duration::from_millis(10), Duration::from_millis(20)],
         )
+        .with_jitter(0.0)
+    }
+
+    #[test]
+    fn a_wait_is_stretched_but_never_shortened() {
+        let wait = Duration::from_secs(4);
+        // A zero share leaves the rung exactly as the ladder set it.
+        assert_eq!(jitter(wait, 0.0), wait);
+        assert_eq!(jitter(Duration::ZERO, 0.5), Duration::ZERO);
+        // A positive share moves the wait into [d, d * (1 + spread)]
+        // and, across calls, off every other call's point: a herd that
+        // failed together must not come back together.
+        let spread = 0.25;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..32 {
+            let jittered = jitter(wait, spread);
+            assert!(jittered >= wait, "{jittered:?} shortened the wait");
+            assert!(
+                jittered <= wait.mul_f64(1.0 + spread),
+                "{jittered:?} left the band"
+            );
+            seen.insert(jittered.as_nanos());
+        }
+        assert!(seen.len() > 1, "every call landed on the same point");
     }
 
     #[tokio::test]
@@ -761,6 +829,7 @@ mod tests {
         let mut sink = Deltas::default();
         let out = retried(scripted.clone())
             .with_sleeper(sleeper.clone())
+            .with_jitter(0.0)
             .complete(request(), &mut sink)
             .await
             .expect("the window cleared");
@@ -781,6 +850,7 @@ mod tests {
         let mut sink = Deltas::default();
         let result = retried(scripted.clone())
             .with_sleeper(sleeper.clone())
+            .with_jitter(0.0)
             .complete(request(), &mut sink)
             .await;
         assert!(matches!(result, Err(ProviderError::RateLimited { .. })));
@@ -845,7 +915,8 @@ mod tests {
             vec![Duration::from_millis(40), Duration::from_millis(80)],
             vec![Duration::from_millis(40), Duration::from_millis(80)],
         )
-        .with_sleeper(sleeper);
+        .with_sleeper(sleeper)
+        .with_jitter(0.0);
         let mut sink = Deltas::default();
         retrying
             .complete(request(), &mut sink)
@@ -872,7 +943,8 @@ mod tests {
             vec![Duration::from_millis(10), Duration::from_millis(20)],
             vec![Duration::from_millis(30), Duration::from_millis(60)],
         )
-        .with_sleeper(sleeper);
+        .with_sleeper(sleeper)
+        .with_jitter(0.0);
         let mut sink = Deltas::default();
         retrying
             .complete(request(), &mut sink)
@@ -902,7 +974,8 @@ mod tests {
             vec![Duration::from_millis(10), Duration::from_millis(20)],
             vec![Duration::from_millis(30)],
         )
-        .with_sleeper(sleeper);
+        .with_sleeper(sleeper)
+        .with_jitter(0.0);
         let mut sink = Deltas::default();
         retrying
             .complete(request(), &mut sink)
@@ -933,7 +1006,8 @@ mod tests {
                 Duration::from_millis(40),
             ],
             vec![Duration::from_millis(10), Duration::from_millis(20)],
-        );
+        )
+        .with_jitter(0.0);
         let mut sink = Deltas::default();
         let started = tokio::time::Instant::now();
         let out = retrying
@@ -998,7 +1072,8 @@ mod tests {
             scripted.clone(),
             vec![Duration::from_secs(3), Duration::from_secs(30)],
             vec![Duration::from_secs(1)],
-        );
+        )
+        .with_jitter(0.0);
         let mut sink = sink;
         retrying
             .complete(request(), &mut sink)

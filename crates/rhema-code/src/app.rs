@@ -659,6 +659,7 @@ impl App {
                         provider.clone(),
                         &setup.config.skills_disabled,
                         &setup.config.disabled_subagents,
+                        setup.config.subagent_jobs,
                         &effective,
                         setup
                             .options

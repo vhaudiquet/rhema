@@ -176,6 +176,7 @@ impl AgentAssembly {
             // provider factory to resolve a cross-provider `model`
             // against.
             disabled_subagents: std::collections::BTreeSet::new(),
+            subagent_jobs: None,
             subagent_providers: None,
             // No conversation key yet: the assembly is the durable
             // object's sent config, and the DO names no session id of

@@ -936,14 +936,68 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         "the footer hints: {text}"
     );
     assert!(
-        text.contains("space - toggle on and off"),
+        text.contains("space - toggle"),
         "the footer hints the toggle: {text}"
     );
-    // Every sidebar row plus the two definition rows are clickable.
+    assert!(
+        text.contains("-/+ cap"),
+        "the footer hints the cap row: {text}"
+    );
+    assert!(
+        text.contains("Maximum parallel subagents"),
+        "the cap row leads the page: {text}"
+    );
+    // Every sidebar row plus the cap row and the two definition rows
+    // are clickable.
     assert_eq!(
         hits.len(),
-        settings.sections().len() + 2,
-        "sidebar rows and the two page rows register: {hits:?}"
+        settings.sections().len() + 3,
+        "sidebar rows and the three page rows register: {hits:?}"
+    );
+}
+
+/// The cap row draws the width in force, and says `default` while the
+/// settings name none: an untouched row still tells the number it runs
+/// at.
+#[test]
+fn the_subagents_cap_row_draws_its_value_and_the_default_tag() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Subagents;
+    settings.subagents_global_dir = Some("/cfg".into());
+    settings.subagents_workspace_dir = "/w/.rhema/subagents".into();
+    let draw = |settings: &crate::screens::SettingsScreen| {
+        let mut hits = Vec::new();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_settings(frame, settings, &DARK, &crate::icons::UNICODE, &mut hits)
+            })
+            .unwrap();
+        (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let text = draw(&settings);
+    assert!(
+        text.contains("Maximum parallel subagents  4 default"),
+        "an unset cap draws the framework's default and says so: {text}"
+    );
+    // A configured width replaces the default, and the tag goes: the
+    // number is a setting now, not a fallback.
+    settings.subagent_jobs = Some(9);
+    let text = draw(&settings);
+    assert!(
+        text.contains("Maximum parallel subagents  9"),
+        "the configured width draws: {text}"
+    );
+    assert!(
+        !text.contains("9 default"),
+        "the tag is the unset state's, not the value's: {text}"
     );
 }
 

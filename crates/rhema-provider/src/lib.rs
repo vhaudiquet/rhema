@@ -41,6 +41,6 @@ pub use allowance::Allowance;
 pub use card::{ModelCard, ModelListing};
 pub use login::{InteractiveLogin, LoginInstruction, LoginSink, LoginUpdate};
 pub use pricing::Pricing;
-pub use retry::{Retrying, Sleeper, TokioSleeper};
+pub use retry::{DEFAULT_JITTER, Retrying, Sleeper, TokioSleeper, jitter};
 pub use stream::SseDecoder;
 pub use transport::{ByteStream, HttpRequest, HttpResponse, Transport, TransportError};

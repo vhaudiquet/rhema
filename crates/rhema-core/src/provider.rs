@@ -59,6 +59,21 @@ pub enum ProviderError {
     Other(String),
 }
 
+/// A provider refusing a call for its own capacity: the account, the
+/// key, or the endpoint had no room for one more request right now.
+///
+/// Distinct from [`ProviderError::is_retryable`], which asks whether
+/// re-issuing the request could work at all. A capacity wall answers
+/// yes eventually, but not necessarily inside a turn's ladder, which is
+/// why a background runner meets this class with a backoff of its own
+/// and the step keeps its work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapacityRefusal {
+    /// How long the provider asked the caller to wait, when it said so.
+    /// `None` leaves the backoff to the caller.
+    pub retry_after: Option<Duration>,
+}
+
 impl ProviderError {
     /// Whether re-issuing the same request could succeed: a transport
     /// timeout, a network failure, or a server-side status worth asking
@@ -73,7 +88,8 @@ impl ProviderError {
     /// limit does not clear inside it, so the retries only burn turns
     /// and tokens. The caller sees the error at once (with the
     /// provider's own reset time, where the adapter could read one) and
-    /// decides when to come back. The exception is a
+    /// decides when to come back (a background job reads the same wall
+    /// through [`Self::capacity`] and waits it out). The exception is a
     /// [`ProviderError::RateLimited`] whose wait is at most
     /// [`MAX_RATE_LIMIT_WAIT`]: the per-minute windows OpenAI-style
     /// servers enforce, which clear before a retry would be wasted.
@@ -91,6 +107,72 @@ impl ProviderError {
             | ProviderError::Other(_) => false,
         }
     }
+
+    /// The capacity wall this error reports, when it reports one. A
+    /// bare 429 fails [`is_retryable`](Self::is_retryable) because a
+    /// turn cannot outwait a quota window; a caller that can wait, a
+    /// background job, reads the same wall here and backs off instead
+    /// of dying.
+    ///
+    /// Read from structure where the wire carries any: a rate limit, or
+    /// a 429, 503, or 529 status. Some gateways report a concurrency
+    /// ceiling under another status (a 400 or 403 naming the limit in
+    /// its body), so a 4xx or a status-less body naming the wall in its
+    /// own words counts too. That word list is narrow on purpose: a
+    /// hard quota, "exceeded your current quota", is not a wall a wait
+    /// clears, and it stays outside this class.
+    pub fn capacity(&self) -> Option<CapacityRefusal> {
+        let refused = match self {
+            ProviderError::RateLimited { .. } => true,
+            ProviderError::Api { message, .. } if names_spent_plan(message) => false,
+            ProviderError::Api {
+                status: Some(429 | 503 | 529),
+                ..
+            } => true,
+            ProviderError::Api { status, message } => {
+                status.is_none_or(|status| (400..500).contains(&status)) && names_capacity(message)
+            }
+            _ => false,
+        };
+        refused.then_some(CapacityRefusal {
+            retry_after: match self {
+                ProviderError::RateLimited { retry_after, .. } => Some(*retry_after),
+                _ => None,
+            },
+        })
+    }
+}
+
+/// The words a gateway uses when it reports no room for another request
+/// under a status that does not say so. Matching is case-insensitive on
+/// the lowercased message.
+fn names_capacity(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    const PHRASES: &[&str] = &[
+        "concurrency",
+        "concurrent request",
+        "too many requests",
+        "rate limit",
+        "rate-limit",
+        "overloaded",
+        "at capacity",
+    ];
+    PHRASES.iter().any(|phrase| message.contains(phrase))
+}
+
+/// The words a gateway uses when the wall is a spent plan rather than a
+/// busy endpoint: no wait inside a turn clears it, so it stays outside
+/// the capacity class even under a 429.
+fn names_spent_plan(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    const PHRASES: &[&str] = &[
+        "insufficient_quota",
+        "exceeded your current quota",
+        "billing hard limit",
+        "credit balance is too low",
+        "insufficient credits",
+    ];
+    PHRASES.iter().any(|phrase| message.contains(phrase))
 }
 
 /// The longest provider-requested wait a rate limit may ask for and
@@ -166,6 +248,92 @@ mod tests {
             status: Some(429),
         };
         assert!(!err.is_retryable(), "429 does not retry");
+    }
+
+    #[test]
+    fn a_capacity_wall_is_its_own_class() {
+        // A rate limit names the class and, when the wire carried one,
+        // the wait.
+        let limited = ProviderError::RateLimited {
+            message: "tokens per min".into(),
+            retry_after: Duration::from_secs(2),
+        };
+        assert_eq!(
+            limited.capacity(),
+            Some(CapacityRefusal {
+                retry_after: Some(Duration::from_secs(2)),
+            })
+        );
+        // A bare 429 is a capacity wall that named no wait and that
+        // `is_retryable` still refuses: the step fails fast, a
+        // background runner backs off.
+        let bare = ProviderError::Api {
+            message: "anthropic api error (HTTP 429): rate_limit_error".into(),
+            status: Some(429),
+        };
+        assert_eq!(bare.capacity(), Some(CapacityRefusal { retry_after: None }));
+        assert!(!bare.is_retryable(), "the two questions differ");
+        for status in [503, 529] {
+            let err = ProviderError::Api {
+                message: "overloaded".into(),
+                status: Some(status),
+            };
+            assert!(err.capacity().is_some(), "{status} is capacity");
+        }
+    }
+
+    #[test]
+    fn a_gateway_reacts_to_the_words_its_status_hides() {
+        // The same wall under a status that does not announce it.
+        for message in [
+            "openai-compatible api error (HTTP 400): concurrency limit exceeded",
+            "zai api error: too many concurrent requests",
+            "provider says the model is at capacity",
+            "rate limit reached for requests",
+        ] {
+            let err = ProviderError::Api {
+                message: message.into(),
+                status: None,
+            };
+            assert!(err.capacity().is_some(), "{message} is capacity");
+        }
+        // A hard quota is not a wall a wait clears, even under the 429
+        // OpenAI answers it with.
+        for message in [
+            "openai api error (HTTP 429): exceeded your current quota, please check your plan",
+            "openai api error: insufficient_quota",
+            "openai-compatible api error: billing hard limit reached",
+        ] {
+            let err = ProviderError::Api {
+                message: message.into(),
+                status: Some(429),
+            };
+            assert!(err.capacity().is_none(), "{message} is a spent plan");
+        }
+        // Structure wins over words: a 5xx naming something rate-limit
+        // shaped is not in the class unless its status is one of the
+        // overloads, and a network failure never is.
+        for message in ["internal error: rate limit bookkeeping failed", "bad key"] {
+            let err = ProviderError::Api {
+                message: message.into(),
+                status: Some(500),
+            };
+            assert!(err.capacity().is_none(), "{message}");
+        }
+        assert!(
+            ProviderError::Api {
+                message: "internal error: rate limit bookkeeping failed".into(),
+                status: Some(500),
+            }
+            .capacity()
+            .is_none()
+        );
+        assert!(
+            ProviderError::Network("dead link".into())
+                .capacity()
+                .is_none()
+        );
+        assert!(ProviderError::Timeout.capacity().is_none());
     }
 
     #[test]

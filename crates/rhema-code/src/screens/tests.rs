@@ -768,11 +768,16 @@ fn subagents_screen() -> SettingsScreen {
 #[test]
 fn settings_subagent_rows_move_and_enter_edits() {
     let mut settings = subagents_screen();
+    // The cap row leads: row zero, two definitions after it.
+    assert!(settings.on_subagent_cap());
     settings.handle_key(key(KeyCode::Down));
     assert_eq!(settings.row, 1);
     settings.handle_key(key(KeyCode::Down));
+    assert_eq!(settings.row, 2);
+    settings.handle_key(key(KeyCode::Down));
     assert_eq!(settings.row, 0, "down wraps past the last row");
-    // Enter and `e` both edit the selected row.
+    // Enter and `e` both edit the selected definition, never the cap.
+    settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
         SettingsAction::EditSubagent
@@ -785,10 +790,61 @@ fn settings_subagent_rows_move_and_enter_edits() {
 }
 
 #[test]
+fn the_cap_row_takes_the_arrows_and_the_digits() {
+    let mut settings = subagents_screen();
+    assert_eq!(
+        settings.subagent_jobs(),
+        rhema_subagents::DEFAULT_MAX_RUNNING
+    );
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('-'))),
+        SettingsAction::SubagentJobsDown
+    );
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('+'))),
+        SettingsAction::SubagentJobsUp
+    );
+    // `=` is `+` without shift, the key a keyboard with no keypad has.
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('='))),
+        SettingsAction::SubagentJobsUp
+    );
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('8'))),
+        SettingsAction::SetSubagentJobs(8)
+    );
+    // A configured value is the one the row draws.
+    settings.subagent_jobs = Some(11);
+    assert_eq!(settings.subagent_jobs(), 11);
+    // Off the cap row the keys are free: a definition row has no cap.
+    settings.handle_key(key(KeyCode::Down));
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('+'))),
+        SettingsAction::None
+    );
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char('7'))),
+        SettingsAction::None
+    );
+    // The cap row never offers the editor.
+    settings.row = 0;
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::None
+    );
+}
+
+#[test]
 fn settings_subagent_rows_move_and_space_toggles_while_enter_edits() {
     let mut settings = subagents_screen();
     // Space flips the row's state into an action; enter stays the edit,
-    // and `e` with it, the toggle never steals the editor's keys.
+    // and `e` with it, the toggle never steals the editor's keys. The
+    // cap row leads and answers space with nothing.
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Char(' '))),
+        SettingsAction::None
+    );
+    settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Char(' '))),
         SettingsAction::ToggleSubagent

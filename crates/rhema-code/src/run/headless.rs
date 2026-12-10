@@ -177,6 +177,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
         base_system: base_system.clone(),
         disabled_skills: config.skills_disabled.clone(),
         disabled_subagents: config.disabled_subagents.clone(),
+        subagent_jobs: config.subagent_jobs,
         // Approval is intentionally `AllowAll`: commands run inside the
         // sandbox, and the sandbox is the isolation boundary.
         ..rhema_host_agent::HostAgentConfig::new(

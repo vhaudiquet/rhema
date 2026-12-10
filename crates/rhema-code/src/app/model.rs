@@ -1045,6 +1045,7 @@ impl App {
             provider.clone(),
             &self.config.skills_disabled.clone(),
             &self.config.disabled_subagents,
+            self.config.subagent_jobs,
             &self.effective(),
             self.session_profile
                 .as_deref()

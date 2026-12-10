@@ -83,6 +83,26 @@ fn disabled_subagents_round_trip_and_default_to_quiet() {
 }
 
 #[test]
+fn subagent_jobs_round_trips_and_defaults_to_the_framework_cap() {
+    // Unset means the framework decides.
+    assert_eq!(Settings::default().subagent_jobs, None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let settings = Settings {
+        subagent_jobs: Some(12),
+        ..Settings::default()
+    };
+    Settings::save_to(&path, &settings).unwrap();
+    let loaded = Settings::load_from(&path).unwrap();
+    assert_eq!(loaded.subagent_jobs, Some(12));
+    // A file written before the field existed keeps reading as unset.
+    std::fs::write(&path, "profiles: {}\n").unwrap();
+    let old = Settings::load_from(&path).unwrap();
+    assert_eq!(old.subagent_jobs, None);
+}
+
+#[test]
 fn config_round_trips_through_disk_as_yaml() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
@@ -154,6 +174,7 @@ fn config_round_trips_through_disk_as_yaml() {
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
         disabled_subagents: BTreeSet::new(),
+        subagent_jobs: None,
     };
     Settings::save_to(&path, &config).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
@@ -277,6 +298,7 @@ fn profiles_are_isolated_from_each_other() {
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
         disabled_subagents: BTreeSet::new(),
+        subagent_jobs: None,
     };
     let work = config.effective(Some("work"));
     assert_eq!(work.provider.as_deref(), Some("openrouter"));
@@ -358,6 +380,7 @@ fn migration_moves_literals_into_the_store_and_round_trips() {
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
         disabled_subagents: BTreeSet::new(),
+        subagent_jobs: None,
     };
     let store = VolatileSecretStore::new();
     assert_eq!(config.migrate_secrets(&store), 2);

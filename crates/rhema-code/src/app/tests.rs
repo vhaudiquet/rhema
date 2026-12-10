@@ -5873,14 +5873,16 @@ fn subagent_enter_on_a_definition_emits_the_edit_effect() {
     h.app.options.workspace = workspace.path().to_path_buf();
     crate::commands::dispatch(&mut h.app, "/subagents");
     // The rows sort by name: the built-in first, the definition
-    // second. The path is discovery's own, the canonicalized
-    // workspace, since the opener canonicalizes.
+    // second, and the cap row above both. The path is discovery's own,
+    // the canonicalized workspace, since the opener canonicalizes.
     let file = std::fs::canonicalize(workspace.path())
         .unwrap()
         .join(".rhema")
         .join("subagents")
         .join("reviewer")
         .join("SUBAGENT.md");
+    // Past the cap row, then past the built-in.
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Down));
     assert_eq!(
         h.app.on_key(key(KeyCode::Enter)),
@@ -6213,6 +6215,11 @@ fn slash_resume_opens_a_picker_and_picking_resumes() {
         crate::sessions::save_session(base.path(), &workspace, &session_of("the older prompt"))
             .unwrap()
             .unwrap();
+    // The listing orders by millisecond save time, ties by id ascending:
+    // two saves inside one millisecond tie, and the tie-break would put
+    // the older one first. The contract suite sleeps for the same
+    // reason.
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let newer =
         crate::sessions::save_session(base.path(), &workspace, &session_of("the newer prompt"))
             .unwrap()
@@ -7030,7 +7037,9 @@ fn the_subagents_page_toggles_through_space_and_persists_it() {
         }];
     }
     // Space (not enter, that opens $EDITOR) flips the row into the
-    // disabled set and persists it.
+    // disabled set and persists it. The cap row leads, so the cursor
+    // steps past it first.
+    h.app.on_key(key(KeyCode::Down));
     h.app.on_key(key(KeyCode::Char(' ')));
     assert!(
         h.app.config.disabled_subagents.contains("reviewer"),
@@ -7049,6 +7058,64 @@ fn the_subagents_page_toggles_through_space_and_persists_it() {
     if let Screen::Settings(settings) = &h.app.screen {
         assert!(settings.subagents[0].enabled, "the row follows back");
     }
+}
+
+#[test]
+fn the_subagents_page_moves_the_cap_and_persists_it() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app
+        .open_settings_at(crate::screens::SettingsSection::Subagents);
+    // Nothing set yet: the page draws the framework's default, and the
+    // registry runs at it.
+    if let Screen::Settings(settings) = &h.app.screen {
+        assert_eq!(settings.row, 0, "the cap row leads");
+        assert_eq!(settings.subagent_jobs, None);
+        assert_eq!(
+            settings.subagent_jobs(),
+            rhema_subagents::DEFAULT_MAX_RUNNING
+        );
+    }
+    let live = h
+        .app
+        .subagents
+        .as_ref()
+        .expect("the harness wired the subagent tool");
+    assert_eq!(live.max_running(), rhema_subagents::DEFAULT_MAX_RUNNING);
+
+    // `+` steps it up: the config holds it, the file holds it, and the
+    // live registry widens without a rebuild.
+    h.app.on_key(key(KeyCode::Char('+')));
+    assert_eq!(
+        h.app.config.subagent_jobs,
+        Some(rhema_subagents::DEFAULT_MAX_RUNNING + 1)
+    );
+    assert_eq!(
+        h.store.load().unwrap().subagent_jobs,
+        h.app.config.subagent_jobs
+    );
+    let live = h.app.subagents.as_ref().expect("still wired");
+    assert_eq!(live.max_running(), rhema_subagents::DEFAULT_MAX_RUNNING + 1);
+    if let Screen::Settings(settings) = &h.app.screen {
+        assert_eq!(
+            settings.subagent_jobs(),
+            rhema_subagents::DEFAULT_MAX_RUNNING + 1
+        );
+        assert_eq!(
+            settings.subagent_jobs,
+            Some(rhema_subagents::DEFAULT_MAX_RUNNING + 1)
+        );
+    }
+
+    // A digit names the width outright, and the floor holds under `-`.
+    h.app.on_key(key(KeyCode::Char('2')));
+    assert_eq!(h.app.config.subagent_jobs, Some(2));
+    h.app.on_key(key(KeyCode::Char('-')));
+    h.app.on_key(key(KeyCode::Char('-')));
+    assert_eq!(
+        h.app.config.subagent_jobs,
+        Some(rhema_subagents::MIN_JOBS),
+        "the floor is one job, never zero"
+    );
 }
 
 #[test]

@@ -652,6 +652,22 @@ impl App {
                     None => Vec::new(),
                 }
             }
+            // The cap row's keys carry the new value: the page shows
+            // the one it is editing, a digit names it outright.
+            SettingsAction::SubagentJobsDown => {
+                let cap = self.subagent_cap().saturating_sub(1);
+                self.set_subagent_jobs(cap);
+                Vec::new()
+            }
+            SettingsAction::SubagentJobsUp => {
+                let cap = self.subagent_cap() + 1;
+                self.set_subagent_jobs(cap);
+                Vec::new()
+            }
+            SettingsAction::SetSubagentJobs(cap) => {
+                self.set_subagent_jobs(cap);
+                Vec::new()
+            }
             SettingsAction::ToggleSkill => {
                 let name = match &self.screen {
                     Screen::Settings(settings) => {

@@ -753,6 +753,23 @@ pub(crate) fn settings_page(
             (lines, footer("enter/space - toggle on and off"), row_hits)
         }
         SettingsSection::Subagents => {
+            // The cap leads, the page's one setting: the definitions
+            // under it are a catalog. An unset row draws the number it
+            // runs at, the framework's default, with `default` after
+            // it; a set row draws the stored width and no tag.
+            let cap_selected = settings.row == 0;
+            let mut cap_line = Line::from(vec![
+                super::chrome::marker(cap_selected, theme),
+                Span::raw("Maximum parallel subagents").fg(theme.text),
+                Span::raw("  ").fg(theme.text3),
+                Span::raw(settings.subagent_jobs().to_string()).fg(theme.text),
+            ]);
+            if settings.subagent_jobs.is_none() {
+                cap_line.push_span(Span::raw(" default").fg(theme.text3));
+            }
+            let cap_hit = lines.len();
+            lines.push(settings_row(cap_line, cap_selected, theme));
+            lines.push(Line::default());
             lines.extend(settings_field(
                 "Global",
                 Span::raw(
@@ -775,12 +792,14 @@ pub(crate) fn settings_page(
             if settings.subagents.is_empty() {
                 lines.extend(settings_hint("No subagents discovered", theme, width));
             }
-            let mut row_hits = Vec::new();
+            let mut row_hits = vec![(cap_hit, SettingsHit::PageRow(0))];
             for (index, subagent) in settings.subagents.iter().enumerate() {
-                let selected = index == settings.row;
+                // The cap row is row zero; a definition's interactive
+                // row is its position past it.
+                let selected = index + 1 == settings.row;
                 // The hit rect lands on the name line; the detail lines
                 // under it are description, not a second target.
-                row_hits.push((lines.len(), SettingsHit::PageRow(index)));
+                row_hits.push((lines.len(), SettingsHit::PageRow(index + 1)));
                 let marker = Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text);
                 // The dot is the on/off state: filled and ok-green on,
                 // hollow and dim off, the Skills page's pair.
@@ -831,7 +850,7 @@ pub(crate) fn settings_page(
             }
             // The hints must not clip on a narrow terminal: the edit
             // note rides only when the pane fits it whole.
-            let mut hints = "space - toggle on and off · enter/e - edit in $EDITOR".to_owned();
+            let mut hints = "-/+ cap · space - toggle · enter/e - edit in $EDITOR".to_owned();
             let note = "; the built-in is copied to the global dir first";
             if width >= hints.chars().count() + note.chars().count() + 2 {
                 hints.push_str(note);

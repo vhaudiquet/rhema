@@ -67,6 +67,8 @@ pub mod wire;
 
 pub use def::{SubagentDef, builtin, discover};
 pub use kind::{Descriptor, Payload, SubagentKind, child_id, is_child, is_child_of};
-pub use registry::{JobFailure, JobFinished, JobStatus, Restarted, Started};
+pub use registry::{
+    DEFAULT_MAX_RUNNING, JobFailure, JobFinished, JobStatus, MAX_JOBS, MIN_JOBS, Restarted, Started,
+};
 pub use tools::SubagentTools;
 pub use wire::{SubagentHandle, extra_specs, wire, wire_at};

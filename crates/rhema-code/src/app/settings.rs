@@ -94,6 +94,7 @@ impl App {
             .join("skills")
             .to_string_lossy()
             .into_owned();
+        settings.subagent_jobs = config.subagent_jobs;
         settings.subagents = subagent_rows(
             global_subagents.as_deref(),
             &workspace,
@@ -167,7 +168,9 @@ impl App {
             .join("subagents")
             .to_string_lossy()
             .into_owned();
-        if settings.row >= settings.subagents.len() {
+        // The cap row is row zero: the list's last row sits at the
+        // definition count, not one under it.
+        if settings.row > settings.subagents.len() {
             settings.row = 0;
         }
     }
@@ -1198,6 +1201,40 @@ impl App {
             && let Err(err) = self.rebuild_live_agent(false)
         {
             self.error = Some(err);
+        }
+    }
+
+    /// The Subagents page's cap as the page shows it: the configured
+    /// value, or the framework's default when nothing set one.
+    pub(crate) fn subagent_cap(&self) -> usize {
+        self.config
+            .subagent_jobs
+            .unwrap_or(rhema_subagents::DEFAULT_MAX_RUNNING)
+    }
+
+    /// Lands the Subagents page's cap row: the settings value changes
+    /// within [`rhema_subagents::MIN_JOBS`] and [`rhema_subagents::MAX_JOBS`],
+    /// the change persists, and the live registry widens or narrows
+    /// with it, no rebuild. A queued job starts on its next poll, and a
+    /// narrowed window starts nothing new until the running jobs finish.
+    /// A running turn is no obstacle: the wire's handle holds the
+    /// registry, so the change lands while the agent is out.
+    pub(crate) fn set_subagent_jobs(&mut self, next: usize) {
+        let next = next.clamp(rhema_subagents::MIN_JOBS, rhema_subagents::MAX_JOBS);
+        if self.config.subagent_jobs == Some(next) {
+            return;
+        }
+        self.config.subagent_jobs = Some(next);
+        // The row follows first: a failed save leaves the session on
+        // the width it shows, not one the page would keep re-deriving.
+        if let Screen::Settings(settings) = &mut self.screen {
+            settings.subagent_jobs = Some(next);
+        }
+        if !self.save_config() {
+            return;
+        }
+        if let Some(handle) = self.subagents.as_ref() {
+            handle.set_max_running(next);
         }
     }
 

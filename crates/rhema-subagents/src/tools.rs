@@ -94,6 +94,24 @@ const JOB_NETWORK_LADDER: &[Duration] = &[
 /// minutes all told.
 const JOB_SERVER_LADDER: &[Duration] = &[Duration::from_secs(30), Duration::from_secs(120)];
 
+/// The first wait a capacity-refused job backs off before it takes a
+/// slot again; each further refusal doubles it, up to
+/// [`CAPACITY_WAIT_CEIL`]. A wall that named its own wait is honored
+/// instead, and one that names a wait past the ceiling ends the job as
+/// transiently failed rather than parking a task for hours.
+const CAPACITY_WAIT_START: Duration = Duration::from_secs(15);
+
+/// The longest wait a capacity-refused job takes, named by the provider
+/// or grown by the backoff.
+const CAPACITY_WAIT_CEIL: Duration = Duration::from_secs(5 * 60);
+
+/// How many times one job requeues behind a capacity wall before it
+/// gives up and surfaces as a transient failure: eight waits, about
+/// twenty minutes of backing off, short of the network ladder's
+/// tolerance because a wall that outlasts this is a quota, not a
+/// busy endpoint.
+const CAPACITY_WAITS: u32 = 8;
+
 /// The machinery one inner run needs, shared by the background start
 /// path and the synchronous nested path.
 #[derive(Clone)]
@@ -123,6 +141,10 @@ struct Inner {
     /// The struggling-server waits a run's retry wrapper walks; the
     /// default is [`JOB_SERVER_LADDER`], a test knob shortens it.
     server_ladder: Vec<Duration>,
+    /// The first wait a capacity-refused job backs off: the default is
+    /// [`CAPACITY_WAIT_START`], a test knob shortens it, and the
+    /// ceiling still caps what the backoff grows to.
+    capacity_wait: Duration,
     /// The discovered definitions; the tool's catalog.
     defs: Vec<SubagentDef>,
     /// The model identifier a call and a definition without their own
@@ -559,9 +581,17 @@ impl Inner {
             }
             let step = agent.step(session, sink, inner_ctx).await.map_err(|err| {
                 // The failure class is decided where the error is
-                // known: a retryable provider failure names the
-                // infrastructure, everything else names the work.
-                if err.is_retryable() {
+                // known. A capacity wall is neither: the work is
+                // intact and the run can continue once the provider
+                // has room, so the job waits instead of dying. A
+                // retryable provider failure names the infrastructure,
+                // everything else names the work.
+                if let Some(refusal) = err.capacity() {
+                    JobFailure::Capacity {
+                        reason: err.to_string(),
+                        retry_after: refusal.retry_after,
+                    }
+                } else if err.is_retryable() {
                     JobFailure::Transient(err.to_string())
                 } else {
                     JobFailure::Permanent(err.to_string())
@@ -593,6 +623,40 @@ impl Inner {
             "hit its step budget of {}",
             def.max_steps()
         )))
+    }
+}
+
+/// How long a capacity-refused job waits before its next attempt, or
+/// `None` when it should not wait at all: the budget is spent, or the
+/// provider named a wall past [`CAPACITY_WAIT_CEIL`]. A named wait is
+/// honored as it stands; otherwise the backoff doubles from
+/// [`CAPACITY_WAIT_START`] to the ceiling. Either is stretched by the
+/// same jitter the retry ladders carry, so jobs refused together do not
+/// all knock again at the same second.
+fn capacity_pause(named: Option<Duration>, waits: u32, start: Duration) -> Option<Duration> {
+    if waits >= CAPACITY_WAITS {
+        return None;
+    }
+    let base = match named {
+        Some(wait) if wait > CAPACITY_WAIT_CEIL => return None,
+        Some(wait) => wait,
+        None => start
+            .saturating_mul(1u32 << waits.min(8))
+            .min(CAPACITY_WAIT_CEIL),
+    };
+    Some(rhema_provider::jitter(base, rhema_provider::DEFAULT_JITTER))
+}
+
+/// The phase a capacity-refused job's line shows while it waits: the
+/// reason, and the wait, so a job between attempts reads as waiting on
+/// the provider rather than as stuck in the queue.
+fn capacity_note(wait: Duration) -> String {
+    let secs = wait.as_secs();
+    // A sub-second wait (the tests' knob) has no figure worth showing.
+    if secs == 0 {
+        "provider at capacity, retrying now".to_owned()
+    } else {
+        format!("provider at capacity, retrying in {secs}s")
     }
 }
 
@@ -924,6 +988,7 @@ impl SubagentTools {
                 provider_kinds: Vec::new(),
                 network_ladder: JOB_NETWORK_LADDER.to_vec(),
                 server_ladder: JOB_SERVER_LADDER.to_vec(),
+                capacity_wait: CAPACITY_WAIT_START,
                 defs,
                 default_model: default_model.into(),
                 thinking: ThinkingEffort::Default,
@@ -949,6 +1014,16 @@ impl SubagentTools {
     ) -> Self {
         self.inner.network_ladder = network_ladder;
         self.inner.server_ladder = server_ladder;
+        self
+    }
+
+    /// Replaces the first capacity backoff: the defaults sit at
+    /// [`CAPACITY_WAIT_START`], so a job refused for capacity waits
+    /// fifteen seconds before it knocks again, and this knob exists for
+    /// tests that cannot sit through one. Call before the first job
+    /// starts.
+    pub fn with_capacity_backoff(mut self, first_wait: Duration) -> Self {
+        self.inner.capacity_wait = first_wait;
         self
     }
 
@@ -1367,56 +1442,100 @@ impl SubagentTools {
             id: task_id.clone(),
         };
         tokio::spawn(async move {
-            // Queue, not reject: past the cap the id was already
-            // returned; the run begins when a slot frees. A dropped
-            // registry ends the wait with None, the agent is gone.
-            let Some(permit) = crate::registry::acquire_slot(&weak_registry).await else {
-                return;
-            };
-            // Re-resolve the spelling the call carried: the factory's
-            // answers are live, so a re-run aims where the credentials
-            // point now, and a definition's frontmatter rides the same
-            // resolution it always had. A spelling that stopped
-            // resolving (logged out since the start) fails the job
-            // with the reason, fetchable, restartable.
-            let ride = match inner.resolve_model(rerun.model.as_deref(), &rerun.def) {
-                Ok(ride) => ride,
-                Err(why) => {
-                    if let Some(registry) = weak_registry.upgrade() {
-                        registry.finish(&task_id, Err(JobFailure::Permanent(why)));
-                    }
-                    return;
-                }
-            };
-            // Touch the registry only in short critical sections: the
-            // task holds the Weak, never a strong ref across the run,
-            // a dropped registry must actually drop, and its flag stops
-            // the job at the next step boundary.
-            if let Some(registry) = weak_registry.upgrade() {
-                registry.mark_running(&task_id, Some(ride.model.clone()));
-            }
             let ctx = ToolContext {
                 cwd: inner_shell.workspace().to_path_buf(),
                 run_id: format!("{}/{}/subagent:{}", rerun.parent_run, task_id, task_name),
                 cancelled: cancel,
             };
             let mut progress = progress;
-            let outcome = inner
-                .run(
-                    &ride,
-                    &rerun.def,
-                    &rerun.prompt,
-                    followup.as_deref(),
-                    &ctx,
-                    &inner_shell,
-                    &mut progress,
-                    rerun.child.as_ref(),
-                )
-                .await;
-            if let Some(registry) = weak_registry.upgrade() {
-                registry.finish(&task_id, outcome);
+            // The job's attempts: the first, then one per capacity wall
+            // it backs off from. Each attempt takes a slot of its own,
+            // so a waiting job never holds one a queued start could use.
+            let mut waits = 0;
+            loop {
+                // Queue, not reject: past the cap the id was already
+                // returned; the run begins when a slot frees. A dropped
+                // registry ends the wait with None, the agent is gone.
+                let Some(permit) = crate::registry::acquire_slot(&weak_registry).await else {
+                    return;
+                };
+                // Re-resolve the spelling the call carried: the
+                // factory's answers are live, so a re-run aims where
+                // the credentials point now, and a definition's
+                // frontmatter rides the same resolution it always had.
+                // A spelling that stopped resolving (logged out since
+                // the start) fails the job with the reason, fetchable,
+                // restartable.
+                let ride = match inner.resolve_model(rerun.model.as_deref(), &rerun.def) {
+                    Ok(ride) => ride,
+                    Err(why) => {
+                        if let Some(registry) = weak_registry.upgrade() {
+                            registry.finish(&task_id, Err(JobFailure::Permanent(why)));
+                        }
+                        return;
+                    }
+                };
+                // Touch the registry only in short critical sections:
+                // the task holds the Weak, never a strong ref across
+                // the run, a dropped registry must actually drop, and
+                // its flag stops the job at the next step boundary.
+                if let Some(registry) = weak_registry.upgrade() {
+                    registry.mark_running(&task_id, Some(ride.model.clone()));
+                }
+                let outcome = inner
+                    .run(
+                        &ride,
+                        &rerun.def,
+                        &rerun.prompt,
+                        followup.as_deref(),
+                        &ctx,
+                        &inner_shell,
+                        &mut progress,
+                        rerun.child.as_ref(),
+                    )
+                    .await;
+                drop(permit);
+                let failure = match outcome {
+                    Ok(report) => {
+                        if let Some(registry) = weak_registry.upgrade() {
+                            registry.finish(&task_id, Ok(report));
+                        }
+                        return;
+                    }
+                    Err(failure) => failure,
+                };
+                // A capacity wall is the provider's own refusal, not
+                // the work's verdict: the job gives its slot back and
+                // comes back for another try. Its child session carries
+                // the steps it finished, so the wait costs a pause, not
+                // the work.
+                let Some(refusal) = failure.capacity() else {
+                    if let Some(registry) = weak_registry.upgrade() {
+                        registry.finish(&task_id, Err(failure));
+                    }
+                    return;
+                };
+                // Out of budget, or a wall past what a background job
+                // rides out: file it as transient, so the user's retry
+                // command can pick it up when the window opens. Never a
+                // permanent verdict on work nobody got to attempt.
+                let Some(wait) = capacity_pause(refusal.retry_after, waits, inner.capacity_wait)
+                else {
+                    if let Some(registry) = weak_registry.upgrade() {
+                        registry.finish(&task_id, Err(failure.into_transient()));
+                    }
+                    return;
+                };
+                // Back in the queue while it waits, so the status line
+                // says queued, the honest state: nothing is running.
+                let Some(registry) = weak_registry.upgrade() else {
+                    return;
+                };
+                registry.requeue(&task_id, capacity_note(wait));
+                drop(registry);
+                tokio::time::sleep(wait).await;
+                waits += 1;
             }
-            drop(permit);
         });
     }
 

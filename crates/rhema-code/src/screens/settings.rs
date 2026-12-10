@@ -21,7 +21,8 @@ pub enum SettingsSection {
     Appearance,
     /// The discovered skills.
     Skills,
-    /// The discovered subagent definitions, editable in `$EDITOR`.
+    /// The cap on parallel jobs, then the discovered subagent
+    /// definitions, editable in `$EDITOR`.
     Subagents,
     /// The session's MCP servers: list, add, mute, remove.
     Mcp,
@@ -145,6 +146,12 @@ pub enum SettingsAction {
     /// Space on a subagent row: flip the definition's on/off state
     /// (enter stays the edit, the skills page's toggle's twin).
     ToggleSubagent,
+    /// `-` on the Subagents page's cap row: one fewer job at once.
+    SubagentJobsDown,
+    /// `+` (or `=`) on the cap row: one more job at once.
+    SubagentJobsUp,
+    /// A digit on the cap row: the cap becomes that number.
+    SetSubagentJobs(usize),
     /// Enter or Space on a skills row: flip the skill's on/off state.
     ToggleSkill,
     /// Enter on a sandbox kind row: run `bash` under it.
@@ -493,6 +500,10 @@ pub struct SettingsScreen {
     /// The workspace's own skills directory.
     pub skills_workspace_dir: String,
     // The Subagents page's snapshot.
+    /// The configured cap on parallel jobs, the page's leading row.
+    /// `None` means the settings name none and the framework's default
+    /// stands, which the row draws as its value plus a `default` tag.
+    pub subagent_jobs: Option<usize>,
     /// The discovered subagent definitions, built-in and discovered
     /// merged.
     pub subagents: Vec<SubagentRow>,
@@ -593,6 +604,7 @@ impl SettingsScreen {
             skills: Vec::new(),
             skills_global_dir: None,
             skills_workspace_dir: String::new(),
+            subagent_jobs: None,
             subagents: Vec::new(),
             subagents_global_dir: None,
             subagents_workspace_dir: String::new(),
@@ -901,13 +913,27 @@ impl SettingsScreen {
             .and_then(|row| (!row.add && !row.built_in).then_some(row.name))
     }
 
+    /// The cap the Subagents page's leading row draws: the configured
+    /// value, or the framework's default when the settings name none.
+    pub fn subagent_jobs(&self) -> usize {
+        self.subagent_jobs
+            .unwrap_or(rhema_subagents::DEFAULT_MAX_RUNNING)
+    }
+
+    /// Whether the row under the cursor is the Subagents page's cap
+    /// row, the page's only row that is not a definition.
+    pub fn on_subagent_cap(&self) -> bool {
+        self.section == SettingsSection::Subagents && self.dialog.is_none() && self.row == 0
+    }
+
     /// The highlighted subagent row; `None` anywhere but the Subagents
-    /// page, with the dialog up, or past the list's end.
+    /// page, with the dialog up, or on the cap row.
     pub fn selected_subagent(&self) -> Option<&SubagentRow> {
         if self.section != SettingsSection::Subagents || self.dialog.is_some() {
             return None;
         }
-        self.subagents.get(self.row)
+        // Row zero is the cap, not a definition.
+        self.subagents.get(self.row.checked_sub(1)?)
     }
 
     /// The highlighted skills row; `None` anywhere but the Skills page,
@@ -975,7 +1001,8 @@ impl SettingsScreen {
             SettingsSection::Sandbox => self.sandbox_rows().len(),
             SettingsSection::Appearance => 6,
             SettingsSection::Skills => self.skills.len(),
-            SettingsSection::Subagents => self.subagents.len(),
+            // The cap row leads; the definitions follow it.
+            SettingsSection::Subagents => self.subagents.len() + 1,
             SettingsSection::Mcp => self.mcp.len() + 1,
             // The switch row leads; the web search and decision rows
             // already carry their add row; the MCP rows do not, hence
@@ -1019,6 +1046,8 @@ impl SettingsScreen {
             },
             SettingsSection::Subagents => match self.selected_subagent() {
                 Some(_) => SettingsAction::EditSubagent,
+                // The cap row has no second verb: `-`, `+`, and the
+                // digits carry it.
                 None => SettingsAction::None,
             },
             SettingsSection::Sandbox => {
@@ -1070,7 +1099,8 @@ impl SettingsScreen {
     /// server after its confirm, `c` cycles a profile's name
     /// color (and colors the Appearance page),
     /// `e` edits the selected subagent, space toggles a skill or
-    /// subagent or mutes an MCP server, and the Appearance page carries
+    /// subagent or mutes an MCP server, the Subagents page's cap row
+    /// takes `-`, `+`, and the digits, and the Appearance page carries
     /// `t`/`b`/`i`/`s`/`r` as shortcuts for its remaining toggles.
     pub fn handle_key(&mut self, key: KeyEvent) -> SettingsAction {
         if let Some(action) = self
@@ -1321,6 +1351,11 @@ impl SettingsScreen {
             }
             KeyCode::Char('e') if self.selected_subagent().is_some() => {
                 SettingsAction::EditSubagent
+            }
+            KeyCode::Char('-') if self.on_subagent_cap() => SettingsAction::SubagentJobsDown,
+            KeyCode::Char('+' | '=') if self.on_subagent_cap() => SettingsAction::SubagentJobsUp,
+            KeyCode::Char(digit @ '1'..='9') if self.on_subagent_cap() => {
+                SettingsAction::SetSubagentJobs(digit.to_digit(10).unwrap_or(0) as usize)
             }
             KeyCode::Char(' ' | 't') if self.selected_skill().is_some() => {
                 SettingsAction::ToggleSkill

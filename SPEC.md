@@ -656,7 +656,10 @@ transport timeout, a struggling server, the failures the provider's
 retry ladder waits out, or **permanent**: no report written, a
 spent step budget, a rejected key. The class rides the finish, so
 nothing ever classifies from the reason text. A permanent failure
-never restarts, but it does accept a follow-up (§ above).
+never restarts, but it does accept a follow-up (§ above). A
+capacity wall is neither class while the job has budget left:
+`ProviderError::capacity` names it and the job requeues (see
+below), and only a wall the job cannot ride out ends as transient.
 
 **The background ladder.** The provider the inner agents run on is
 the frontend's turn provider wrapped once more in `Retrying` inside
@@ -668,7 +671,33 @@ up after minutes because a user sits behind the wait; a job waits out
 an outage because its caller is not behind it, and a dead job loses
 every step it finished. The waits surface in the job's live line as a
 `retrying model call (attempt n/m)` phase, so a job riding out an
-outage reads as waiting, not hung.
+outage reads as waiting, not hung. Every wait, here and in the
+frontend's own ladders, is stretched by up to a quarter of itself at
+random (`rhema_provider::jitter`), because a conversation fans its
+jobs out over one provider and attempts that failed together must
+not come back together.
+
+**Capacity walls.** A provider refusing a call for its own capacity
+is not a verdict on the work, and the step still fails fast, a turn
+has no business sleeping over a wall it may outlive.
+`ProviderError::capacity` names the class from the wire's own
+structure (a rate limit, a 429, 503, or 529 status) or, under another
+4xx, from a body naming the ceiling ("concurrency limit exceeded",
+"too many concurrent requests"), and carries the wait the provider
+asked for when it named one. A background job meets it by giving its
+slot back, requeuing under its own id, and taking a fresh slot for
+the next attempt: the child session keeps the steps it finished, so
+the wait costs a pause. It waits the named time when there is one,
+and otherwise a backoff doubling from fifteen seconds to a five
+minute ceiling, up to eight waits, about twenty minutes in all. A
+wall that names a wait past that ceiling, or outlasts the eight
+attempts, surfaces as a transient failure: the retry command owns
+it, and the parent never reads a capacity wall as a reason the work
+itself failed. A hard quota, a spent plan under "exceeded your
+current quota", is outside the class whatever status carries it,
+because no wait inside the job clears it. The job's line reads
+`provider at capacity, retrying in 15s`, never a spinner over a run
+that is not running and never a bare `queued` the user cannot read.
 
 **Restart.** A start arms its job with the spawn ingredients, the
 definition, the prompt, the parent run id, the approval hook, and a
@@ -712,11 +741,20 @@ them. When the agent is dropped, running and queued jobs are
 aborted and their reports are lost, the registry is in-memory, and
 §6's plain-data session never carries it.
 
-**Concurrency.** The registry runs at most 4 jobs at once (a
-constructor knob, set like the nesting budget); a start beyond the
-cap queues, the id is still minted and returned at once, and the
-job begins when a slot frees. Queue, not reject: a rejection would
-make a delegation fail on machine load the model cannot observe.
+**Concurrency.** The registry runs at most 4 jobs at once, or the
+count the config's `subagent_jobs` names, a knob the wire reads out of
+the settings beside `disabled_subagents` and the settings Subagents
+page leads with: one row, "Maximum parallel subagents", `-` and `+` to
+step it and a digit to name it, within 1 and 32. A start beyond the
+cap queues, the id is still minted and returned at once, and the job
+begins when a slot frees. Queue, not reject: a rejection would make a
+delegation fail on machine load the model cannot observe. A live edit
+lands on the running registry, no rebuild: a widened window starts the
+queued job on its next 20 ms poll, and a narrowed one takes the free
+slots and lets the running jobs finish, so the cap never preempts work
+it already let start. Providers publish no concurrency limit, so a
+start refused for one is caught from the provider's error and requeued
+instead, the capacity class above.
 The cap counts top-level jobs only. A background job's own
 `subagent` tool (when the nesting budget allows one) keeps today's
 synchronous shape and runs to its report inside the job's step loop:
