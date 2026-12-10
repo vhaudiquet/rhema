@@ -347,10 +347,76 @@ fn append_capped(tail: &mut Vec<u8>, bytes: &[u8]) {
 
 /// Kills the child now and reaps it, the explicit half of
 /// `kill_on_drop`, so a cancelled run's command does not outlive the
-/// call.
+/// call. `start_kill` reaches the direct child only: when `setsid` put
+/// it at the head of its own session (the local backend's prefix), a
+/// SIGKILL on the `timeout` process cannot be forwarded to the command
+/// under it, so the family is signaled too. Best effort: a host
+/// without `kill` or `/proc` keeps the direct kill.
 async fn kill(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
+    if let Some(pid) = child.id() {
+        kill_family(pid).await;
+    }
     let _ = child.wait().await;
+}
+
+/// SIGKILLs the process group led by `pid` and every member `/proc`
+/// names as its family. The negative pid only matches when `pid` leads
+/// the group, so a child sharing this process's group is never touched.
+async fn kill_family(pid: u32) {
+    use std::process::Stdio;
+    let _ = tokio::process::Command::new("kill")
+        .arg("-KILL")
+        .arg(format!("-{pid}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    // Not every runtime honors the negative pid, the hardened and
+    // gVisor-class daemons deliver positive-pid kills while group
+    // signals land nowhere. `/proc` names the members directly.
+    let family = session_family(pid).unwrap_or_default();
+    if !family.is_empty() {
+        let _ = tokio::process::Command::new("kill")
+            .arg("-KILL")
+            .args(family.iter().map(u32::to_string))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+}
+
+/// The pids `/proc` names as the family of the session `leader`
+/// leads: session members, or processes still holding its process
+/// group. Parsed from each `stat`'s tail past the last `)`, where the
+/// fourth and fifth fields are the pgroup and the session, the comm
+/// may carry spaces and parentheses of its own. `None` where `/proc`
+/// is unreadable (every non-Linux host).
+fn session_family(leader: u32) -> Option<Vec<u32>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let mut family = Vec::new();
+    for entry in entries.flatten() {
+        let Some(Ok(pid)) = entry.file_name().to_str().map(|name| name.parse::<u32>()) else {
+            continue;
+        };
+        // One stat gone missing means that process died between the
+        // listing and the read: skip it, the rest of the family still
+        // deserves its kill.
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some((_, tail)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = tail.split_whitespace();
+        let group = fields.nth(2).and_then(|f| f.parse::<u32>().ok());
+        let session = fields.next().and_then(|f| f.parse::<u32>().ok());
+        if (group == Some(leader) || session == Some(leader)) && pid != leader {
+            family.push(pid);
+        }
+    }
+    Some(family)
 }
 
 /// Guards a path some other filesystem interprets, a container's, a
