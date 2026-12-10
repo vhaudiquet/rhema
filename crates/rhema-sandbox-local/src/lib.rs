@@ -175,7 +175,7 @@ impl Sandbox for LocalSandbox {
         };
         let child = process
             .arg("--kill-after=5")
-            .arg(request.timeout.as_secs().to_string())
+            .arg(exec_util::budget_secs(request.timeout).to_string())
             .arg(&spec.program)
             .args(&spec.args)
             .current_dir(&spec.current_dir)
@@ -454,6 +454,30 @@ mod tests {
         )
         .await
         .expect_err("the budget kills the command");
+        assert_eq!(error, SandboxError::Timeout(1));
+    }
+
+    #[tokio::test]
+    async fn a_sub_second_budget_still_times_out() {
+        if !timeout_available() {
+            println!(
+                "skipping: no GNU `timeout` on PATH; the local sandbox enforces budgets with it"
+            );
+            return;
+        }
+        let (sandbox, _dir) = sandbox();
+        let error = run(
+            &sandbox,
+            RunRequest {
+                command: "sleep 2".into(),
+                cwd: "/".into(),
+                timeout: Duration::from_millis(500),
+
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("a floored-to-zero prefix would let the sleep finish");
         assert_eq!(error, SandboxError::Timeout(1));
     }
 
