@@ -31,7 +31,7 @@ and replay the suite against the store:
 
 ```toml
 [dev-dependencies]
-rhema-session-store = { path = "../rhema-session-store", version = "0.3.0", features = ["store-contract"] }
+rhema-session-store = { path = "../rhema-session-store", features = ["store-contract"] }
 ```
 
 ```rust
