@@ -15,7 +15,7 @@
 //! - `categories=general` (or `news` for the news flag) and
 //!   `language=en` keep the engines on one index and one locale.
 //! - a 200 whose `results` is empty while `unresponsive_engines`
-//!   names engines reads as a [`SearchError::Parse`], not zero
+//!   names engines reads as a [`SearchError::Parse`](rhema_websearch::SearchError::Parse), not zero
 //!   results: SearXNG answers 200 when Google served a captcha, and
 //!   an empty success would stop the chain at a search that never
 //!   ran.
