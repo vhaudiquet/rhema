@@ -46,6 +46,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -167,34 +168,52 @@ fn serialize(record: &MemoryRecord) -> Result<String, MemoryError> {
     Ok(format!("---\n{yaml}---\n{}", record.body))
 }
 
-/// Writes through a `.tmp` sibling, `sync_all`ed, then renamed with the
-/// directory synced, the return is the moment the write is durable: the
-/// rename alone is not, a crash can lose a directory entry the fs did
-/// not yet flush.
+/// Names one process's temp files; see [`write_file`].
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Writes through a uniquely named `.tmp` sibling, `sync_all`ed, then
+/// renamed with the directory synced, the return is the moment the write
+/// is durable: the rename alone is not, a crash can lose a directory
+/// entry the fs did not yet flush.
+///
+/// The temp name carries the pid and a per-process sequence and is opened
+/// with `create_new`: a fixed name let two processes on one root open the
+/// same temp, truncate each other's bytes, and rename the mixture over the
+/// good record.
 fn write_file(path: &Path, record: &MemoryRecord) -> Result<(), MemoryError> {
     let text = serialize(record)?;
-    let tmp = path.with_extension("md.tmp");
-    // A memory file holds conversation-derived content, so it lands
-    // `0600` at creation like every other store's files; a plain
-    // `fs::write` takes the umask's `0644`.
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    // `mode` applies at creation only: a temp left by an older build
-    // keeps the umask's `0644` through the rename without this.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-    }
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("memory");
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let (tmp, mut file) = loop {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+        // A memory file holds conversation-derived content, so it lands
+        // `0600` at creation like every other store's files; a plain
+        // `fs::write` takes the umask's `0644`.
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    };
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
     drop(file);
+    if let Err(err) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     fs::rename(&tmp, path)?;
     sync_dir(path)
 }
