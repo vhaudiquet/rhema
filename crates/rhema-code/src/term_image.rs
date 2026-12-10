@@ -391,13 +391,16 @@ pub fn place_piece(id: u32, slot: u16, x: u16, y: u16, cols: u16, rows: u16) {
     let _ = out.flush();
 }
 
-/// Removes one placement: the image's `slot`. The sprites' data stays
-/// transmitted, and every other placement, the logo's included, is
-/// untouched. Failures are ignored: a missing placement deletes as
-/// nothing.
+/// Removes one placement: the image's `slot`. The lowercase `d=i` form
+/// drops the placement and keeps the image data, and the other
+/// placements, the logo's included, stay untouched. The uppercase `I`
+/// would free the data once no placement references it, and a slot
+/// that reorders during a scroll leaves a sprite with none, so the
+/// next restate would place an empty image and the card would vanish.
+/// Failures are ignored: a missing placement deletes as nothing.
 pub fn delete_placement(id: u32, slot: u16) {
     let mut out = std::io::stdout();
-    let _ = out.write_all(format!("\x1b_Ga=d,d=I,i={id},p={slot},q=2\x1b\\").as_bytes());
+    let _ = out.write_all(format!("\x1b_Ga=d,d=i,i={id},p={slot},q=2\x1b\\").as_bytes());
     let _ = out.flush();
 }
 
