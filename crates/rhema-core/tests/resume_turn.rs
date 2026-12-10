@@ -130,3 +130,37 @@ async fn resume_turn_honors_the_loop_guard() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "the cap stopped the loop");
     assert_eq!(session.history.len(), 5, "two steps, four messages");
 }
+
+#[tokio::test]
+async fn resume_turn_stops_on_a_tool_use_that_assembled_no_call() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Counting {
+        calls: calls.clone(),
+        inner: MockProvider::new(vec![
+            ModelOutput {
+                message: Message::text(Role::Assistant, ""),
+                stop_reason: StopReason::ToolUse,
+                usage: Usage::default(),
+            },
+            text_reply("never sent"),
+        ]),
+    };
+    let mut agent = Agent::builder().provider(provider).build().unwrap();
+    let mut session = Session {
+        history: vec![Message::text(Role::User, "go")],
+        ..Session::default()
+    };
+
+    let out = agent
+        .resume_turn_with_limit(
+            &mut session,
+            &mut NullSink,
+            &ToolContext::default(),
+            NonZeroU32::new(4).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(out.stop_reason, StopReason::ToolUse);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no call, no next request");
+}

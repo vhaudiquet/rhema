@@ -394,7 +394,9 @@ impl Agent {
     ) -> Result<ModelOutput, AgentError> {
         let mut step = self.step(session, sink, ctx).await?;
         let mut remaining = max_iterations.get() - 1;
-        while step.output.stop_reason == StopReason::ToolUse && remaining > 0 {
+        // `ran_tools` keeps a provider that stopped on `ToolUse` without
+        // assembling a call from spending every remaining iteration on it.
+        while step.output.stop_reason == StopReason::ToolUse && step.ran_tools() && remaining > 0 {
             step = self.step(session, sink, ctx).await?;
             remaining -= 1;
         }
