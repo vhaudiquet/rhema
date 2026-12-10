@@ -17,6 +17,7 @@ rhema-websearch-brave = { path = "../rhema-websearch-brave", version = "0.6.0" }
 rhema-websearch-exa = { path = "../rhema-websearch-exa", version = "0.6.0" }
 rhema-websearch-tavily = { path = "../rhema-websearch-tavily", version = "0.6.0" }
 rhema-websearch-opencode = { path = "../rhema-websearch-opencode", version = "0.6.0" }
+rhema-websearch-searxng = { path = "../rhema-websearch-searxng", version = "0.6.0" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

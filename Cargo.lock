@@ -5129,9 +5129,23 @@ dependencies = [
  "rhema-websearch-brave",
  "rhema-websearch-exa",
  "rhema-websearch-opencode",
+ "rhema-websearch-searxng",
  "rhema-websearch-tavily",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "rhema-websearch-searxng"
+version = "0.6.0"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "rhema-websearch",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]

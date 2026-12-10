@@ -32,7 +32,8 @@ of the `see`/`job` family. If wiring this needed a new type in
   (ordered fallback over trait objects), the markdown renderer, and a
   `MockSearchProvider` behind a `mock` feature. No HTTP in this crate.
 - `rhema-websearch-brave`, `rhema-websearch-exa`,
-  `rhema-websearch-tavily`, `rhema-websearch-opencode`: one adapter
+  `rhema-websearch-tavily`, `rhema-websearch-opencode`,
+  `rhema-websearch-searxng`: one adapter
   per vendor or gateway, reqwest behind a `native` feature (the
   `rhema-provider-anthropic` shape), offline tests against an
   in-process wiremock.
@@ -179,9 +180,10 @@ profiles:
 
 ```rust
 pub struct WebSearchInstance {
-    pub provider: String,   // brave | exa | tavily | opencode
+    pub provider: String,   // brave | exa | tavily | opencode | searxng
     pub api_key: Option<String>,    // redacted in Debug
     pub secret_ref: Option<String>, // store id, fresh_id() shape
+    pub base_url: Option<String>,   // searxng: the instance's address
 }
 ```
 
@@ -190,7 +192,8 @@ tiers in order:
 
 1. The provider kind's environment variable: `BRAVE_SEARCH_API_KEY`
    (or `BRAVE_API_KEY`), `EXA_API_KEY`, `TAVILY_API_KEY`,
-   `OPENCODE_API_KEY` (the turn provider's key).
+   `OPENCODE_API_KEY` (the turn provider's key), `SEARXNG_API_KEY`
+   (a gated instance's token; searxng needs none).
 2. The secret-store entry `secret_ref` names, through the `SecretStore`
    seam.
 3. The stored literal `api_key`.
@@ -208,7 +211,7 @@ One crate per vendor, one struct each, all behind the same trait:
 #[async_trait]
 pub trait WebSearchProvider: Send + Sync {
     /// The vendor spelling the config uses: brave, exa, tavily,
-    /// opencode.
+    /// opencode, searxng.
     fn kind(&self) -> &'static str;
     async fn search(&self, query: &SearchQuery)
         -> Result<Vec<SearchResult>, SearchError>;
@@ -242,15 +245,15 @@ pub enum SearchError {
 
 The mapping each adapter pins:
 
-| | brave | exa | tavily | opencode |
-|---|---|---|---|---|
-| endpoint | `GET https://api.search.brave.com/res/v1/web/search`, news: `/res/v1/news/search` | `POST https://api.exa.ai/search` | `POST https://api.tavily.com/search` | `POST https://opencode.ai/console/api/websearch` |
-| auth | `X-Subscription-Token` header | `x-api-key` header | `Authorization: Bearer` header | `Authorization: Bearer` header |
-| query | `q` | `query` | `query` | `query`, plus `providerID: "opencode"` |
-| count | `count` (1..=20) | `numResults` | `max_results` | none; the route returns up to eight, the adapter trims |
-| news | the news endpoint | `category: "news"` | `topic: "news"` | none; the route has no news index |
-| snippet | `web.results[].description` (news: `results[].description`) | `contents.text` capped at request time, trimmed | `results[].content` | `results[].content` |
-| extras sent | none | `contents: { text: { maxCharacters: 500 } }` | `include_answer: false`, `include_raw_content: false`, `search_depth: "basic"` | none |
+| | brave | exa | tavily | opencode | searxng |
+|---|---|---|---|---|---|
+| endpoint | `GET https://api.search.brave.com/res/v1/web/search`, news: `/res/v1/news/search` | `POST https://api.exa.ai/search` | `POST https://api.tavily.com/search` | `POST https://opencode.ai/console/api/websearch` | `GET {base_url}/search?format=json` |
+| auth | `X-Subscription-Token` header | `x-api-key` header | `Authorization: Bearer` header | `Authorization: Bearer` header | none, optional bearer for a gated proxy |
+| query | `q` | `query` | `query` | `query`, plus `providerID: "opencode"` | `q`, plus `language=en` |
+| count | `count` (1..=20) | `numResults` | `max_results` | none; the route returns up to eight, the adapter trims | none; the adapter truncates to `max_results` |
+| news | the news endpoint | `category: "news"` | `topic: "news"` | none; the route has no news index | `categories=news` (else `general`) |
+| snippet | `web.results[].description` (news: `results[].description`) | `contents.text` capped at request time, trimmed | `results[].content` | `results[].content` | `results[].content` |
+| extras sent | none | `contents: { text: { maxCharacters: 500 } }` | `include_answer: false`, `include_raw_content: false`, `search_depth: "basic"` | none | none |
 
 OpenCode's kind is Console's hosted search, enabled per workspace by
 its owner and billed at $0.01 per successful search. A Go key is a
@@ -258,6 +261,15 @@ Console key, so a Go subscription reaches the same route. The
 response names the provider that answered; a name other than
 `opencode` is a `Parse`, since another provider's results reported as
 this kind's would misattribute the bill.
+
+SearXNG is a meta-search the user hosts: no vendor API, no key, no
+default instance. It queries the engines its `settings.yml` enables
+and merges their answers, so the same captcha and throttle the
+engines apply to a scraper apply to it, and a 200 with an empty
+`results` while `unresponsive_engines` names engines is a `Parse`,
+not zero results: the search never ran, and an empty success would
+stop the chain at it. The JSON output is an instance setting
+(`formats: [html, json]`).
 
 Every adapter takes the key in its constructor, returns results in
 vendor order (no re-sorting: the vendor's ranking is the product),
@@ -354,7 +366,8 @@ crates/
   rhema-websearch-exa/        -> rhema-websearch
   rhema-websearch-tavily/     -> rhema-websearch
   rhema-websearch-opencode/   -> rhema-websearch
-  rhema-websearch-registry/   -> rhema-websearch + the four adapters
+  rhema-websearch-searxng/    -> rhema-websearch
+  rhema-websearch-registry/   -> rhema-websearch + the five adapters
                               + rhema-config (the profile assembly)
   rhema-bash/                 websearch module; no fleet dependency,
                               the function is strings
@@ -524,8 +537,9 @@ Each commit is green on the three checks in AGENTS.md.
    `EXA_API_KEY`, `TAVILY_API_KEY`, `OPENCODE_API_KEY`, the spellings
    their docs and SDKs use, with `BRAVE_API_KEY` accepted as a second
    name. OpenCode's name is the turn provider's, one key for the
-   workspace. Config vocabulary stays internal (`brave`, `exa`,
-   `tavily`, `opencode`).
+   workspace. `SEARXNG_URL` names the instance, the one setting
+   searxng cannot do without. Config vocabulary stays internal
+   (`brave`, `exa`, `tavily`, `opencode`, `searxng`).
 10. **Unordered instances are inert.** The order is the whole chain,
     not a priority hint. Silent appends would make a hand edit mean
     something its author did not write.

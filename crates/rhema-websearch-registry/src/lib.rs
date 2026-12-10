@@ -3,8 +3,10 @@
 //! Every frontend spells the same recipes, the `brave` kind is the
 //! Brave adapter with its `X-Subscription-Token` header, the `tavily`
 //! kind is the Tavily adapter under bearer auth, the `opencode` kind
-//! is Console's hosted search under a Go or Console key, and without
-//! this crate each would spell them in its own assembly. This is the one
+//! is Console's hosted search under a Go or Console key, the `searxng`
+//! kind is a SearXNG instance addressed by URL (keyless unless a proxy
+//! in front of it checks a token), and without this crate each would
+//! spell them in its own assembly. This is the one
 //! spelling: [`build`] takes the kind as the config spells it, plus
 //! the key the caller resolved, and returns the provider as a trait
 //! object. What stays with the caller is policy: the chain, the
@@ -22,6 +24,7 @@ use rhema_websearch::{Chain, WebSearchProvider};
 use rhema_websearch_brave::BraveProvider;
 use rhema_websearch_exa::ExaProvider;
 use rhema_websearch_opencode::OpenCodeProvider;
+use rhema_websearch_searxng::SearxngProvider;
 use rhema_websearch_tavily::TavilyProvider;
 
 /// Why a construction failed: a spelling no adapter answers to, or a
@@ -31,14 +34,23 @@ pub enum BuildError {
     /// The kind names nothing in the fleet.
     #[error("unknown websearch provider kind \"{0}\"")]
     Unknown(String),
-    /// Every kind is keyed and the caller passed no key.
+    /// The kind is keyed and the caller passed no key.
     #[error("{0} needs an api key")]
     MissingKey(String),
+    /// The kind is addressed by URL and the caller passed none.
+    #[error("{0} needs a base url")]
+    MissingBaseUrl(String),
 }
 
 /// The vendor spellings the config uses, in the env-only tier's fixed
 /// order (`specs/rhema-websearch.md` §3).
-pub const KINDS: [&str; 4] = ["brave", "exa", "tavily", "opencode"];
+pub const KINDS: [&str; 5] = ["brave", "exa", "tavily", "opencode", "searxng"];
+
+/// Whether the kind needs no api key: a self-hosted SearXNG answers
+/// without one, a proxy in front of it is what checks a token.
+pub fn is_keyless(kind: &str) -> bool {
+    kind == "searxng"
+}
 
 /// Builds the kind's provider from the key the caller resolved. The
 /// constructors are the adapters' defaults: no route overrides, no
@@ -47,14 +59,41 @@ pub const KINDS: [&str; 4] = ["brave", "exa", "tavily", "opencode"];
 /// # Errors
 ///
 /// [`BuildError::Unknown`] when `kind` names nothing in
-/// [`KINDS`], [`BuildError::MissingKey`] when `api_key` is none:
-/// every kind here is keyed.
+/// [`KINDS`], [`BuildError::MissingKey`] when a keyed kind gets no
+/// `api_key`.
 pub fn build(
     kind: &str,
     api_key: Option<String>,
 ) -> Result<Arc<dyn WebSearchProvider>, BuildError> {
+    build_at(kind, api_key, None)
+}
+
+/// [`build`] with the instance's base URL: the address a `searxng`
+/// instance serves at (the stored `base_url`, else `SEARXNG_URL`).
+/// The vendors have no URL to override and ignore it.
+///
+/// # Errors
+///
+/// [`BuildError::Unknown`] when `kind` names nothing in [`KINDS`],
+/// [`BuildError::MissingKey`] when a keyed kind gets no `api_key`,
+/// [`BuildError::MissingBaseUrl`] when `searxng` gets no `base_url`.
+pub fn build_at(
+    kind: &str,
+    api_key: Option<String>,
+    base_url: Option<String>,
+) -> Result<Arc<dyn WebSearchProvider>, BuildError> {
     if !KINDS.contains(&kind) {
         return Err(BuildError::Unknown(kind.to_owned()));
+    }
+    if kind == "searxng" {
+        let Some(base_url) = base_url else {
+            return Err(BuildError::MissingBaseUrl(kind.to_owned()));
+        };
+        let provider = SearxngProvider::new(base_url);
+        return Ok(match api_key {
+            Some(key) => Arc::new(provider.with_api_key(key)),
+            None => Arc::new(provider),
+        });
     }
     let Some(api_key) = api_key else {
         return Err(BuildError::MissingKey(kind.to_owned()));
@@ -84,9 +123,25 @@ mod tests {
     #[test]
     fn every_kind_builds_from_a_key() {
         for kind in KINDS {
-            let provider = build(kind, Some("key".into())).unwrap();
+            let provider = build_at(
+                kind,
+                Some("key".into()),
+                Some("http://localhost:8080".into()),
+            )
+            .unwrap();
             assert_eq!(provider.kind(), kind);
         }
+    }
+
+    #[test]
+    fn searxng_is_keyless_but_needs_its_url() {
+        assert!(is_keyless("searxng"));
+        assert!(!is_keyless("brave"));
+        assert!(
+            matches!(build("searxng", None), Err(BuildError::MissingBaseUrl(kind)) if kind == "searxng")
+        );
+        let provider = build_at("searxng", None, Some("http://localhost:8080".into())).unwrap();
+        assert_eq!(provider.kind(), "searxng");
     }
 
     #[test]
@@ -137,6 +192,15 @@ pub fn selections(
     secrets: Option<&dyn SecretStore>,
 ) -> Vec<(String, String, String)> {
     selections_with(|name| std::env::var(name).ok(), profile, secrets)
+        .into_iter()
+        .map(|selection| {
+            (
+                selection.name,
+                selection.kind,
+                selection.key.unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
 /// [`assemble_chain`] over a caller-supplied environment, the seam
@@ -147,11 +211,11 @@ pub fn assemble_chain_with(
     secrets: Option<&dyn SecretStore>,
 ) -> Option<Arc<Chain>> {
     let mut chain = Chain::new();
-    for (name, kind, key) in selections_with(env, profile, secrets) {
-        let Ok(provider) = build(&kind, Some(key)) else {
+    for selection in selections_with(env, profile, secrets) {
+        let Ok(provider) = build_at(&selection.kind, selection.key, selection.base_url) else {
             continue;
         };
-        chain.push(name, provider);
+        chain.push(selection.name, provider);
     }
     if chain.is_empty() {
         None
@@ -179,16 +243,27 @@ pub fn would_wire_with(
     !selections_with(env, profile, secrets).is_empty()
 }
 
-/// The providers the chain would carry, as name, kind, and key: the
-/// profile's instances in [`Profile::websearch_order`] whose key
-/// resolves and whose kind spells something in [`KINDS`], and over
-/// none of those the env-only tier, one entry per kind whose variable
-/// resolves, in the fixed kind order.
+/// One entry [`assemble_chain`] would build: the instance name, the
+/// kind, the key (none for a keyless kind), and the base URL (none
+/// for the vendors).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Selection {
+    name: String,
+    kind: String,
+    key: Option<String>,
+    base_url: Option<String>,
+}
+
+/// The providers the chain would carry: the profile's instances in
+/// [`Profile::websearch_order`] whose key (or URL, for a keyless
+/// kind) resolves and whose kind spells something in [`KINDS`], and
+/// over none of those the env-only tier, one entry per kind whose
+/// variable resolves, in the fixed kind order.
 fn selections_with(
     env: impl Fn(&str) -> Option<String>,
     profile: Option<&Profile>,
     secrets: Option<&dyn SecretStore>,
-) -> Vec<(String, String, String)> {
+) -> Vec<Selection> {
     // The profile's off switch closes both tiers: a disable means no
     // function, even on a machine whose environment carries a key.
     if profile.is_some_and(|profile| !profile.is_websearch_enabled()) {
@@ -200,10 +275,22 @@ fn selections_with(
             if !KINDS.contains(&instance.provider.as_str()) {
                 continue;
             }
-            let Some(key) = instance.api_key(secrets) else {
+            let key = instance.api_key(secrets);
+            let base_url = instance.base_url();
+            // A keyless kind wires on its URL; a keyed one on its key.
+            if is_keyless(&instance.provider) {
+                if base_url.is_none() {
+                    continue;
+                }
+            } else if key.is_none() {
                 continue;
-            };
-            selections.push((name, instance.provider.clone(), key));
+            }
+            selections.push(Selection {
+                name,
+                kind: instance.provider.clone(),
+                key,
+                base_url,
+            });
         }
     }
     if selections.is_empty() {
@@ -214,7 +301,12 @@ fn selections_with(
                 .map(|value| value.trim().to_owned())
                 .find(|value| !value.is_empty());
             if let Some(key) = key {
-                selections.push((kind.to_owned(), kind.to_owned(), key));
+                selections.push(Selection {
+                    name: kind.to_owned(),
+                    kind: kind.to_owned(),
+                    key: Some(key),
+                    base_url: None,
+                });
             }
         }
     }
@@ -232,6 +324,7 @@ mod assembly_tests {
             provider: kind.into(),
             api_key: key.map(str::to_owned),
             secret_ref: None,
+            base_url: None,
         }
     }
 
@@ -375,6 +468,26 @@ mod assembly_tests {
             vec!["brave-main"],
             "the env tier does not append to a chain"
         );
+    }
+
+    #[test]
+    fn a_keyless_instance_wires_on_its_url() {
+        let mut profile = Profile::default();
+        profile.websearch.insert(
+            "searx".into(),
+            WebSearchInstance {
+                provider: "searxng".into(),
+                base_url: Some("http://localhost:8080".into()),
+                ..Default::default()
+            },
+        );
+        profile.websearch_order = vec!["searx".into()];
+        let chain = assemble_chain_with(|_| None, Some(&profile), None).unwrap();
+        assert_eq!(chain.names(), vec!["searx"]);
+        // The same instance without a URL wires nothing: no default
+        // public instance exists to fall back to.
+        profile.websearch.get_mut("searx").unwrap().base_url = None;
+        assert!(assemble_chain_with(|_| None, Some(&profile), None).is_none());
     }
 
     #[test]
