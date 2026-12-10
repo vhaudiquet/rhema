@@ -896,6 +896,13 @@ async fn event_loop(
     // the same frame's re-states rebuild.
     let mut pieces_placed: Vec<crate::ui::BubblePiece> = Vec::new();
     let mut sprite_fills = (None, None);
+    // A turn ending or a resize repaints the screen under the image
+    // layer. Ghostty drops the bubble placements then, while this
+    // runner still believes its slots are placed, so the next frame
+    // re-transmits the sprites and re-states every placement instead
+    // of trusting the remembered state. The flag is set when the turn
+    // ends or a resize lands, and the draw that follows consumes it.
+    let mut refresh_card = false;
     // Whether the screen owes the terminal a frame: true at entry for
     // the first paint, set by input and resizes, cleared by the draw
     // that answers it.
@@ -920,6 +927,15 @@ async fn event_loop(
         let mut activity = false;
         while let Ok(event) = rx.try_recv() {
             activity = true;
+            // A finished or cancelled turn ends the repaint-heavy
+            // streaming phase. The draw below refreshes the card
+            // layer rather than trusting remembered placements.
+            if matches!(
+                event,
+                UiEvent::TurnFinished { .. } | UiEvent::TurnCancelled { .. }
+            ) {
+                refresh_card = true;
+            }
             status.observe(&event);
             for effect in app.on_event(event) {
                 dispatch(terminal, app, tx, &mut status, effect);
@@ -952,6 +968,15 @@ async fn event_loop(
         // draws nothing, which is where a slow link feels the
         // difference.
         if activity || dirty || app.animates() {
+            // Forget the layer's state before drawing, so the passes
+            // below re-transmit the sprites and re-state every
+            // placement from nothing. Pieces already placed stay
+            // forgotten too, so no stale slot survives the refresh.
+            if refresh_card {
+                sprite_fills = (None, None);
+                pieces_placed.clear();
+                refresh_card = false;
+            }
             terminal.draw(|frame| ui::render(app, frame))?;
             dirty = false;
             if app.logo_rect != logo_placed {
@@ -1012,6 +1037,15 @@ async fn event_loop(
                         crate::term_image::delete_placement(piece.sprite, piece.slot);
                     }
                 } else if let (Some(_prompt_fill), Some(_notice_fill)) = fills {
+                    // Delete first, place second. A stale pair can name
+                    // a slot the new frame just reused for a different
+                    // sprite, and a terminal whose delete matches by
+                    // slot alone would remove the new placement. Deleting
+                    // the old pairs before placing keeps every current
+                    // piece on screen whatever the delete matching is.
+                    for piece in stale_placements(&pieces_placed, &app.bubble_pieces) {
+                        crate::term_image::delete_placement(piece.sprite, piece.slot);
+                    }
                     for piece in &app.bubble_pieces {
                         crate::term_image::place_piece(
                             piece.sprite,
@@ -1021,11 +1055,6 @@ async fn event_loop(
                             piece.cols,
                             piece.rows,
                         );
-                    }
-                    // The placements the frame gave up, gone one at a
-                    // time, the images staying transmitted.
-                    for piece in stale_placements(&pieces_placed, &app.bubble_pieces) {
-                        crate::term_image::delete_placement(piece.sprite, piece.slot);
                     }
                 }
                 pieces_placed.clone_from(&app.bubble_pieces);
@@ -1089,7 +1118,10 @@ async fn event_loop(
                 // A resize mangles the screen whatever the buffers
                 // hold; the next frame repaints it whole, and nothing
                 // less will.
-                Event::Resize(_, _) => dirty = true,
+                Event::Resize(_, _) => {
+                    dirty = true;
+                    refresh_card = true;
+                }
                 _ => {}
             }
         }
