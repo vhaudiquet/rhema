@@ -78,7 +78,7 @@ pub(crate) fn render_status(frame: &mut Frame, app: &App, area: Rect, theme: &Th
         lines.push(Line::from("/retry re-sends it").fg(theme.text3));
     }
     // Every live subagent job pins its own line right below the
-    // spinner: the robot badge, its phase, spend, and age. The registry
+    // spinner: the subagent badge, its phase, spend, and age. The registry
     // is the single source, a job's line lives while it works; when it
     // finishes the line leaves and the transcript carries the outcome
     // as the finish notice.
@@ -196,7 +196,7 @@ fn job_line(app: &App, entry: &crate::jobs::JobEntry, theme: &Theme) -> Line<'st
     ])
 }
 
-/// The pinned live line of one working subagent job: the robot badge
+/// The pinned live line of one working subagent job: the subagent badge
 /// and its spinner, the delegate's name and job id, the phase it last
 /// reported, the context its current model call carries against its
 /// model's window, the cost its cumulative spend prices to, and its
@@ -208,7 +208,7 @@ pub(crate) fn subagent_line(
     theme: &Theme,
 ) -> Line<'static> {
     let mut spans = vec![
-        Span::raw(format!("{} ", app.icons.robot)).fg(theme.text3),
+        Span::raw(format!("{} ", app.icons.subagent)).fg(theme.text3),
         Span::styled(
             SPINNER[spinner_frame(subagent.started_at.elapsed())].to_string(),
             Style::default().fg(theme.info),

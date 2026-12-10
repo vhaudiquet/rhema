@@ -17,7 +17,7 @@ pub struct Icons {
     /// The settings badge.
     pub settings: &'static str,
     /// The subagent badge, a delegated worker's line.
-    pub robot: &'static str,
+    pub subagent: &'static str,
     /// The jobs badge, a background shell's line.
     pub jobs: &'static str,
     /// The vision badge, a model that accepts image input.
@@ -32,15 +32,15 @@ pub struct Icons {
 /// the settings badge a gear pinned to its text presentation so it never
 /// arrives as color emoji; the vision badge the fisheye, an eye any font
 /// draws; the sandbox badge a square held in a square, the box bash runs
-/// in. No plain font carries a robot, so the subagent badge is the
-/// delegation sign: `@`, work handed to another.
+/// in. The subagent badge is the delegation sign: `@`, work handed to
+/// another.
 pub const UNICODE: Icons = Icons {
     thinking: "⁂",
     context: unicode_gauge,
     folder: "❐",
     allowance: "¤",
     settings: "\u{2699}\u{fe0e}",
-    robot: "@",
+    subagent: "@",
     jobs: "▶",
     vision: "◉",
     sandbox: "▣",
@@ -48,19 +48,18 @@ pub const UNICODE: Icons = Icons {
 
 /// The Nerd Font set: FontAwesome lightbulb, database, folder, credit
 /// card, eye, and cube, needs a patched font installed, or the badges
-/// read as tofu. Every glyph sits in the FA core range (F000-F2E0) the
-/// oldest patches carry; the brain this set once used sits where Nerd
-/// Fonts v3 dropped Material Design, and v3 fonts render nothing
-/// there. The robot is the one exception: the FA5 block (F544) the
-/// common v3 patched fonts still carry, because the FA core range has
-/// no robot.
+/// read as tofu. Every glyph sits in a range the Nerd Fonts v3 patches
+/// carry: the FA core block (F000-F385) and the Material Design block
+/// (F0001-F1AF0). The subagent badge is Material's beta sign (F00A1),
+/// present since Nerd Fonts v2.3.0; the old `nf-mdi-*` names and their
+/// F500-FD46 codepoints are the ones v3 dropped.
 pub const NERD: Icons = Icons {
     thinking: "\u{f0eb}",
     context: nerd_gauge,
     folder: "\u{f07b}",
     allowance: "\u{f09d}",
     settings: "\u{f013}",
-    robot: "\u{f544}",
+    subagent: "\u{f00a1}",
     jobs: "\u{f04b}",
     vision: "\u{f06e}",
     sandbox: "\u{f1b2}",
@@ -163,5 +162,8 @@ mod tests {
         // The sandbox badge is a box in both.
         assert_eq!(Flavor::Unicode.set().sandbox, "▣");
         assert_eq!(Flavor::Nerd.set().sandbox, "\u{f1b2}");
+        // The subagent badge is the Material beta sign in the MD block.
+        assert_eq!(Flavor::Unicode.set().subagent, "@");
+        assert_eq!(Flavor::Nerd.set().subagent, "\u{f00a1}");
     }
 }

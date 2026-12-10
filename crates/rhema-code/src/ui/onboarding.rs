@@ -552,7 +552,7 @@ pub(crate) fn onboarding_body(
                     set.folder,
                     set.allowance,
                     set.settings,
-                    set.robot,
+                    set.subagent,
                     set.jobs,
                     set.vision,
                     set.sandbox,

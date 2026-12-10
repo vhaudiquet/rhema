@@ -2786,8 +2786,8 @@ mod scroll_tests {
         assert!(!screen.contains("general-purpose (job-1)"), "{screen}");
     }
 
-    /// A subagent call's transcript row reads as delegation: the robot
-    /// badge, the mark, the subagent and its task's head.
+    /// A subagent call's transcript row reads as delegation: the
+    /// subagent badge, the mark, the subagent and its task's head.
     #[test]
     fn a_subagent_call_renders_as_delegation() {
         let mut app = chat_app();

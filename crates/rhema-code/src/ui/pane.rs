@@ -263,7 +263,7 @@ pub(crate) fn render_transcript(
             app.transcript_cache.blocks[index].rows.len()
         } else {
             let (rendered, geoms, links) =
-                render_block(lines, block, theme, width, app.icons.robot);
+                render_block(lines, block, theme, width, app.icons.subagent);
             let count = rendered.len();
             let cached = CachedBlock {
                 start: block.start,
@@ -647,7 +647,7 @@ pub(crate) fn render_block(
     block: &TranscriptBlock,
     theme: &Theme,
     width: usize,
-    robot: &'static str,
+    badge: &'static str,
 ) -> (
     Vec<Line<'static>>,
     Vec<BubbleGeom>,
@@ -734,7 +734,7 @@ pub(crate) fn render_block(
                     transcript::Line::ToolCall { args, ok, code, .. } if name_is_bash(line) => {
                         Some(tool_row(args, *ok, *code, width, theme))
                     }
-                    transcript::Line::ToolCall { .. } => Some(render_line(line, theme, robot)),
+                    transcript::Line::ToolCall { .. } => Some(render_line(line, theme, badge)),
                     _ => None,
                 })
                 .collect(),
@@ -743,7 +743,7 @@ pub(crate) fn render_block(
         Kind::Notice => (
             range
                 .iter()
-                .map(|line| render_line(line, theme, robot))
+                .map(|line| render_line(line, theme, badge))
                 .collect(),
             Vec::new(),
         ),
@@ -1048,7 +1048,7 @@ fn bubble_edge(
 pub(crate) fn render_line(
     line: &transcript::Line,
     theme: &Theme,
-    robot: &'static str,
+    badge: &'static str,
 ) -> Line<'static> {
     match line {
         transcript::Line::User {
@@ -1097,10 +1097,10 @@ pub(crate) fn render_line(
                 }
                 return Line::from(spans);
             }
-            // A subagent call reads as delegation: the robot badge, the
-            // mark, the subagent and what it was asked.
+            // A subagent call reads as delegation: the subagent badge,
+            // the mark, the subagent and what it was asked.
             if name == "subagent" {
-                let mut spans = vec![Span::raw(format!("{robot} ")).fg(theme.text3)];
+                let mut spans = vec![Span::raw(format!("{badge} ")).fg(theme.text3)];
                 match ok {
                     Some(true) => spans.push(Span::raw("✓ ").fg(theme.ok)),
                     Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
