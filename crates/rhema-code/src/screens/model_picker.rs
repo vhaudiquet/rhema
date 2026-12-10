@@ -280,7 +280,7 @@ impl ModelPicker {
     /// decide "text" are per-provider catalog knowledge, so this is just
     /// the defensive line against a row without the chat marker.
     fn usable(model: &ModelCard) -> bool {
-        model.supports_chat()
+        model.supports_chat
     }
 
     /// Replaces the model list (scoped, re-sorted, and re-judged) and

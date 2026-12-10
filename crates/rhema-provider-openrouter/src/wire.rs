@@ -247,7 +247,7 @@ impl From<WireModel> for ModelCard {
             output_token_limit: None,
             // Every listed model is offered through chat completions.
             supports_vision,
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing,
             family: None,
             release_date: None,

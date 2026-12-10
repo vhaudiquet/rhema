@@ -479,11 +479,7 @@ fn model(id: &str, display: &str, chat: bool) -> ModelCard {
         input_token_limit: Some(1_048_576),
         output_token_limit: Some(65_536),
         supports_vision: None,
-        generation_methods: if chat {
-            vec!["generateContent".into()]
-        } else {
-            vec!["generateAudio".into()]
-        },
+        supports_chat: chat,
         pricing: None,
         family: None,
         release_date: None,

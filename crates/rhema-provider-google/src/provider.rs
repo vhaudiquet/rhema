@@ -254,7 +254,7 @@ impl ModelListing for GoogleProvider {
                         card.pricing = card.pricing.or_else(|| crate::model_pricing(&card.id));
                         card
                     })
-                    .filter(|card| card.supports_chat() && is_text(card)),
+                    .filter(|card| card.supports_chat && is_text(card)),
             );
             // The zero-row guard keeps a misbehaving endpoint that keeps
             // handing out a next token over empty pages from spinning this

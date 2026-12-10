@@ -680,7 +680,7 @@ impl From<WireModel> for ModelCard {
             // corrected, so the verdict stays for the catalog.
             supports_vision: None,
             // Every listed model is offered through the Messages API.
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing: None,
             family: None,
             release_date: None,
@@ -2774,9 +2774,8 @@ mod tests {
         assert_eq!(models[0].description, "");
         assert_eq!(models[0].input_token_limit, None);
         assert_eq!(models[0].output_token_limit, None);
-        assert_eq!(models[0].generation_methods, vec!["generateContent"]);
+        assert!(models[0].supports_chat);
         assert_eq!(models[0].pricing, None);
-        assert!(models[0].supports_chat());
         // No modality on the wire: the live catalog answers vision.
         assert_eq!(models[0].supports_vision, None);
     }

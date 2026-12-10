@@ -529,7 +529,7 @@ async fn list_models_follows_pagination_and_strips_the_prefix() {
     assert_eq!(ids, ["gemini-3.7-flash", "gemini-3.8-flash"]);
     assert_eq!(models[0].display_name, "Gemini 3.7 Flash");
     assert_eq!(models[0].input_token_limit, Some(1_000_000));
-    assert!(models[0].supports_chat());
+    assert!(models[0].supports_chat);
     // ListModels carries no prices; the curated table is baked in.
     assert_eq!(models[0].pricing, model_pricing("gemini-3.7-flash"));
 }

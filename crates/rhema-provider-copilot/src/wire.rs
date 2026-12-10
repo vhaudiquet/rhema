@@ -100,7 +100,7 @@ pub fn normalize_models(page: &serde_json::Value) -> Vec<ModelCard> {
                 supports_vision: None,
                 // Every kept row is a chat model; which endpoint serves
                 // it is the provider's route, not a generation method.
-                generation_methods: vec!["generateContent".to_owned()],
+                supports_chat: true,
                 pricing: None,
                 family: None,
                 release_date: None,

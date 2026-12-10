@@ -132,7 +132,7 @@ pub fn normalize_models(page: WireModelsPage) -> Vec<ModelCard> {
                 input_token_limit: model.max_context_length,
                 output_token_limit: None,
                 supports_vision: capabilities.vision,
-                generation_methods: vec!["generateContent".to_owned()],
+                supports_chat: true,
                 pricing: crate::pricing::model_pricing(&id),
                 id,
                 family: None,
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(card.description, "A general-purpose multimodal model.");
         assert_eq!(card.input_token_limit, Some(1_048_576));
         assert_eq!(card.supports_vision, Some(true));
-        assert!(card.supports_chat());
+        assert!(card.supports_chat);
         assert_eq!(card.pricing.expect("priced").input_per_mtok, 0.70);
     }
 
@@ -404,7 +404,7 @@ mod tests {
         );
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].display_name, "Vibe Model");
-        assert!(cards[0].supports_chat());
+        assert!(cards[0].supports_chat);
     }
 
     #[test]
@@ -426,6 +426,6 @@ mod tests {
             .expect("parses"),
         );
         assert_eq!(cards.len(), 1);
-        assert!(cards[0].supports_chat());
+        assert!(cards[0].supports_chat);
     }
 }

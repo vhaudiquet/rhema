@@ -586,7 +586,7 @@ mod tests {
             input_token_limit: limit,
             output_token_limit: None,
             supports_vision: vision,
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing: input_per_mtok.map(|input| Pricing {
                 input_per_mtok: input,
                 output_per_mtok: 1.0,

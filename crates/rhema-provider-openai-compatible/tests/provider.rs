@@ -733,7 +733,7 @@ async fn list_models_maps_sparse_entries() {
     assert_eq!(models[0].id, "gpt-4o-mini");
     assert_eq!(models[0].display_name, "");
     assert_eq!(models[0].input_token_limit, None);
-    assert_eq!(models[0].generation_methods, vec!["generateContent"]);
+    assert!(models[0].supports_chat);
     assert_eq!(models[0].pricing, None);
     // Whatever metadata a generic server does carry comes through.
     assert_eq!(models[1].id, "local/qwen2.5-coder-7b");

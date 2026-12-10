@@ -23,7 +23,7 @@ fn model(provider: &'static str, id: &str) -> rhema::screens::CatalogModel {
             input_token_limit: None,
             output_token_limit: None,
             supports_vision: None,
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing: None,
             family: None,
             release_date: None,

@@ -169,7 +169,7 @@ impl From<WireModel> for ModelCard {
             input_token_limit: limit.input.or(limit.context),
             output_token_limit: limit.output,
             supports_vision,
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing,
             family: None,
             release_date: None,

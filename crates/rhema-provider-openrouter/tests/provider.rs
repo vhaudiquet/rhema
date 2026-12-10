@@ -655,7 +655,7 @@ async fn list_models_maps_entries_to_gemini_rows_with_per_mtok_pricing() {
     assert_eq!(models[0].display_name, "GPT-4o mini");
     assert_eq!(models[0].input_token_limit, Some(128_000));
     assert_eq!(models[0].output_token_limit, None);
-    assert_eq!(models[0].generation_methods, vec!["generateContent"]);
+    assert!(models[0].supports_chat);
     // Per-token strings scale by 1M: 0.0000015 USD/token = 1.5 USD/MTok.
     let pricing = models[0].pricing.expect("the entry is priced");
     assert_eq!(pricing.input_per_mtok, 1.5);

@@ -689,7 +689,7 @@ pub fn normalize_models(page: &serde_json::Value) -> Vec<ModelCard> {
                 output_token_limit: None,
                 // Every listed model is offered through chat completions.
                 supports_vision: None,
-                generation_methods: vec!["generateContent".to_owned()],
+                supports_chat: true,
                 // The generic listing carries no prices; adapters with a
                 // richer catalog map their own.
                 pricing: None,
@@ -2653,7 +2653,7 @@ mod tests {
         assert_eq!(models[0].display_name, "");
         assert_eq!(models[0].input_token_limit, None);
         assert_eq!(models[0].output_token_limit, None);
-        assert_eq!(models[0].generation_methods, vec!["generateContent"]);
+        assert!(models[0].supports_chat);
         assert_eq!(models[0].pricing, None);
         assert_eq!(models[1].id, "local-model");
         assert_eq!(models[1].display_name, "Local");
@@ -2670,7 +2670,7 @@ mod tests {
                 input_token_limit: None,
                 output_token_limit: None,
                 supports_vision: None,
-                generation_methods: vec!["generateContent".to_owned()],
+                supports_chat: true,
                 pricing: None,
                 family: None,
                 release_date: None,

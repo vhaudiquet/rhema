@@ -746,7 +746,7 @@ async fn list_models_follows_pagination_and_carries_the_auth_headers() {
         ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
     );
     assert_eq!(models[0].display_name, "Claude Sonnet 4.5");
-    assert!(models[0].supports_chat());
+    assert!(models[0].supports_chat);
 
     let received = server
         .received_requests()

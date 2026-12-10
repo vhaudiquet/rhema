@@ -46,9 +46,13 @@ pub struct ModelCard {
     /// fails server-side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
-    /// What the listing says the model can do; chat-capable rows carry
-    /// `generateContent`, the adapters' shared chat marker.
-    pub generation_methods: Vec<String>,
+    /// Whether the model can be driven as a chat model. Google derives
+    /// it from the listing's `supportedGenerationMethods`; every other
+    /// adapter's listing only returns chat models and sets it directly.
+    /// A row from before the field existed listed only chat models, so
+    /// the serde default is `true`.
+    #[serde(default = "chat_by_default")]
+    pub supports_chat: bool,
     /// The adapter's per-MTok price for the model, when known: the
     /// listing's own price when it carries one, else the adapter's
     /// curated knowledge.
@@ -64,14 +68,10 @@ pub struct ModelCard {
     pub release_date: Option<String>,
 }
 
-impl ModelCard {
-    /// Whether the model can be used for chat: the listing's methods
-    /// include the chat marker.
-    pub fn supports_chat(&self) -> bool {
-        self.generation_methods
-            .iter()
-            .any(|m| m == "generateContent")
-    }
+/// The serde default for [`ModelCard::supports_chat`]: an old payload
+/// came from a listing that only returned chat models.
+fn chat_by_default() -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -86,7 +86,7 @@ mod tests {
             input_token_limit: None,
             output_token_limit: None,
             supports_vision: None,
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing: None,
             family: None,
             release_date: None,
@@ -109,11 +109,13 @@ mod tests {
         assert!(json.contains("\"supports_vision\":true"), "{json}");
         assert_eq!(serde_json::from_str::<ModelCard>(&json).unwrap(), known);
 
-        // A payload from before the field existed loads as unknown.
+        // A payload from before the fields existed loads as unknown
+        // vision and chat-capable, the old marker meant chat.
         let legacy: ModelCard = serde_json::from_str(
             r#"{"id":"m","display_name":"m","description":"","generation_methods":[]}"#,
         )
         .unwrap();
         assert_eq!(legacy.supports_vision, None);
+        assert!(legacy.supports_chat);
     }
 }

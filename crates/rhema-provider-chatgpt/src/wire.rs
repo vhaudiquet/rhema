@@ -930,7 +930,7 @@ pub fn normalize_models(page: &Value) -> Vec<ModelCard> {
                 input_token_limit,
                 output_token_limit,
                 supports_vision,
-                generation_methods: vec!["generateContent".to_owned()],
+                supports_chat: true,
                 pricing: None,
                 family: None,
                 release_date: None,
@@ -1339,7 +1339,7 @@ mod tests {
         assert_eq!(models[0].id, "gpt-5.1-codex");
         assert_eq!(models[0].input_token_limit, Some(400_000));
         assert_eq!(models[0].supports_vision, Some(true));
-        assert!(models[0].supports_chat());
+        assert!(models[0].supports_chat);
         assert_eq!(models[0].pricing, None);
     }
 

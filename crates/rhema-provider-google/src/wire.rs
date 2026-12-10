@@ -1024,7 +1024,13 @@ impl From<WireModel> for ModelCard {
             input_token_limit: wire.input_token_limit,
             output_token_limit: wire.output_token_limit,
             supports_vision: None,
-            generation_methods: wire.supported_generation_methods,
+            // `generateContent` alone does not mean text chat (tts and
+            // image models expose it too), which is why `is_text` also
+            // filters by id.
+            supports_chat: wire
+                .supported_generation_methods
+                .iter()
+                .any(|method| method == "generateContent"),
             // ListModels carries no pricing; the provider step bakes the
             // curated table in.
             pricing: None,
@@ -2078,7 +2084,7 @@ mod tests {
         assert_eq!(model.display_name, "Gemini 3.8 Flash");
         assert_eq!(model.input_token_limit, Some(1_048_576));
         assert_eq!(model.output_token_limit, None);
-        assert!(model.supports_chat());
+        assert!(model.supports_chat);
         assert!(is_text(&model));
         // No modality on the wire: the live catalog answers vision.
         assert_eq!(model.supports_vision, None);
@@ -2092,10 +2098,7 @@ mod tests {
         .unwrap()
         .into();
         assert_eq!(tts.id, "gemini-3.8-flash-tts");
-        assert!(
-            tts.supports_chat(),
-            "tts models still expose generateContent"
-        );
+        assert!(tts.supports_chat, "tts models still expose generateContent");
         assert!(
             !is_text(&tts),
             "the id marker, not the method list, excludes speech models"

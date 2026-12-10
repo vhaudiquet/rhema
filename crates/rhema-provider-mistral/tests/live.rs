@@ -37,7 +37,7 @@ async fn live_mistral_lists_text_chat_models() {
         .await
         .expect("the live models call succeeds");
     assert!(
-        models.iter().any(|model| model.supports_chat()),
+        models.iter().any(|model| model.supports_chat),
         "expected at least one chat model, got {models:?}"
     );
 }

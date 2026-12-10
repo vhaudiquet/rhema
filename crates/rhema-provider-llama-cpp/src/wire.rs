@@ -74,7 +74,7 @@ impl From<LlamaModel> for ModelCard {
             output_token_limit: None,
             supports_vision: None,
             // Every listed model is offered through chat completions.
-            generation_methods: vec!["generateContent".to_owned()],
+            supports_chat: true,
             pricing: None,
             family: None,
             release_date: None,

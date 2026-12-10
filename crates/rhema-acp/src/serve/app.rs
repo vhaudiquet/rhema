@@ -235,7 +235,7 @@ impl App {
                             input_token_limit: Some(200_000),
                             output_token_limit: None,
                             supports_vision: None,
-                            generation_methods: vec!["generateContent".to_owned()],
+                            supports_chat: true,
                             pricing: Some(rhema_provider::Pricing {
                                 input_per_mtok: 1.0,
                                 output_per_mtok: 3.0,
