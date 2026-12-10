@@ -36,6 +36,7 @@ CRATES=(
   rhema-bash
   rhema-sandbox
   rhema-sandbox-local
+  rhema-sandbox-bwrap
   rhema-sandbox-http
   rhema-sandbox-ssh
   rhema-sandbox-docker
@@ -45,6 +46,9 @@ CRATES=(
   rhema-host-agent
   rhema-rsd
   rhema-memory
+  rhema-embedding
+  rhema-embedding-openai
+  rhema-memory-semantic
   rhema-identity
   rhema-cloud-agent
   rhema-provider-anthropic
