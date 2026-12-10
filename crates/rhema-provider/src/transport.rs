@@ -19,7 +19,12 @@ use async_trait::async_trait;
 use futures_core::Stream;
 
 /// One outgoing request.
-#[derive(Debug, Clone)]
+///
+/// `Debug` redacts header values that carry a credential (and prints the
+/// body's length, not its bytes): every provider type in this workspace
+/// redacts its key, and a transport or host that logs a request must not
+/// put it back in the log.
+#[derive(Clone)]
 pub struct HttpRequest {
     /// The HTTP method, uppercase (`GET`, `POST`).
     pub method: String,
@@ -34,6 +39,45 @@ pub struct HttpRequest {
     /// generation) send `None` and rely on the transport's stall guard,
     /// if it has one. A host without Rust-side timers ignores this.
     pub timeout: Option<Duration>,
+}
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &Headers(&self.headers))
+            .field("body", &self.body.as_ref().map(Vec::len))
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+/// The header list as `Debug` shows it: names verbatim, values of the
+/// ones that carry credentials replaced.
+struct Headers<'a>(&'a [(String, String)]);
+
+impl std::fmt::Debug for Headers<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut list = f.debug_list();
+        for (name, value) in self.0 {
+            if is_sensitive(name) {
+                list.entry(&(name.as_str(), "<redacted>"));
+            } else {
+                list.entry(&(name.as_str(), value.as_str()));
+            }
+        }
+        list.finish()
+    }
+}
+
+/// Whether a header's value is a credential: the auth schemes, cookies,
+/// and anything named as a key, token, or secret.
+fn is_sensitive(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["authorization", "cookie", "key", "token", "secret"]
+        .iter()
+        .any(|needle| name.contains(needle))
 }
 
 impl HttpRequest {
@@ -120,4 +164,28 @@ pub trait Transport: Send + Sync {
     /// byte stream. Implementations must not panic and must not retry:
     /// retry policy lives above this seam.
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_credentials_and_shows_no_body_bytes() {
+        let request = HttpRequest::new("POST", "https://example.test/v1/messages")
+            .with_header("Authorization", "Bearer sk-secret")
+            .with_header("x-api-key", "sk-also-secret")
+            .with_header("anthropic-version", "2023-06-01")
+            .with_json_body(&serde_json::json!({"prompt": "private text"}));
+
+        let shown = format!("{request:?}");
+
+        assert!(!shown.contains("sk-secret"), "{shown}");
+        assert!(!shown.contains("sk-also-secret"), "{shown}");
+        assert!(!shown.contains("private text"), "{shown}");
+        assert!(
+            shown.contains("2023-06-01"),
+            "a plain header stays: {shown}"
+        );
+    }
 }
