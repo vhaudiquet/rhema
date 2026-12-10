@@ -985,9 +985,14 @@ fn parts_of(message: &Message) -> Option<WireContent> {
             .iter()
             .filter_map(|content| match content {
                 Content::Text(text) => Some(WirePart::Text { text: text.clone() }),
-                Content::Image(image) => Some(WirePart::ImageUrl {
-                    image_url: WireImageUrl {
-                        url: format!("data:{};base64,{}", image.media_type.as_str(), image.data),
+                Content::Image(image) => Some(match image.base64() {
+                    Ok(data) => WirePart::ImageUrl {
+                        image_url: WireImageUrl {
+                            url: format!("data:{};base64,{data}", image.media_type.as_str()),
+                        },
+                    },
+                    Err(_) => WirePart::Text {
+                        text: image.unavailable_note(),
                     },
                 }),
                 // A user turn carries text and images; anything else
@@ -1050,9 +1055,14 @@ fn result_wire_messages(result: &ToolResult) -> Vec<WireMessage> {
             result.id
         ),
     }];
-    parts.extend(result.images.iter().map(|image| WirePart::ImageUrl {
-        image_url: WireImageUrl {
-            url: format!("data:{};base64,{}", image.media_type.as_str(), image.data),
+    parts.extend(result.images.iter().map(|image| match image.base64() {
+        Ok(data) => WirePart::ImageUrl {
+            image_url: WireImageUrl {
+                url: format!("data:{};base64,{data}", image.media_type.as_str()),
+            },
+        },
+        Err(_) => WirePart::Text {
+            text: image.unavailable_note(),
         },
     }));
     messages.push(WireMessage {

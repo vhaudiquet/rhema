@@ -9,6 +9,8 @@
 //!
 //! Layout:
 //! - [`message`]: `Role`, `Content`, `Message`, the `Image` block
+//! - [`blob`]: `BlobStore`, `BlobRef`, `BlobId`: image bytes a message
+//!   names but does not carry
 //! - [`session`]: the caller-owned, serializable `Session`
 //! - [`workspace`]: the checkout's directory conventions: `.rhema`
 //!   and the tiers under it
@@ -26,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod blob;
 pub mod engine;
 pub mod event;
 pub mod message;
@@ -43,6 +46,7 @@ pub mod workspace;
 // Re-exported so implementors of the async seams can apply #[async_trait]
 // without adding the crate themselves.
 pub use async_trait::async_trait;
+pub use blob::{BlobError, BlobId, BlobRef, BlobStore};
 pub use engine::{
     Agent, AgentBuilder, AgentError, CommitError, CommitHook, close_orphaned_calls,
     revive_dangling_calls, run_turn,

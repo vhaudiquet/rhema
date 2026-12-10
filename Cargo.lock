@@ -4480,6 +4480,7 @@ name = "rhema-core"
 version = "0.5.3"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "hegeltest",
  "serde",
  "serde_json",
@@ -4988,6 +4989,8 @@ dependencies = [
 name = "rhema-session-store-file"
 version = "0.5.3"
 dependencies = [
+ "base64 0.23.1",
+ "blake3",
  "rhema-config",
  "rhema-core",
  "rhema-session-store",

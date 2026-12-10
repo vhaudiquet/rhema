@@ -410,6 +410,13 @@ impl HostAgent {
         self.agent.set_commit_hook(hook);
     }
 
+    /// Sets the store image bytes externalize into at every checkpoint,
+    /// or clears it so images stay inline. The driver owns the session
+    /// file, so it owns the blob directory beside it.
+    pub fn set_blob_store(&mut self, store: Option<std::sync::Arc<dyn rhema_core::BlobStore>>) {
+        self.agent.set_blob_store(store);
+    }
+
     /// Replaces the approval hook the following turns install before
     /// stepping. The constructor already takes one; this is for a
     /// driver whose answer channel belongs to a single turn (the TUI

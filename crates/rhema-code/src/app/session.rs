@@ -123,6 +123,13 @@ impl App {
             // subscription, and the children's store move with it.
             if let Some(path) = self.session_file.clone() {
                 self.adopt_conversation(&path);
+                // The conversation now has a file: images staged from
+                // here on externalize beside it at the next checkpoint.
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.set_blob_store(Some(std::sync::Arc::new(
+                        rhema_session_store_file::DirBlobs::for_session(&path),
+                    )));
+                }
             }
         }
         self.checkpoint_target()

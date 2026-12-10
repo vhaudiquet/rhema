@@ -233,7 +233,7 @@ pub(crate) fn image_chip_label(image: &Image, index: usize) -> String {
         "▣{} {} {}",
         index + 1,
         media_type_label(image.media_type),
-        format_bytes(image.data.len() * 3 / 4)
+        format_bytes(image.byte_len() as usize)
     )
 }
 

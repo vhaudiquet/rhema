@@ -41,12 +41,26 @@ pub(crate) fn write_atomic(path: &Path, tag: &str, session: &Session) -> Result<
         rhema_config::privacy::private_dir(dir).map_err(io_error)?;
     }
 
+    let blobs = crate::blob::DirBlobs::for_session(path);
     let (temp, mut file) = create_temp(dir, tag)?;
-    if let Err(err) = write_stream(&mut file, session, &temp) {
+    // Images above the inline limit move into the blob directory while
+    // the session serializes, so the file that names them is written
+    // after every blob it names is durable.
+    let store: std::sync::Arc<dyn rhema_core::BlobStore> = std::sync::Arc::new(blobs.clone());
+    let written =
+        rhema_core::blob::with_store(Some(store), || write_stream(&mut file, session, &temp));
+    if let Err(err) = written {
         remove(&temp);
         return Err(err);
     }
     drop(file);
+    if let Err(source) = blobs.sync_dir() {
+        remove(&temp);
+        return Err(StoreError::Io {
+            path: blobs.dir().to_path_buf(),
+            source,
+        });
+    }
     if let Err(err) = fs::rename(&temp, path) {
         remove(&temp);
         return Err(StoreError::Io {

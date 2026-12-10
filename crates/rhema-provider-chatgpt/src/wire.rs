@@ -214,10 +214,13 @@ fn user_parts(message: &Message) -> Vec<Value> {
         .iter()
         .filter_map(|content| match content {
             Content::Text(text) => Some(json!({"type": "input_text", "text": text})),
-            Content::Image(image) => Some(json!({
-                "type": "input_image",
-                "image_url": image_url(image),
-            })),
+            Content::Image(image) => Some(match image.base64() {
+                Ok(data) => json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{};base64,{data}", image.media_type.as_str()),
+                }),
+                Err(_) => json!({"type": "input_text", "text": image.unavailable_note()}),
+            }),
             // A user turn carries text and images; anything else has
             // no item shape on this wire.
             _ => None,
@@ -239,9 +242,14 @@ fn tool_outputs(message: &Message) -> Vec<Value> {
                     if !result.content.is_empty() {
                         parts.push(json!({"type": "input_text", "text": result.content}));
                     }
-                    parts.extend(result.images.iter().map(
-                        |image| json!({"type": "input_image", "image_url": image_url(image)}),
-                    ));
+                    parts.extend(result.images.iter().map(|image| match image.base64()
+                    {
+                        Ok(data) => json!({
+                            "type": "input_image",
+                            "image_url": format!("data:{};base64,{data}", image.media_type.as_str()),
+                        }),
+                        Err(_) => json!({"type": "input_text", "text": image.unavailable_note()}),
+                    }));
                     Value::Array(parts)
                 };
                 Some(json!({
@@ -299,11 +307,6 @@ fn texts(message: &Message) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-/// The data URI an image rides.
-fn image_url(image: &rhema_core::Image) -> String {
-    format!("data:{};base64,{}", image.media_type.as_str(), image.data)
 }
 
 /// JSON-encoded arguments; `null` reads as an empty object.
@@ -1020,10 +1023,7 @@ mod tests {
             Message::text_with_images(
                 Role::User,
                 "look",
-                vec![Image {
-                    media_type: rhema_core::message::ImageMediaType::Png,
-                    data: "aGk=".into(),
-                }],
+                vec![Image::new(rhema_core::message::ImageMediaType::Png, "aGk=")],
             ),
             Message {
                 annotations: Default::default(),
@@ -1033,10 +1033,10 @@ mod tests {
                     content: "the file".into(),
                     is_error: false,
                     code: None,
-                    images: vec![Image {
-                        media_type: rhema_core::message::ImageMediaType::Jpeg,
-                        data: "aGk=".into(),
-                    }],
+                    images: vec![Image::new(
+                        rhema_core::message::ImageMediaType::Jpeg,
+                        "aGk=",
+                    )],
                 })],
             },
         ];

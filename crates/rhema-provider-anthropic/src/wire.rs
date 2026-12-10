@@ -407,13 +407,20 @@ fn tool_result_content(result: &rhema_core::tool::ToolResult) -> WireToolContent
     blocks.push(WireToolBlock::Text {
         text: result.content.clone(),
     });
-    blocks.extend(result.images.iter().map(|image| WireToolBlock::Image {
-        source: WireImageSource {
-            kind: "base64",
-            media_type: image.media_type.as_str().to_owned(),
-            data: image.data.to_string(),
-        },
-    }));
+    for image in &result.images {
+        blocks.push(match image.base64() {
+            Ok(data) => WireToolBlock::Image {
+                source: WireImageSource {
+                    kind: "base64",
+                    media_type: image.media_type.as_str().to_owned(),
+                    data: data.to_string(),
+                },
+            },
+            Err(_) => WireToolBlock::Text {
+                text: image.unavailable_note(),
+            },
+        });
+    }
     WireToolContent::Blocks(blocks)
 }
 
@@ -904,13 +911,19 @@ pub fn request_body_with(
                         text: text.clone(),
                         cache_control: None,
                     }),
-                    Content::Image(image) => Some(WireBlock::Image {
-                        source: WireImageSource {
-                            kind: "base64",
-                            media_type: image.media_type.as_str().to_owned(),
-                            data: image.data.to_string(),
+                    Content::Image(image) => Some(match image.base64() {
+                        Ok(data) => WireBlock::Image {
+                            source: WireImageSource {
+                                kind: "base64",
+                                media_type: image.media_type.as_str().to_owned(),
+                                data: data.to_string(),
+                            },
+                            cache_control: None,
                         },
-                        cache_control: None,
+                        Err(_) => WireBlock::Text {
+                            text: image.unavailable_note(),
+                            cache_control: None,
+                        },
                     }),
                     _ => None,
                 }));

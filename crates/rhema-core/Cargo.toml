@@ -18,6 +18,8 @@ serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 # Typed public errors
 thiserror = { workspace = true }
+# Inline image payloads: the bare base64 the wire expects
+base64 = "0.23"
 # Async traits stay object-safe (dyn ModelProvider, dyn ToolResolver)
 async-trait = { workspace = true }
 

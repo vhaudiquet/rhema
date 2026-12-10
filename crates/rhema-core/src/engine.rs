@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::blob::BlobStore;
 use crate::event::{Event, EventSink};
 use crate::message::{Content, Message, Role};
 use crate::output::{ModelOutput, Step, StopReason};
@@ -151,6 +152,7 @@ pub struct Agent {
     system: Option<String>,
     params: ChatParams,
     commit: Option<CommitHook>,
+    blobs: Option<Arc<dyn BlobStore>>,
     steps: u32,
 }
 
@@ -167,6 +169,7 @@ impl std::fmt::Debug for Agent {
             .field("system", &self.system)
             .field("params", &self.params)
             .field("commit", &self.commit.as_ref().map(|_| "<commit hook>"))
+            .field("blobs", &self.blobs.as_ref().map(|_| "<dyn BlobStore>"))
             .field("steps", &self.steps)
             .finish()
     }
@@ -206,9 +209,7 @@ impl Agent {
         // new input included, is committed before the request spends
         // tokens on it. A death mid-stream leaves a file the next start
         // resumes from, instead of a turn that never happened.
-        if let Some(commit) = &self.commit {
-            commit(session).map_err(AgentError::Commit)?;
-        }
+        self.checkpoint(session)?;
 
         let req = ModelRequest {
             system: self.system.clone(),
@@ -237,11 +238,9 @@ impl Agent {
         // answer the provider never finished, and the next loop turn
         // would ask the model to answer calls that are not there.
         if out.stop_reason == StopReason::ToolUse && !call_indices.is_empty() {
-            if let Some(commit) = &self.commit {
-                // Commit-before-execute: the intent is durable before the
-                // first side effect, or nothing runs.
-                commit(session).map_err(AgentError::Commit)?;
-            }
+            // Commit-before-execute: the intent is durable before the
+            // first side effect, or nothing runs.
+            self.checkpoint(session)?;
             for i in call_indices {
                 let Some(Content::ToolCall(call)) = out.message.content.get(i) else {
                     continue;
@@ -298,15 +297,35 @@ impl Agent {
         // durable before the step is announced complete. A plain step
         // lands here too, so a final answer that never touches a tool is
         // still checkpointed.
-        if let Some(commit) = &self.commit {
-            commit(session).map_err(AgentError::Commit)?;
-        }
+        self.checkpoint(session)?;
 
         events.emit(Event::StepEnd {
             usage: out.usage,
             stop_reason: &out.stop_reason,
         });
         Ok(Step { output: out })
+    }
+
+    /// The checkpoint every commit goes through: inline images above the
+    /// store's inline limit move into the blob store first, then the
+    /// driver's commit hook runs. One copy of a screenshot, ever: the
+    /// history holds the name from the next save on.
+    fn checkpoint(&self, session: &mut Session) -> Result<(), AgentError> {
+        if let Some(store) = &self.blobs {
+            crate::blob::externalize(&mut session.history, store);
+        }
+        match &self.commit {
+            Some(commit) => commit(session).map_err(AgentError::Commit),
+            None => Ok(()),
+        }
+    }
+
+    /// Sets the store images externalize into at every checkpoint.
+    ///
+    /// `None` keeps them inline: a driver with nowhere to put pixels (a
+    /// hosted agent with no filesystem) keeps the session self-contained.
+    pub fn set_blob_store(&mut self, store: Option<Arc<dyn BlobStore>>) {
+        self.blobs = store;
     }
 
     /// The default iteration cap of [`Agent::turn`]: a runaway-loop
@@ -405,6 +424,7 @@ pub struct AgentBuilder {
     model: Option<String>,
     params: Option<ChatParams>,
     commit: Option<CommitHook>,
+    blobs: Option<Arc<dyn BlobStore>>,
 }
 
 impl std::fmt::Debug for AgentBuilder {
@@ -424,6 +444,7 @@ impl std::fmt::Debug for AgentBuilder {
             .field("model", &self.model)
             .field("params", &self.params)
             .field("commit", &self.commit.as_ref().map(|_| "<commit hook>"))
+            .field("blobs", &self.blobs.as_ref().map(|_| "<dyn BlobStore>"))
             .finish()
     }
 }
@@ -464,6 +485,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Sets the store images externalize into at every checkpoint; see
+    /// [`Agent::set_blob_store`].
+    pub fn blob_store(mut self, store: Arc<dyn BlobStore>) -> Self {
+        self.blobs = Some(store);
+        self
+    }
+
     /// Sets the commit-before-execute hook (see [`CommitHook`]). Without
     /// one, a `ToolUse` step relies on the driver's post-round checkpoints
     /// alone, and a crash inside a tool call loses the record that the call
@@ -485,6 +513,7 @@ impl AgentBuilder {
             system: self.system,
             params,
             commit: self.commit,
+            blobs: self.blobs,
             steps: 0,
         })
     }

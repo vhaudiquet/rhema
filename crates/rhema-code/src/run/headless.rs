@@ -533,6 +533,11 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     // all.
     let save = args.save.clone();
     if let Some(path) = &save {
+        // The checkpoint's pixels live beside it, not in the history:
+        // the agent externalizes what a tool staged at each commit.
+        agent.set_blob_store(Some(std::sync::Arc::new(
+            rhema_session_store_file::DirBlobs::for_session(path),
+        )));
         // `PathStore` creates the parent `0700` on the first commit, so
         // `--save` into a fresh `.rhema/runs/` needs no setup step.
         let store = PathStore::new(path);

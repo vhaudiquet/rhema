@@ -105,7 +105,11 @@ impl FileStore {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(StoreError::Io { path, source }),
         };
-        serde_json::from_reader(BufReader::new(file))
+        let store = crate::blob::store_for(&path);
+        let parsed = rhema_core::blob::with_store(Some(store), || {
+            serde_json::from_reader(BufReader::new(file))
+        });
+        parsed
             .map(Some)
             .map_err(|source| match source.io_error_kind() {
                 Some(kind) => StoreError::Io {
@@ -122,7 +126,14 @@ impl FileStore {
 
 impl SessionStore for FileStore {
     fn load(&self, id: &SessionId) -> Result<Option<Session>, StoreError> {
-        self.read(id)
+        let mut session = self.read(id)?;
+        if let Some(session) = session.as_mut() {
+            // A blob the store lost costs the conversation its pixels,
+            // not its resume: the note is what the model and the log
+            // read from then on.
+            rhema_core::blob::degrade_missing_blobs(session);
+        }
+        Ok(session)
     }
 
     fn save(&self, id: &SessionId, session: &Session) -> Result<(), StoreError> {
@@ -131,6 +142,8 @@ impl SessionStore for FileStore {
     }
 
     fn delete(&self, id: &SessionId) -> Result<bool, StoreError> {
+        let blobs = crate::blob::DirBlobs::for_session(&self.path_for(id));
+        let _ = fs::remove_dir_all(blobs.dir());
         match fs::remove_file(self.path_for(id)) {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -187,11 +200,17 @@ impl SessionStore for FileStore {
                 .or_else(|| name_millis(&id))
                 .unwrap_or(0);
             // A body that does not parse still lists; the resume
-            // reports the corruption.
-            let prompt = fs::read_to_string(&path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Session>(&raw).ok())
-                .and_then(|session| opening_prompt(&session));
+            // reports the corruption. The parse streams, and the
+            // session's own store is installed, so listing an old
+            // session migrates its pixels the same way a resume does
+            // instead of holding them whole on the way to one prompt.
+            let store = crate::blob::store_for(&path);
+            let prompt = File::open(&path).ok().and_then(|file| {
+                rhema_core::blob::with_store(Some(store), || {
+                    serde_json::from_reader::<_, Session>(BufReader::new(file)).ok()
+                })
+            });
+            let prompt = prompt.and_then(|session| opening_prompt(&session));
             out.push(Meta {
                 id,
                 saved_at,

@@ -17,8 +17,12 @@ rhema-core = { path = "../rhema-core", version = "0.5.3" }
 rhema-config = { path = "../rhema-config", version = "0.5.3" }
 # The body is the bare Session JSON, written streaming
 serde_json = { workspace = true }
+# A blob's name is the digest of its contents
+blake3 = { workspace = true }
 
 [dev-dependencies]
+# The tests build image payloads the way a producer does
+base64 = "0.23"
 # The replayable contract suite
 rhema-session-store = { path = "../rhema-session-store", version = "0.5.3", features = ["store-contract"] }
 tempfile = "3"

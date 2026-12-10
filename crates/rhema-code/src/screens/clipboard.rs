@@ -208,12 +208,12 @@ mod tests {
         let (bytes, image) = encode_png(1, 1, vec![255, 0, 0, 255]).unwrap();
         assert_eq!(image.media_type, rhema_core::ImageMediaType::Png);
         assert!(
-            !image.data.contains("data:"),
+            !image.inline_data().unwrap().contains("data:"),
             "bare base64, no data: prefix: {}",
-            image.data
+            image.inline_data().unwrap()
         );
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(image.data.as_bytes())
+            .decode(image.inline_data().unwrap().as_bytes())
             .unwrap();
         // The encoding is real PNG, by the same magic-byte rule a
         // block's media_type answers to.

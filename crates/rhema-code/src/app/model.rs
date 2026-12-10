@@ -1056,7 +1056,14 @@ impl App {
             &self.jobs_tag,
         );
         agent_config.supports_vision = supports_vision;
-        let agent = HostAgent::from_session(agent_config, session)?;
+        let mut agent = HostAgent::from_session(agent_config, session)?;
+        // Pixels leave the history at the next checkpoint and live
+        // beside the session file instead: a long run's memory is its
+        // transcript, not its screenshots.
+        agent.set_blob_store(self.session_file.as_deref().map(|path| {
+            std::sync::Arc::new(rhema_session_store_file::DirBlobs::for_session(path))
+                as std::sync::Arc<dyn rhema_core::BlobStore>
+        }));
         self.applied_vision = supports_vision == Some(false);
         Ok((agent, subagents, missing))
     }

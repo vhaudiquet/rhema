@@ -557,21 +557,33 @@ pub fn request_body_with(
                     // only, and Gemini takes `inlineData` on a user turn,
                     // the shape a pasted image already rides.
                     for image in &result.images {
-                        parts.push(WirePart {
-                            inline_data: Some(WireInlineData {
-                                mime_type: image.media_type.as_str().to_owned(),
-                                data: image.data.to_string(),
-                            }),
-                            ..WirePart::default()
+                        parts.push(match image.base64() {
+                            Ok(data) => WirePart {
+                                inline_data: Some(WireInlineData {
+                                    mime_type: image.media_type.as_str().to_owned(),
+                                    data: data.to_string(),
+                                }),
+                                ..WirePart::default()
+                            },
+                            Err(_) => WirePart {
+                                text: Some(image.unavailable_note()),
+                                ..WirePart::default()
+                            },
                         });
                     }
                 }
-                Content::Image(image) => parts.push(WirePart {
-                    inline_data: Some(WireInlineData {
-                        mime_type: image.media_type.as_str().to_owned(),
-                        data: image.data.to_string(),
-                    }),
-                    ..WirePart::default()
+                Content::Image(image) => parts.push(match image.base64() {
+                    Ok(data) => WirePart {
+                        inline_data: Some(WireInlineData {
+                            mime_type: image.media_type.as_str().to_owned(),
+                            data: data.to_string(),
+                        }),
+                        ..WirePart::default()
+                    },
+                    Err(_) => WirePart {
+                        text: Some(image.unavailable_note()),
+                        ..WirePart::default()
+                    },
                 }),
                 // A kind with no Gemini shape is left off the turn: the
                 // same drop the adapter makes for a block it cannot map.

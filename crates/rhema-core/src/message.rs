@@ -6,9 +6,12 @@
 //! containing them (SPEC.md §6).
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::blob::{BlobError, BlobRef};
 
 use crate::tool::{ToolCall, ToolResult};
 
@@ -172,23 +175,33 @@ impl ImageMediaType {
     }
 }
 
-/// An image carried inline in a message.
+/// An image a message carries.
 ///
 /// `data` is the base64 encoding of the file bytes: no `data:` prefix, no
-/// MIME header, no newlines. Core only carries the encoding, frontends
-/// produce it and provider adapters shape it for their wire format, so the
-/// block round-trips through session checkpoints byte-for-byte.
+/// MIME header, no newlines. Provider adapters shape it for their wire
+/// format, so the block round-trips through session checkpoints.
 ///
-/// The bytes are shared, not copied: a session holds every screenshot it
-/// ever sent, a request clones the history, and the transcript mirror keeps
-/// its own log, so a `String` here cost a megabyte per copy per screenshot.
-/// Clone hands out another handle to the same bytes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The bytes may live in the message or in a [`BlobStore`]: an image
+/// under [`INLINE_LIMIT`](crate::blob::INLINE_LIMIT) decoded bytes stays
+/// inline, a screenshot moves to the store and the message keeps a
+/// [`BlobRef`]. Either way a clone hands out another handle, never
+/// another copy of the pixels: a session holds every screenshot it ever
+/// sent and every clone of a message would otherwise carry a megabyte
+/// each.
+#[derive(Clone)]
 pub struct Image {
     /// The format of the decoded bytes.
     pub media_type: ImageMediaType,
-    /// Base64-encoded file bytes: no `data:` prefix, no newlines.
-    pub data: Arc<str>,
+    data: ImageData,
+}
+
+/// Where an image's bytes are.
+#[derive(Clone)]
+enum ImageData {
+    /// Carried in the message, base64 text.
+    Inline(Arc<str>),
+    /// Held by a store, named by the message.
+    Blob(Arc<BlobRef>),
 }
 
 impl Image {
@@ -196,8 +209,117 @@ impl Image {
     pub fn new(media_type: ImageMediaType, data: impl Into<Arc<str>>) -> Self {
         Self {
             media_type,
-            data: data.into(),
+            data: ImageData::Inline(data.into()),
         }
+    }
+
+    /// An image whose bytes a store holds.
+    pub fn from_blob(media_type: ImageMediaType, blob: BlobRef) -> Self {
+        Self {
+            media_type,
+            data: ImageData::Blob(Arc::new(blob)),
+        }
+    }
+
+    /// Whether the bytes live in a store rather than in the message.
+    pub fn is_blob(&self) -> bool {
+        matches!(self.data, ImageData::Blob(_))
+    }
+
+    /// The inline base64 text, when the bytes ride in the message.
+    pub fn inline_data(&self) -> Option<&str> {
+        match &self.data {
+            ImageData::Inline(text) => Some(text),
+            ImageData::Blob(_) => None,
+        }
+    }
+
+    /// The handle on the stored bytes, when the image is stored.
+    pub fn blob(&self) -> Option<&BlobRef> {
+        match &self.data {
+            ImageData::Blob(blob) => Some(blob),
+            ImageData::Inline(_) => None,
+        }
+    }
+
+    /// The decoded length, read from the base64 length for an inline
+    /// image and from the ref for a stored one.
+    pub fn byte_len(&self) -> u64 {
+        match &self.data {
+            ImageData::Inline(text) => crate::blob::decoded_len(text),
+            ImageData::Blob(blob) => blob.byte_len(),
+        }
+    }
+
+    /// Whether the image's bytes are reachable: always, inline; for a
+    /// stored image, whether the store still has them.
+    pub fn is_available(&self) -> bool {
+        match &self.data {
+            ImageData::Inline(_) => true,
+            ImageData::Blob(blob) => blob.contains(),
+        }
+    }
+
+    /// The decoded bytes: decode the inline text, or read the store.
+    pub fn read_bytes(&self) -> Result<Arc<[u8]>, BlobError> {
+        match &self.data {
+            ImageData::Inline(text) => {
+                crate::blob::decode(text).map(|bytes| Arc::from(bytes.into_boxed_slice()))
+            }
+            ImageData::Blob(blob) => blob.read(),
+        }
+    }
+
+    /// What an adapter sends in place of an image whose bytes the store
+    /// cannot produce: a note naming the loss, so the turn keeps its
+    /// shape and the model knows the picture is gone.
+    pub fn unavailable_note(&self) -> String {
+        crate::blob::missing_note(self.media_type)
+    }
+
+    /// The bare base64 the wire wants: the inline text as it stands, or
+    /// the stored bytes encoded here, so only images a request actually
+    /// sends pay the encoding.
+    pub fn base64(&self) -> Result<Arc<str>, BlobError> {
+        match &self.data {
+            ImageData::Inline(text) => Ok(Arc::clone(text)),
+            ImageData::Blob(blob) => Ok(Arc::from(crate::blob::encode(&blob.read()?))),
+        }
+    }
+}
+
+impl fmt::Debug for Image {
+    /// Never prints the payload: a log line naming an image should not
+    /// carry a megabyte of base64.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Image")
+            .field("media_type", &self.media_type)
+            .field("bytes", &self.byte_len())
+            .field("stored", &self.is_blob())
+            .finish()
+    }
+}
+
+impl PartialEq for Image {
+    fn eq(&self, other: &Self) -> bool {
+        self.media_type == other.media_type
+            && match (&self.data, &other.data) {
+                (ImageData::Inline(a), ImageData::Inline(b)) => a == b,
+                (ImageData::Blob(a), ImageData::Blob(b)) => a == b,
+                _ => false,
+            }
+    }
+}
+
+impl Serialize for Image {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::blob::serialize_image(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Image {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::blob::deserialize_image(deserializer)
     }
 }
 

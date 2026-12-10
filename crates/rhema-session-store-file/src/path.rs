@@ -44,8 +44,17 @@ impl PathStore {
                 });
             }
         };
-        serde_json::from_reader(BufReader::new(file))
-            .map(Some)
+        let store = crate::blob::store_for(&self.path);
+        let parsed = rhema_core::blob::with_store(Some(store), || {
+            serde_json::from_reader(BufReader::new(file))
+        });
+        parsed
+            .map(|mut session: Session| {
+                // A blob the store lost costs the conversation its
+                // pixels, not its resume: a note stands in from here on.
+                rhema_core::blob::degrade_missing_blobs(&mut session);
+                Some(session)
+            })
             .map_err(|err| match err.io_error_kind() {
                 Some(kind) => StoreError::Io {
                     path: self.path.clone(),

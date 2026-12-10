@@ -352,12 +352,13 @@ fn push_message_item(input: &mut Vec<WireInputItem>, message: &Message) {
                 .iter()
                 .filter_map(|content| match content {
                     Content::Text(text) => Some(WireContentPart::InputText { text: text.clone() }),
-                    Content::Image(image) => Some(WireContentPart::InputImage {
-                        image_url: format!(
-                            "data:{};base64,{}",
-                            image.media_type.as_str(),
-                            image.data
-                        ),
+                    Content::Image(image) => Some(match image.base64() {
+                        Ok(data) => WireContentPart::InputImage {
+                            image_url: format!("data:{};base64,{data}", image.media_type.as_str()),
+                        },
+                        Err(_) => WireContentPart::InputText {
+                            text: image.unavailable_note(),
+                        },
                     }),
                     _ => None,
                 })
@@ -391,18 +392,14 @@ fn push_result_items(input: &mut Vec<WireInputItem>, message: &Message) {
             let mut parts = vec![WireContentPart::InputText {
                 text: result.content.clone(),
             }];
-            parts.extend(
-                result
-                    .images
-                    .iter()
-                    .map(|image| WireContentPart::InputImage {
-                        image_url: format!(
-                            "data:{};base64,{}",
-                            image.media_type.as_str(),
-                            image.data
-                        ),
-                    }),
-            );
+            parts.extend(result.images.iter().map(|image| match image.base64() {
+                Ok(data) => WireContentPart::InputImage {
+                    image_url: format!("data:{};base64,{data}", image.media_type.as_str()),
+                },
+                Err(_) => WireContentPart::InputText {
+                    text: image.unavailable_note(),
+                },
+            }));
             WireItemContent::Parts(parts)
         };
         input.push(WireInputItem::FunctionCallOutput(

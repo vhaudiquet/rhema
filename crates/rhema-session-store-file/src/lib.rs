@@ -24,11 +24,13 @@
 
 #![forbid(unsafe_code)]
 
+mod blob;
 mod file;
 mod layout;
 mod path;
 mod write;
 
+pub use blob::{DirBlobs, blob_dir_for};
 pub use file::FileStore;
 pub use layout::{decode_workspace, encode_workspace};
 pub use path::PathStore;

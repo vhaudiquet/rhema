@@ -3132,7 +3132,7 @@ mod scroll_tests {
             .collect();
         // The chip names format and size; the payload itself never
         // shows.
-        assert!(screen.contains("what is this? ▣1 PNG 6 B"), "{screen}");
+        assert!(screen.contains("what is this? ▣1 PNG 5 B"), "{screen}");
         assert!(!screen.contains("aGVsbG8="), "{screen}");
     }
 
@@ -3151,7 +3151,7 @@ mod scroll_tests {
             .iter()
             .map(|span| span.content.to_string())
             .collect();
-        assert_eq!(rendered, "❯ before ▣1 PNG 6 B  after");
+        assert_eq!(rendered, "❯ before ▣1 PNG 5 B  after");
         // The cursor crosses the twelve-cell chip in one step: on its
         // first cell, then past it on the following character.
         assert_eq!(cursor_at_rows(&rows, 6), Some((0, 6)));
@@ -3172,10 +3172,11 @@ mod scroll_tests {
             (rhema_core::ImageMediaType::Webp, "WEBP"),
         ] {
             let image = rhema_core::Image::new(media_type, "aGVsbG8=");
-            assert_eq!(image_chip_label(&image, 0), format!("▣1 {tag} 6 B"));
+            assert_eq!(image_chip_label(&image, 0), format!("▣1 {tag} 5 B"));
         }
         // The size reads the decoded bytes, not the base64 length: a
-        // 16800-character payload is 12600 bytes.
+        // 16800-character payload is 12600 bytes, and the padding of
+        // `aGVsbG8=` is not counted as data.
         let image = rhema_core::Image::new(rhema_core::ImageMediaType::Jpeg, "a".repeat(16_800));
         assert_eq!(image_chip_label(&image, 2), "▣3 JPEG 12.3 KB");
     }
