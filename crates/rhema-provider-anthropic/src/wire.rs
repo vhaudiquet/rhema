@@ -1467,7 +1467,10 @@ fn merge_usage(usage: &mut Usage, inputs: &mut InputComponents, wire: &WireUsage
     // whole prompt, cached the part of it served from cache. A prompt
     // fully served from cache reports its whole size, never just the
     // new tokens.
-    usage.input_tokens = inputs.input_tokens + inputs.cache_writes + inputs.cache_reads;
+    usage.input_tokens = inputs
+        .input_tokens
+        .saturating_add(inputs.cache_writes)
+        .saturating_add(inputs.cache_reads);
     usage.cached_input_tokens = inputs.cache_reads;
 }
 
