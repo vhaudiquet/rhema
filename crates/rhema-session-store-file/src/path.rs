@@ -1,7 +1,6 @@
 //! [`PathStore`]: one explicit file, the `--save`/`--resume` shape.
 
-use std::fs::File;
-use std::io::{self, BufReader};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rhema_core::Session;
@@ -34,8 +33,11 @@ impl PathStore {
     /// The session at [`Self::path`]; `None` when the file is missing.
     /// A file that does not parse is an error: a resume surfaces it.
     pub fn load(&self) -> Result<Option<Session>, StoreError> {
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
+        // Read whole, parse from the slice: serde_json's streaming
+        // reader walks the document a byte at a time, several times
+        // slower, and this is the path every resume takes.
+        let raw = match std::fs::read(&self.path) {
+            Ok(raw) => raw,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => {
                 return Err(StoreError::Io {
@@ -45,9 +47,7 @@ impl PathStore {
             }
         };
         let store = crate::blob::store_for(&self.path);
-        let parsed = rhema_core::blob::with_store(Some(store), || {
-            serde_json::from_reader(BufReader::new(file))
-        });
+        let parsed = rhema_core::blob::with_store(Some(store), || serde_json::from_slice(&raw));
         parsed
             .map(|mut session: Session| {
                 // A blob the store lost costs the conversation its

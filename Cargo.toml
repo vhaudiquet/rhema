@@ -67,6 +67,15 @@ agent-client-protocol = { version = "5.6", features = ["unstable_end_turn_token_
 strip = "symbols"
 codegen-units = 1
 
+# Dependencies are optimized in dev builds; this workspace's crates are
+# not. Parsing a session, hashing a blob, and decoding base64 are the hot
+# paths of a resume, and a debug-built `serde_json` reads a large session
+# file roughly an order of magnitude slower than an optimized one. Our
+# own crates keep opt-level 0, so incremental rebuilds stay quick; the
+# dependencies compile once, optimized, and rarely again.
+[profile.dev.package."*"]
+opt-level = 2
+
 # Vendored crossterm with the key patches the TUI leans on (see
 # vendor/README.md for provenance and refresh; delete this section to
 # return to the crates.io release):

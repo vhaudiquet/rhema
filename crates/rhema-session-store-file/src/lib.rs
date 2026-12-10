@@ -26,6 +26,7 @@
 
 mod blob;
 mod file;
+mod index;
 mod layout;
 mod path;
 mod write;

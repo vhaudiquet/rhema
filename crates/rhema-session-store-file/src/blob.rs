@@ -133,6 +133,43 @@ impl BlobStore for DirBlobs {
     }
 }
 
+/// Forwards to a store and counts the images that left a message, so a
+/// caller can tell a file that still carries its base64 from one that
+/// is already compacted.
+pub(crate) struct Counting {
+    inner: Arc<dyn BlobStore>,
+    puts: AtomicU64,
+}
+
+impl Counting {
+    pub(crate) fn new(inner: Arc<dyn BlobStore>) -> Self {
+        Self {
+            inner,
+            puts: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether anything was written: the parse moved images out.
+    pub(crate) fn wrote(&self) -> bool {
+        self.puts.load(Ordering::Relaxed) > 0
+    }
+}
+
+impl BlobStore for Counting {
+    fn read(&self, id: &BlobId, len: u64) -> Result<Arc<[u8]>, BlobError> {
+        self.inner.read(id, len)
+    }
+
+    fn contains(&self, id: &BlobId, len: u64) -> bool {
+        self.inner.contains(id, len)
+    }
+
+    fn put(&self, bytes: &[u8], media: ImageMediaType) -> Result<(BlobId, u64), BlobError> {
+        self.puts.fetch_add(1, Ordering::Relaxed);
+        self.inner.put(bytes, media)
+    }
+}
+
 /// The blob store of a session file, for installing around a parse or a
 /// write.
 pub(crate) fn store_for(session_path: &Path) -> Arc<dyn BlobStore> {

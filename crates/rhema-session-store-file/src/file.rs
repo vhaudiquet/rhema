@@ -1,7 +1,7 @@
 //! [`FileStore`]: the managed layout, one bare-JSON session per file.
 
-use std::fs::{self, File};
-use std::io::{self, BufReader};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -94,21 +94,20 @@ impl FileStore {
 
     /// Reads and parses one record; the shared body of [`Self::load`].
     ///
-    /// The parse streams off the file instead of reading it whole: a
-    /// screenshot-heavy session is hundreds of megabytes, and the raw
-    /// document would sit beside the parsed one for the length of the
-    /// parse.
+    /// The file is read whole and parsed from the slice. serde_json's
+    /// streaming reader walks the document a byte at a time and costs
+    /// several times the time of its slice reader on the same bytes,
+    /// and every resume pays it; the buffer is one allocation the size
+    /// of the file, dropped when the parse returns.
     fn read(&self, id: &SessionId) -> Result<Option<Session>, StoreError> {
         let path = self.path_for(id);
-        let file = match File::open(&path) {
-            Ok(file) => file,
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(StoreError::Io { path, source }),
         };
         let store = crate::blob::store_for(&path);
-        let parsed = rhema_core::blob::with_store(Some(store), || {
-            serde_json::from_reader(BufReader::new(file))
-        });
+        let parsed = rhema_core::blob::with_store(Some(store), || serde_json::from_slice(&raw));
         parsed
             .map(Some)
             .map_err(|source| match source.io_error_kind() {
@@ -138,14 +137,29 @@ impl SessionStore for FileStore {
 
     fn save(&self, id: &SessionId, session: &Session) -> Result<(), StoreError> {
         self.ensure_dir()?;
-        write_atomic(&self.path_for(id), id.as_str(), session)
+        let path = self.path_for(id);
+        write_atomic(&path, id.as_str(), session)?;
+        // The picker's row for this session is known here: recording it
+        // now is what keeps the next listing from parsing the file.
+        let mut index = crate::index::read(&self.dir);
+        if let Some(entry) = entry_for(&path, session) {
+            index.put(id.as_str(), entry);
+            crate::index::write(&self.dir, &index);
+        }
+        Ok(())
     }
 
     fn delete(&self, id: &SessionId) -> Result<bool, StoreError> {
-        let blobs = crate::blob::DirBlobs::for_session(&self.path_for(id));
+        let path = self.path_for(id);
+        let blobs = crate::blob::DirBlobs::for_session(&path);
         let _ = fs::remove_dir_all(blobs.dir());
-        match fs::remove_file(self.path_for(id)) {
-            Ok(()) => Ok(true),
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                let mut index = crate::index::read(&self.dir);
+                index.remove(id.as_str());
+                crate::index::write(&self.dir, &index);
+                Ok(true)
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(source) => Err(StoreError::Io {
                 path: self.path_for(id),
@@ -166,6 +180,8 @@ impl SessionStore for FileStore {
             }
         };
         let mut out = Vec::new();
+        let mut index = crate::index::read(&self.dir);
+        let mut fresh = false;
         for entry in entries {
             let Ok(entry) = entry else {
                 continue;
@@ -199,28 +215,93 @@ impl SessionStore for FileStore {
                 .and_then(millis)
                 .or_else(|| name_millis(&id))
                 .unwrap_or(0);
-            // A body that does not parse still lists; the resume
-            // reports the corruption. The parse streams, and the
-            // session's own store is installed, so listing an old
-            // session migrates its pixels the same way a resume does
-            // instead of holding them whole on the way to one prompt.
-            let store = crate::blob::store_for(&path);
-            let prompt = File::open(&path).ok().and_then(|file| {
-                rhema_core::blob::with_store(Some(store), || {
-                    serde_json::from_reader::<_, Session>(BufReader::new(file)).ok()
-                })
-            });
-            let prompt = prompt.and_then(|session| opening_prompt(&session));
+            // The index answers for a file it saw at this exact size and
+            // mtime; anything else is parsed, and the parse is the one
+            // chance to compact a session written before blobs existed,
+            // so a legacy 679 MB file costs this listing once, not every
+            // listing.
+            let (bytes, saved_at, prompt) = match index.get(id.as_str(), metadata.len(), saved_at) {
+                Some(entry) => (entry.bytes, entry.saved_at, entry.prompt.clone()),
+                None => {
+                    let (bytes, saved_at, prompt) = parse_for_listing(&path, saved_at);
+                    let entry = crate::index::Entry {
+                        bytes,
+                        saved_at,
+                        prompt: prompt.clone(),
+                    };
+                    index.put(id.as_str(), entry);
+                    fresh = true;
+                    (bytes, saved_at, prompt)
+                }
+            };
             out.push(Meta {
                 id,
                 saved_at,
-                bytes: metadata.len(),
+                bytes,
                 opening_prompt: prompt,
             });
+        }
+        if fresh {
+            crate::index::write(&self.dir, &index);
         }
         out.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then_with(|| a.id.cmp(&b.id)));
         Ok(out)
     }
+}
+
+/// The index entry for the file at `path`, just written from `session`.
+fn entry_for(path: &Path, session: &Session) -> Option<crate::index::Entry> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(crate::index::Entry {
+        bytes: metadata.len(),
+        saved_at: metadata
+            .modified()
+            .ok()
+            .and_then(millis)
+            .unwrap_or_else(now_millis),
+        prompt: opening_prompt(session),
+    })
+}
+
+/// Parses the session at `path` for the one fact a listing shows.
+///
+/// The session's own store is installed, so the parse migrates a legacy
+/// file's pixels the same way a resume does; when it did, the compacted
+/// form replaces the file, and the returned facts describe the new one.
+/// A body that does not parse still lists, with no prompt: the resume
+/// reports the corruption.
+fn parse_for_listing(path: &Path, fallback_saved_at: u64) -> (u64, u64, Option<String>) {
+    let Some(session) = read_for_listing(path) else {
+        let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        return (bytes, fallback_saved_at, None);
+    };
+    let moved = session.1;
+    let prompt = opening_prompt(&session.0);
+    if moved {
+        let tag = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "session".to_owned());
+        let _ = write_atomic(path, &tag, &session.0);
+    }
+    let metadata = fs::metadata(path).ok();
+    let bytes = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
+    let saved_at = metadata
+        .and_then(|meta| meta.modified().ok())
+        .and_then(millis)
+        .unwrap_or(fallback_saved_at);
+    (bytes, saved_at, prompt)
+}
+
+/// The session at `path` and whether the parse had to move images out of
+/// it.
+fn read_for_listing(path: &Path) -> Option<(Session, bool)> {
+    let raw = fs::read(path).ok()?;
+    let counting = std::sync::Arc::new(crate::blob::Counting::new(crate::blob::store_for(path)));
+    let store: std::sync::Arc<dyn rhema_core::BlobStore> = counting.clone();
+    let session =
+        rhema_core::blob::with_store(Some(store), || serde_json::from_slice::<Session>(&raw).ok())?;
+    Some((session, counting.wrote()))
 }
 
 /// Milliseconds since the epoch; a clock before it reads as 0.

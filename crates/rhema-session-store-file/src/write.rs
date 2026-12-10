@@ -92,12 +92,20 @@ fn create_temp(dir: &Path, tag: &str) -> Result<(PathBuf, File), StoreError> {
 
 /// Serializes straight into the file, no intermediate string, then
 /// reaches the durability point before the caller renames.
+///
+/// The writer is buffered because serde_json's writer emits per token,
+/// whitespace included: unbuffered, a multi-megabyte session costs
+/// hundreds of thousands of `write` calls, more than the serialization
+/// itself and more than the fsync.
 fn write_stream(file: &mut File, session: &Session, temp: &Path) -> Result<(), StoreError> {
-    serde_json::to_writer_pretty(&mut *file, session).map_err(|err| serialize_error(temp, err))?;
-    file.flush().map_err(|source| StoreError::Io {
+    let mut buffered = io::BufWriter::with_capacity(1 << 20, &mut *file);
+    serde_json::to_writer_pretty(&mut buffered, session)
+        .map_err(|err| serialize_error(temp, err))?;
+    buffered.flush().map_err(|source| StoreError::Io {
         path: temp.to_path_buf(),
         source,
     })?;
+    drop(buffered);
     file.sync_all().map_err(|source| StoreError::Io {
         path: temp.to_path_buf(),
         source,

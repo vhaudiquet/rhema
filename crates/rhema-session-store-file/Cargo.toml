@@ -17,6 +17,8 @@ rhema-core = { path = "../rhema-core", version = "0.5.3" }
 rhema-config = { path = "../rhema-config", version = "0.5.3" }
 # The body is the bare Session JSON, written streaming
 serde_json = { workspace = true }
+# The picker's index beside the files
+serde = { workspace = true }
 # A blob's name is the digest of its contents
 blake3 = { workspace = true }
 
