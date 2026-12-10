@@ -225,9 +225,9 @@ impl fmt::Debug for ProviderInstance {
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct WebSearchInstance {
     /// Which adapter serves this instance: `brave`, `exa`, `tavily`,
-    /// or `opencode`. Stored as given, unknown spellings are the
-    /// consumer's to resolve or reject (the registry does, at use
-    /// time, not load time).
+    /// `opencode`, or `searxng`. Stored as given, unknown spellings
+    /// are the consumer's to resolve or reject (the registry does, at
+    /// use time, not load time).
     pub provider: String,
     /// The API key, when the secret store does not hold it. Environment
     /// variables still win at use time.
@@ -239,6 +239,11 @@ pub struct WebSearchInstance {
     /// [`crate::settings::Settings::migrate_secrets`]; a literal `api_key` and a live
     /// `secret_ref` never hold the same key at rest.
     pub secret_ref: Option<String>,
+    /// The instance's base URL: a SearXNG deployment's address. Unset
+    /// means the environment's [`SEARXNG_URL`](crate::SEARXNG_URL_ENV)
+    /// for the `searxng` kind, and nothing for the vendors, which have
+    /// no URL to override.
+    pub base_url: Option<String>,
 }
 
 impl fmt::Debug for WebSearchInstance {
@@ -247,6 +252,7 @@ impl fmt::Debug for WebSearchInstance {
             .field("provider", &self.provider)
             .field("api_key", &redacted(&self.api_key))
             .field("secret_ref", &self.secret_ref)
+            .field("base_url", &self.base_url)
             .finish()
     }
 }
@@ -262,6 +268,26 @@ impl WebSearchInstance {
             websearch_env_names(&self.provider),
             stored_websearch_key(self, secrets),
         )
+    }
+
+    /// The base URL this instance serves: the stored value, else
+    /// [`SEARXNG_URL_ENV`](crate::SEARXNG_URL_ENV) for the `searxng`
+    /// kind. `None` for the vendors and for an unconfigured searxng.
+    pub fn base_url(&self) -> Option<String> {
+        let stored = self
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned);
+        if stored.is_some() {
+            return stored;
+        }
+        (self.provider == "searxng")
+            .then(|| std::env::var(SEARXNG_URL_ENV).ok())
+            .flatten()
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
     }
 }
 
@@ -292,6 +318,9 @@ fn stored_websearch_key(
 /// same tiers as the key so a CI machine sets one pair of variables
 /// and nothing else (`specs/rhema-decision.md` §3).
 pub const CLOUDFLARE_ACCOUNT_ENV: &str = "CLOUDFLARE_ACCOUNT_ID";
+/// The SearXNG instance URL, for a `searxng` web search instance with
+/// no stored `base_url`.
+pub const SEARXNG_URL_ENV: &str = "SEARXNG_URL";
 
 /// One decision model instance: which vendor, which of its models,
 /// and the key, the [`ProviderInstance`] twin with the two fields the

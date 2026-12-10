@@ -28,6 +28,7 @@ pub(crate) fn websearch_instance(provider: &str) -> WebSearchInstance {
         provider: provider.into(),
         api_key: None,
         secret_ref: None,
+        base_url: None,
     }
 }
 

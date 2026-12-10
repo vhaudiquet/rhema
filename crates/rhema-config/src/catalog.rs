@@ -163,6 +163,10 @@ pub fn websearch_env_names(kind: &str) -> &'static [&'static str] {
         // The turn provider's key: one Console key serves Go and
         // hosted search in the workspace it belongs to.
         "opencode" => &["OPENCODE_API_KEY"],
+        // Keyless by default: the instance URL rides `SEARXNG_URL`
+        // (`WebSearchInstance::base_url`), a gated proxy's token
+        // resolves through this name like any key.
+        "searxng" => &["SEARXNG_API_KEY"],
         _ => &[],
     }
 }
@@ -179,6 +183,10 @@ pub fn decision_env_names(kind: &str) -> &'static [&'static str] {
         // The turn provider's key: OpenCode Go covers the decision
         // models beside the text ones.
         "opencode" => &["OPENCODE_API_KEY"],
+        // Keyless by default: the instance URL rides `SEARXNG_URL`
+        // (`WebSearchInstance::base_url`), a gated proxy's token
+        // resolves through this name like any key.
+        "searxng" => &["SEARXNG_API_KEY"],
         _ => &[],
     }
 }
