@@ -10,9 +10,9 @@ authors.workspace = true
 
 [dependencies]
 # The Ranker seam this implements and the records it ranks
-rhema-memory = { path = "../rhema-memory", version = "0.5.3" }
+rhema-memory = { path = "../rhema-memory", version = "0.6.0" }
 # The embedding seam it holds behind an Arc
-rhema-embedding = { path = "../rhema-embedding", version = "0.5.3" }
+rhema-embedding = { path = "../rhema-embedding", version = "0.6.0" }
 # The staleness hash in each index entry
 blake3 = { workspace = true }
 # The query bridge runs the async provider on a dedicated thread
