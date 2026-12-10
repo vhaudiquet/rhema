@@ -10,8 +10,8 @@ use super::*;
 pub struct WebSearchRow {
     /// The instance's name, the profile map's key.
     pub name: String,
-    /// Which adapter serves it: `brave`, `exa`, or `tavily`, stored
-    /// as given.
+    /// Which adapter serves it: `brave`, `exa`, `tavily`, `opencode`,
+    /// or `searxng`, stored as given.
     pub kind: String,
     /// Whether the instance sits in the chain order: an unordered one
     /// lists dim and inert, `search` never reaches it.
@@ -77,6 +77,7 @@ pub const WEBSEARCH_KINDS: &[(&str, &str)] = &[
     ("exa", "Exa"),
     ("tavily", "Tavily"),
     ("opencode", "OpenCode"),
+    ("searxng", "SearXNG"),
 ];
 
 /// Which half of the add-provider dialog is showing.
@@ -122,7 +123,8 @@ pub struct AddWebSearchDialog {
     /// The accepted name, from the name stage on.
     pub name: String,
     /// The accepted key, from the key stage on. Held in the dialog
-    /// until Submit, the input line clears under it.
+    /// until Submit, the input line clears under it. Empty for a
+    /// keyless kind unless the user typed one (a gated instance).
     pub key: String,
     /// The instance names taken when the dialog opened: the name
     /// stage refuses them. A snapshot, not a window, the dialog is
@@ -166,6 +168,10 @@ impl AddWebSearchDialog {
             WebSearchDialogStage::Name => {
                 "name this provider · enter continues · esc back".to_owned()
             }
+            WebSearchDialogStage::Key if rhema_websearch_registry::is_keyless(self.kind) => {
+                "the instance's address, e.g. http://localhost:8080 · enter stores · esc back"
+                    .to_owned()
+            }
             WebSearchDialogStage::Key => {
                 "the vendor's dashboard mints it · ctrl-v paste · enter stores · esc back"
                     .to_owned()
@@ -178,6 +184,9 @@ impl AddWebSearchDialog {
     pub fn input_label(&self) -> &'static str {
         match self.stage {
             WebSearchDialogStage::Name => "name: ",
+            WebSearchDialogStage::Key if rhema_websearch_registry::is_keyless(self.kind) => {
+                "base url: "
+            }
             WebSearchDialogStage::Key => "api key: ",
             WebSearchDialogStage::Kind => "",
         }
@@ -253,7 +262,15 @@ impl AddWebSearchDialog {
     fn handle_text_key(&mut self, key: KeyEvent) -> WebSearchDialogAction {
         match key.code {
             KeyCode::Char(c) => {
-                self.input.push(c);
+                // A keyless kind's line is a URL: the space bar and
+                // control characters never land in it, so a pasted
+                // or typed address stays one token.
+                let refused = self.stage == WebSearchDialogStage::Key
+                    && rhema_websearch_registry::is_keyless(self.kind)
+                    && (c.is_control() || c.is_whitespace());
+                if !refused {
+                    self.input.push(c);
+                }
                 self.error = None;
             }
             KeyCode::Backspace => {
@@ -302,6 +319,22 @@ impl AddWebSearchDialog {
                 self.stage = WebSearchDialogStage::Key;
             }
             WebSearchDialogStage::Key => {
+                // A keyless kind's key stage takes the instance URL:
+                // required here (no default instance exists), the
+                // token optional.
+                if rhema_websearch_registry::is_keyless(self.kind) {
+                    if !(text.starts_with("http://") || text.starts_with("https://")) {
+                        self.error = Some(
+                            "A base url is required, http:// or https:// (SEARXNG_URL can serve it)"
+                                .to_owned(),
+                        );
+                        return WebSearchDialogAction::None;
+                    }
+                    self.error = None;
+                    self.key = text;
+                    self.input.clear();
+                    return WebSearchDialogAction::Submit;
+                }
                 if text.is_empty() {
                     self.error = Some(
                         "A key is required (the environment can serve it, leave \
@@ -320,8 +353,9 @@ impl AddWebSearchDialog {
         WebSearchDialogAction::None
     }
 
-    /// The accepted provider: the name, the kind, the key. The app
-    /// calls this on the Submit action.
+    /// The accepted provider: the name, the kind, the key (or, for a
+    /// keyless kind, the instance's base URL). The app calls this on
+    /// the Submit action.
     pub fn build(&self) -> Result<(String, &'static str, String), String> {
         if self.name.is_empty() {
             return Err("A name is required".to_owned());

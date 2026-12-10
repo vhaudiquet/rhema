@@ -3807,6 +3807,7 @@ fn the_websearch_add_row_is_the_last_row() {
             provider: "brave".into(),
             api_key: Some("k".into()),
             secret_ref: None,
+            base_url: None,
         },
     )]);
     let mut screen = websearch_screen(instances, &["brave-main"]);
@@ -3832,6 +3833,7 @@ fn the_websearch_rows_show_the_chain_order_and_the_inert_tail() {
                 provider: "brave".into(),
                 api_key: Some("k".into()),
                 secret_ref: None,
+                base_url: None,
             },
         ),
         (
@@ -3840,6 +3842,7 @@ fn the_websearch_rows_show_the_chain_order_and_the_inert_tail() {
                 provider: "exa".into(),
                 api_key: None,
                 secret_ref: Some("id".into()),
+                base_url: None,
             },
         ),
         (
@@ -3848,6 +3851,7 @@ fn the_websearch_rows_show_the_chain_order_and_the_inert_tail() {
                 provider: "tavily".into(),
                 api_key: None,
                 secret_ref: None,
+                base_url: None,
             },
         ),
     ]);
@@ -3873,6 +3877,7 @@ fn the_websearch_page_moves_over_the_rows_and_acts() {
                 provider: "brave".into(),
                 api_key: None,
                 secret_ref: None,
+                base_url: None,
             },
         ),
         (
@@ -3881,6 +3886,7 @@ fn the_websearch_page_moves_over_the_rows_and_acts() {
                 provider: "exa".into(),
                 api_key: None,
                 secret_ref: None,
+                base_url: None,
             },
         ),
     ]);
@@ -4057,6 +4063,57 @@ fn the_add_websearch_dialog_walks_kind_name_key_and_back() {
     dialog.handle_key(key(KeyCode::Esc));
     assert_eq!(dialog.stage, WebSearchDialogStage::Name);
     assert_eq!(dialog.input, "Work Exa", "a retreat restores the line");
+}
+
+#[test]
+fn the_searxng_key_stage_takes_an_instance_url_not_a_key() {
+    let mut dialog = crate::screens::AddWebSearchDialog::new(BTreeSet::new());
+    while dialog.selected_kind() != "searxng" {
+        dialog.handle_key(key(KeyCode::Down));
+    }
+    dialog.handle_key(key(KeyCode::Enter));
+    assert_eq!(dialog.input, "SearXNG", "the suggestion seeds the line");
+    dialog.handle_key(key(KeyCode::Enter));
+    assert_eq!(dialog.stage, WebSearchDialogStage::Key);
+    assert_eq!(dialog.input_label(), "base url: ", "a url, not a key");
+    // A bare host is refused: the adapter needs a scheme to call.
+    for c in "localhost:8888".chars() {
+        dialog.handle_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        dialog.handle_key(key(KeyCode::Enter)),
+        WebSearchDialogAction::None
+    );
+    assert!(
+        dialog.error.is_some(),
+        "a schemeless url stays with the reason"
+    );
+    for _ in 0.."localhost:8888".len() {
+        dialog.handle_key(key(KeyCode::Backspace));
+    }
+    // A stray space or tab never lands in a URL line.
+    for c in "http:// localhost:8888".chars() {
+        dialog.handle_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        dialog.input, "http://localhost:8888",
+        "whitespace is refused"
+    );
+    for _ in 0.."http://localhost:8888".len() {
+        dialog.handle_key(key(KeyCode::Backspace));
+    }
+    for c in "http://localhost:8888".chars() {
+        dialog.handle_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        dialog.handle_key(key(KeyCode::Enter)),
+        WebSearchDialogAction::Submit
+    );
+    let (name, kind, url) = dialog.build().unwrap();
+    assert_eq!(
+        (name.as_str(), kind, url.as_str()),
+        ("SearXNG", "searxng", "http://localhost:8888")
+    );
 }
 
 // ---- Decision models page ----

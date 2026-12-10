@@ -253,6 +253,7 @@ mod tests {
                 provider: "brave".into(),
                 api_key: Some("k".into()),
                 secret_ref: None,
+                base_url: None,
             },
         );
         profile.websearch_order.push("brave-main".into());
@@ -335,6 +336,7 @@ mod sandbox_tests {
                 provider: "exa".into(),
                 api_key: Some("literal-key".into()),
                 secret_ref: None,
+                base_url: None,
             },
         );
         profile.websearch_order = vec!["exa-work".into()];

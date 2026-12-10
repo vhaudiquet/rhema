@@ -1935,6 +1935,7 @@ fn removing_a_websearch_provider_deletes_its_store_entry() {
             provider: "brave".into(),
             api_key: None,
             secret_ref: Some("ws-1".into()),
+            base_url: None,
         },
     );
     personal.websearch_order.push("brave-main".to_owned());
@@ -9344,6 +9345,7 @@ fn the_websearch_order_moves_and_persists_without_a_rebuild() {
                 provider: "brave".into(),
                 api_key: Some("k".into()),
                 secret_ref: None,
+                base_url: None,
             },
         );
         p.websearch.insert(
@@ -9352,6 +9354,7 @@ fn the_websearch_order_moves_and_persists_without_a_rebuild() {
                 provider: "exa".into(),
                 api_key: Some("k".into()),
                 secret_ref: None,
+                base_url: None,
             },
         );
         p.websearch_order = vec!["brave-main".into(), "exa-work".into()];
@@ -9407,6 +9410,7 @@ fn removing_a_websearch_provider_takes_its_order_entry_with_it() {
                 provider: "brave".into(),
                 api_key: Some("k".into()),
                 secret_ref: None,
+                base_url: None,
             },
         );
         p.websearch_order = vec!["brave-main".into()];

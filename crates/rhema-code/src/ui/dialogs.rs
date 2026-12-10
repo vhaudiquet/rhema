@@ -888,13 +888,12 @@ pub(crate) fn render_add_websearch_dialog(
             dialog.selected,
         )
     });
-    let input = (stage != WebSearchDialogStage::Kind).then(|| {
-        (
-            dialog.input_label(),
-            dialog.input.as_str(),
-            stage == WebSearchDialogStage::Key,
-        )
-    });
+    // The key stage is secret only for a keyed kind: a keyless one's
+    // key line carries the instance URL, which the user must see.
+    let secret =
+        stage == WebSearchDialogStage::Key && !rhema_websearch_registry::is_keyless(dialog.kind);
+    let input = (stage != WebSearchDialogStage::Kind)
+        .then(|| (dialog.input_label(), dialog.input.as_str(), secret));
     let status = match (&dialog.error, stage) {
         (Some(error), _) => (error.clone(), theme.warn),
         _ => (dialog.input_hint(), theme.text3),

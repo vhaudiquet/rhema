@@ -177,6 +177,7 @@ mod system_tests {
                 provider: "brave".into(),
                 api_key: None,
                 secret_ref: Some("ws-1".into()),
+                base_url: None,
             },
         );
         profile.websearch_order = vec!["brave-main".into()];
@@ -288,6 +289,7 @@ mod system_tests {
                             provider: "brave".into(),
                             api_key: None,
                             secret_ref: Some("sync-key".into()),
+                            base_url: None,
                         },
                     )]),
                     websearch_order: vec!["brave".into()],
@@ -309,6 +311,7 @@ mod system_tests {
                             provider: "brave".into(),
                             api_key: None,
                             secret_ref: Some("sync-key".into()),
+                            base_url: None,
                         },
                     )]),
                     websearch_order: vec!["brave".into()],

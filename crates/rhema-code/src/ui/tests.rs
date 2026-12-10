@@ -4911,6 +4911,7 @@ fn the_websearch_page_renders_no_ghost_add_row() {
                     provider: "exa".to_owned(),
                     api_key: None,
                     secret_ref: None,
+                    base_url: None,
                 },
             ),
             (
@@ -4919,6 +4920,7 @@ fn the_websearch_page_renders_no_ghost_add_row() {
                     provider: "tavily".to_owned(),
                     api_key: None,
                     secret_ref: None,
+                    base_url: None,
                 },
             ),
         ]),

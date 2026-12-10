@@ -513,6 +513,7 @@ impl App {
                     provider: kind.to_owned(),
                     api_key: None,
                     secret_ref: None,
+                    base_url: None,
                 },
             );
             settings.place_websearch_key(&name, &key, secrets.as_deref());
@@ -658,6 +659,9 @@ impl App {
         let Some((name, kind, key)) = built else {
             return Vec::new();
         };
+        // A keyless kind's dialog key line carries the instance URL,
+        // not a key.
+        let keyless = rhema_websearch_registry::is_keyless(kind);
         // The dialog dedupes against its opening snapshot; this is
         // the belt for a path that should not exist.
         if self.effective().websearch.contains_key(&name) {
@@ -675,9 +679,12 @@ impl App {
                         provider: kind.to_owned(),
                         api_key: None,
                         secret_ref: None,
+                        base_url: keyless.then(|| key.clone()),
                     },
                 );
-                location = profile.place_websearch_key(&name, &key, secrets.as_deref());
+                if !keyless {
+                    location = profile.place_websearch_key(&name, &key, secrets.as_deref());
+                }
                 profile.websearch_order.push(name.clone());
             });
         if !self.save_config() {
@@ -685,6 +692,7 @@ impl App {
         }
         self.refresh_websearch_page();
         let where_note = match location {
+            _ if keyless => "keyless, the instance url is in the config",
             Some(rhema_config::KeyLocation::Store) => "the key went to the encrypted store",
             _ => "the key stayed in the config file",
         };
