@@ -78,6 +78,11 @@ impl SqliteIdentityStore {
             // must agree that it is WAL.
             let _mode: String =
                 conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+            // WAL defaults to `synchronous=NORMAL`, where a committed
+            // transaction survives a process crash but can vanish on
+            // power loss. The store promises writes are durable on
+            // return, so the commit must reach the disk.
+            conn.pragma_update(None, "synchronous", "FULL")?;
             conn.busy_timeout(std::time::Duration::from_secs(5))?;
         }
         conn.execute_batch(SCHEMA)?;
@@ -488,6 +493,20 @@ mod tests {
 
         let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "the database file is {mode:o}");
+    }
+
+    /// WAL alone is `synchronous=NORMAL`: the store promises a write is
+    /// durable on return, which needs FULL.
+    #[test]
+    fn a_durable_store_commits_with_a_full_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let store = SqliteIdentityStore::open(&path).expect("opens");
+        let conn = store.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let level: i64 = conn
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .expect("the pragma reads");
+        assert_eq!(level, 2, "2 is FULL");
     }
 
     #[test]
