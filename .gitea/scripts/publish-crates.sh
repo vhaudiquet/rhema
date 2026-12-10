@@ -67,6 +67,7 @@ CRATES=(
   rhema-websearch-brave
   rhema-websearch-tavily
   rhema-websearch-exa
+  rhema-websearch-searxng
   rhema-websearch-registry
   rhema-decision
   rhema-decision-opencode
