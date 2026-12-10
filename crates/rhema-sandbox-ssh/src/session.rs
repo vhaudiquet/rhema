@@ -558,6 +558,12 @@ impl RemoteCall {
                     stdout.extend_from_slice(&data);
                 }
                 ChannelMsg::ExtendedData { data, ext } if ext == STDERR_EXT => {
+                    if stderr.len() + data.len() > EXEC_CAPTURE_BYTES {
+                        return Err(SandboxError::Failed(format!(
+                            "the stderr capture is past its {}-byte cap",
+                            EXEC_CAPTURE_BYTES
+                        )));
+                    }
                     stderr.extend_from_slice(&data);
                 }
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status as i32),
@@ -598,6 +604,12 @@ impl RemoteCall {
                     match message {
                         ChannelMsg::Data { .. } => {}
                         ChannelMsg::ExtendedData { data, ext } if ext == STDERR_EXT => {
+                            if stderr.len() + data.len() > EXEC_CAPTURE_BYTES {
+                                return Err(SandboxError::Failed(format!(
+                                    "the stderr capture is past its {}-byte cap",
+                                    EXEC_CAPTURE_BYTES
+                                )));
+                            }
                             stderr.extend_from_slice(&data);
                         }
                         ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status as i32),
