@@ -205,8 +205,12 @@ impl rhema_provider::InteractiveLogin for CopilotLogin {
         // The device code's own lifetime bounds the polling; a 0 expires_in
         // cannot happen from GitHub, and a fresh code each attempt keeps a
         // bogus one from spinning forever.
-        let deadline =
-            std::time::Instant::now() + Duration::from_secs(registered.expires_in.max(1));
+        // A server value too large for the clock would panic the addition;
+        // poll for a day instead, the device code is short-lived anyway.
+        let now = std::time::Instant::now();
+        let deadline = now
+            .checked_add(Duration::from_secs(registered.expires_in.max(1)))
+            .unwrap_or(now + Duration::from_secs(24 * 60 * 60));
         let mut interval = interval;
         loop {
             tokio::time::sleep(interval).await;
