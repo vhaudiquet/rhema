@@ -2752,6 +2752,21 @@ fn the_context_footprint_estimates_a_loaded_history() {
 }
 
 #[test]
+fn a_new_turn_clears_the_previous_error_line() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.error = Some("the provider died".into());
+    h.app.retryable = true;
+    let (cancel, _cancelled) = tokio::sync::watch::channel(false);
+    h.app
+        .begin_turn(cancel, tokio::sync::mpsc::channel(STEER_QUEUE_CAP).0, None);
+    assert_eq!(
+        h.app.error, None,
+        "the stale line would outrender the spinner"
+    );
+    assert!(!h.app.retryable, "nothing is left to retry");
+}
+
+#[test]
 fn the_live_usage_tally_moves_the_gauge_mid_turn() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app.turn.running = true;

@@ -249,6 +249,11 @@ impl App {
         steer: tokio::sync::mpsc::Sender<String>,
         answers: Option<ApprovalAnswerer>,
     ) {
+        // A new turn starts clean: the previous turn's error line would
+        // otherwise outrender this turn's spinner, and its retry offer
+        // would point at a request that is no longer the last one.
+        self.error = None;
+        self.retryable = false;
         self.turn = TurnState::running(cancel, steer, answers);
         self.remember_profile();
     }

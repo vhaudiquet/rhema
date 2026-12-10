@@ -163,7 +163,9 @@ struct Feed {
     /// ledger's record for each, without asking the daemon again. A
     /// minted finish lands here with its notice; a self-stop lands here
     /// alone, so its record cannot resurface as a recovered finish at
-    /// the next load.
+    /// the next load. Bounded like `started`: a headless run never drains
+    /// it, and a dropped id is reconciled by `adopt` at the next load
+    /// (at worst re-announcing one suppressed stop).
     finished_ids: Vec<String>,
 }
 
@@ -178,11 +180,16 @@ pub struct JobStarted {
 }
 
 impl Feed {
+    /// The cap on the two ledger hints: a headless run that never drains
+    /// them must not grow with the session's jobs, and a dropped hint is
+    /// rebuilt by `adopt` at the next load.
+    const HINT_CAP: usize = 32;
+
     /// Queues a start for the ledger, bounded: a headless run that
     /// never drains must not grow with the session's jobs. A dropped
     /// start is the record `adopt` rebuilds at the next load.
     fn note_start(&mut self, row: &JobRow) {
-        if self.started.len() < 32 {
+        if self.started.len() < Self::HINT_CAP {
             self.started.push(JobStarted {
                 id: row.id.clone(),
                 command: row.command.clone(),
@@ -194,14 +201,21 @@ impl Feed {
     /// self-stop retires its ledger record here, the one half of
     /// [`Self::mint`] its suppression keeps.
     fn note_settle(&mut self, id: &str) {
-        self.finished_ids.push(id.to_owned());
+        self.note_finished_id(id);
+    }
+
+    /// Queues one settle id, bounded like `started`.
+    fn note_finished_id(&mut self, id: &str) {
+        if self.finished_ids.len() < Self::HINT_CAP {
+            self.finished_ids.push(id.to_owned());
+        }
     }
 
     /// Mints one finish: the row as it was first seen, plus the exit
     /// code the end reported, `None` when it reported none.
     fn mint(&mut self, seen: JobRow, exit_code: Option<i32>) {
         let line = announcement(&seen.id, &seen.command, exit_code);
-        self.finished_ids.push(seen.id.clone());
+        self.note_finished_id(&seen.id);
         self.pending.push(Pending {
             finished: JobFinished {
                 id: seen.id,
@@ -502,7 +516,7 @@ impl JobsHandle {
     /// feed's own wording.
     pub fn note_finished(&self, finished: JobFinished) {
         if let Ok(mut feed) = self.feed.lock() {
-            feed.finished_ids.push(finished.id.clone());
+            feed.note_finished_id(&finished.id);
             feed.pending.push(Pending {
                 finished,
                 noticed: false,
@@ -1391,6 +1405,15 @@ mod tests {
         assert!(feed.pending.is_empty(), "the model ordered this end");
         // The gap's stop settles like the live event's does.
         assert_eq!(feed.finished_ids, ["abc".to_owned()]);
+    }
+
+    #[test]
+    fn the_settle_hints_stay_bounded() {
+        let mut feed = Feed::default();
+        for n in 0..(Feed::HINT_CAP + 8) {
+            feed.note_settle(&format!("job-{n}"));
+        }
+        assert_eq!(feed.finished_ids.len(), Feed::HINT_CAP);
     }
 
     #[test]
