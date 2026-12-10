@@ -896,14 +896,19 @@ async fn event_loop(
     // the same frame's re-states rebuild.
     let mut pieces_placed: Vec<crate::ui::BubblePiece> = Vec::new();
     let mut sprite_fills = (None, None);
-    // A turn ending, a resize, or a scroll repaints the screen under
-    // the image layer. Ghostty drops the bubble placements then, while
-    // this runner still believes its slots are placed, so the next
-    // frame re-transmits the sprites and re-states every placement
-    // instead of trusting the remembered state. The flag is set when
-    // the turn ends, a resize lands, or the wheel moves, and the draw
-    // that follows consumes it.
+    // A turn ending or a resize repaints the screen under the image
+    // layer. Ghostty drops the bubble placements then, while this
+    // runner still believes its slots are placed, so the next frame
+    // re-transmits the sprites and re-states every placement instead
+    // of trusting the remembered state. The flag is set when the turn
+    // ends or a resize lands, and the draw that follows consumes it.
     let mut refresh_card = false;
+    // A scroll repaints under the card too, but there a retransmit is
+    // the wrong tool: the transmit drops the placements and the card
+    // flickers while the sprites cross a slow link. Restating a pair
+    // the layer still holds replaces it in place, so a scroll only
+    // re-states, and the draw that follows consumes the flag.
+    let mut restate_card = false;
     // Whether the screen owes the terminal a frame: true at entry for
     // the first paint, set by input and resizes, cleared by the draw
     // that answers it.
@@ -977,6 +982,7 @@ async fn event_loop(
                 sprite_fills = (None, None);
                 pieces_placed.clear();
                 refresh_card = false;
+                restate_card = false;
             }
             terminal.draw(|frame| ui::render(app, frame))?;
             dirty = false;
@@ -1032,6 +1038,26 @@ async fn event_loop(
                 sprite_fills = fills;
                 retransmitted = true;
             }
+            // The scroll's re-state: every current pair restated, a
+            // replace in place, so the card comes back without a
+            // transmit and without the gap a retransmit leaves. The
+            // diff below still deletes the slots the frame gave up.
+            if std::mem::take(&mut restate_card)
+                && !retransmitted
+                && !app.bubble_pieces.is_empty()
+                && let (Some(_prompt_fill), Some(_notice_fill)) = fills
+            {
+                for piece in &app.bubble_pieces {
+                    crate::term_image::place_piece(
+                        piece.sprite,
+                        piece.slot,
+                        piece.col,
+                        piece.row,
+                        piece.cols,
+                        piece.rows,
+                    );
+                }
+            }
             if app.bubble_pieces != pieces_placed || retransmitted {
                 if app.bubble_pieces.is_empty() {
                     for piece in pieces_placed.drain(..) {
@@ -1079,6 +1105,14 @@ async fn event_loop(
                         );
                     }
                     dirty = true;
+                    // PageUp/PageDown scroll like the wheel, and the
+                    // same re-state follows them.
+                    if matches!(
+                        key.code,
+                        crossterm::event::KeyCode::PageUp | crossterm::event::KeyCode::PageDown
+                    ) {
+                        restate_card = true;
+                    }
                     for effect in app.on_key(key) {
                         dispatch(terminal, app, tx, &mut status, effect);
                     }
@@ -1087,13 +1121,13 @@ async fn event_loop(
                     dirty = true;
                     // A scroll moves the card's placements, and the
                     // terminal may drop them as it repaints: the next
-                    // draw re-states them from nothing.
+                    // draw re-states them.
                     if matches!(
                         mouse.kind,
                         crossterm::event::MouseEventKind::ScrollUp
                             | crossterm::event::MouseEventKind::ScrollDown
                     ) {
-                        refresh_card = true;
+                        restate_card = true;
                     }
                     match mouse.kind {
                         crossterm::event::MouseEventKind::ScrollUp => app.on_mouse_scroll(true),
