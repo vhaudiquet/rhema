@@ -65,6 +65,10 @@ pub fn private_write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Resu
         use std::io::Write;
         file.write_all(contents.as_ref())
             .and_then(|()| file.flush())
+            // The rename orders the bytes only in the page cache: without
+            // this, a power loss can leave the new name pointing at
+            // nothing, or at a half-written inode.
+            .and_then(|()| file.sync_all())
     };
     drop(file);
     if let Err(err) = written {
@@ -72,12 +76,29 @@ pub fn private_write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Resu
         return Err(err);
     }
     match std::fs::rename(&temp, path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // The directory entry is durable only once the directory is
+            // flushed. Best effort: a filesystem that refuses it must
+            // not turn a completed rename into a reported failure.
+            sync_dir(dir);
+            Ok(())
+        }
         Err(err) => {
             let _ = std::fs::remove_file(&temp);
             Err(err)
         }
     }
+}
+
+/// Flushes a directory's entries (best effort). A no-op where a
+/// directory cannot be opened as a file.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Best-effort `0600` on an existing file this crate did not create,

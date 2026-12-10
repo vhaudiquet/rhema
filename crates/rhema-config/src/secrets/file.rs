@@ -167,9 +167,13 @@ impl EncryptedFileSecretStore {
             .map_err(|err| backend("cannot write the secret store", err))
     }
 
-    /// The cross-process lock around a write. The lock file exists only
-    /// for the duration of the write; a stale one older than thirty
-    /// seconds is removed so a crash cannot wedge the store forever.
+    /// The cross-process lock around a write.
+    ///
+    /// On unix it is an advisory `flock` on a lock file: the kernel
+    /// releases it when the holder exits, so a crashed writer cannot
+    /// wedge the store and no stale-age guess is needed. On other hosts
+    /// the lock is the exclusive creation of the file, and one older
+    /// than thirty seconds is removed as a crash leftover.
     ///
     /// The wait is capped at a quarter second: this seam is synchronous,
     /// so a polling loop cannot yield, and the frontends call `set` from
@@ -182,27 +186,76 @@ impl EncryptedFileSecretStore {
             private_dir(parent)
                 .map_err(|err| backend("cannot create the config directory", err))?;
         }
+        self.lock_at(&path)
+    }
+
+    /// The bounded wait both lock flavors share: `locked` answers
+    /// whether the lock is now held, `would_block` whether the attempt
+    /// failed only because another writer holds it.
+    fn wait_for(
+        path: &Path,
+        mut locked: impl FnMut() -> Result<bool, SecretError>,
+    ) -> Result<(), SecretError> {
         let deadline = Instant::now() + Duration::from_millis(250);
         loop {
-            match private_create(&path) {
-                Ok(_) => return Ok(LockGuard { path }),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if stale(&path) {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(SecretError::Backend(format!(
-                            "another rhema process is writing the secret store, or a stale \
-                             lock remains at {}",
-                            path.display()
-                        )));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(err) => return Err(backend("cannot lock the secret store", err)),
+            if locked()? {
+                return Ok(());
             }
+            if Instant::now() >= deadline {
+                return Err(SecretError::Backend(format!(
+                    "another rhema process is writing the secret store (lock at {})",
+                    path.display()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[cfg(unix)]
+    fn lock_at(&self, path: &Path) -> Result<LockGuard, SecretError> {
+        use rustix::fs::{FlockOperation, flock};
+        // Created private, then reopened read-write: the lock needs a
+        // handle that stays open for the guard's lifetime.
+        let file = match private_create(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .map_err(|err| backend("cannot open the secret store lock", err))?
+            }
+            Err(err) => return Err(backend("cannot create the secret store lock", err)),
+        };
+        Self::wait_for(path, || {
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(true),
+                Err(err)
+                    if err == rustix::io::Errno::WOULDBLOCK || err == rustix::io::Errno::AGAIN =>
+                {
+                    Ok(false)
+                }
+                Err(err) => Err(backend("cannot lock the secret store", err)),
+            }
+        })?;
+        Ok(LockGuard { _file: file })
+    }
+
+    #[cfg(not(unix))]
+    fn lock_at(&self, path: &Path) -> Result<LockGuard, SecretError> {
+        Self::wait_for(path, || match private_create(path) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if stale(path) {
+                    let _ = std::fs::remove_file(path);
+                }
+                Ok(false)
+            }
+            Err(err) => Err(backend("cannot lock the secret store", err)),
+        })?;
+        Ok(LockGuard {
+            path: path.to_path_buf(),
+        })
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -273,11 +326,19 @@ impl SecretStore for EncryptedFileSecretStore {
     }
 }
 
-/// The write lock, removed on drop.
+/// The write lock: the held handle on unix, the created file elsewhere.
 struct LockGuard {
+    /// Held open on unix: the advisory lock lives until the handle
+    /// closes. Never removed, since unlinking a locked file lets a
+    /// later writer lock a fresh inode while this one is still held.
+    #[cfg(unix)]
+    _file: std::fs::File,
+    /// Removed on drop on hosts without an advisory lock.
+    #[cfg(not(unix))]
     path: PathBuf,
 }
 
+#[cfg(not(unix))]
 impl Drop for LockGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
@@ -285,6 +346,7 @@ impl Drop for LockGuard {
 }
 
 /// Whether a lock file is old enough to be a crash left it behind.
+#[cfg(not(unix))]
 fn stale(path: &Path) -> bool {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())

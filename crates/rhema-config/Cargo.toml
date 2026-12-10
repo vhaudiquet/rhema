@@ -34,6 +34,12 @@ keyring = { version = "4", default-features = false, features = ["v1"] }
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
 
+[target.'cfg(unix)'.dependencies]
+# The secrets store's cross-process lock: an advisory `flock` that the
+# kernel drops when the holder exits, so a crashed writer cannot wedge
+# the store and no stale-age heuristic is needed.
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 tempfile = "3"
 
