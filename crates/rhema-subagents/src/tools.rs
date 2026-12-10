@@ -1017,11 +1017,10 @@ impl SubagentTools {
         self
     }
 
-    /// Replaces the first capacity backoff: the defaults sit at
-    /// [`CAPACITY_WAIT_START`], so a job refused for capacity waits
-    /// fifteen seconds before it knocks again, and this knob exists for
-    /// tests that cannot sit through one. Call before the first job
-    /// starts.
+    /// Replaces the first capacity backoff: the default is fifteen
+    /// seconds, so a job refused for capacity waits that long before it
+    /// knocks again, and this knob exists for tests that cannot sit
+    /// through one. Call before the first job starts.
     pub fn with_capacity_backoff(mut self, first_wait: Duration) -> Self {
         self.inner.capacity_wait = first_wait;
         self

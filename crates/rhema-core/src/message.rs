@@ -181,8 +181,9 @@ impl ImageMediaType {
 /// MIME header, no newlines. Provider adapters shape it for their wire
 /// format, so the block round-trips through session checkpoints.
 ///
-/// The bytes may live in the message or in a [`BlobStore`]: an image
-/// under [`INLINE_LIMIT`](crate::blob::INLINE_LIMIT) decoded bytes stays
+/// The bytes may live in the message or in a
+/// [`BlobStore`](crate::blob::BlobStore): an image under
+/// [`INLINE_LIMIT`](crate::blob::INLINE_LIMIT) decoded bytes stays
 /// inline, a screenshot moves to the store and the message keeps a
 /// [`BlobRef`]. Either way a clone hands out another handle, never
 /// another copy of the pixels: a session holds every screenshot it ever
