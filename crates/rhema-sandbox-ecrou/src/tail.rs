@@ -44,13 +44,22 @@ impl StreamTail {
         if len <= self.pos {
             return Ok(());
         }
-        file.seek(std::io::SeekFrom::Start(self.pos))
+        // A runaway producer can grow the file by more than a tail
+        // between ticks. Bytes older than the tail window can never
+        // reach the result, so the read starts at the later of the
+        // offset and the window's start, and takes at most one tail:
+        // memory stays bounded however much the guest wrote.
+        let start = self.pos.max(len.saturating_sub(EXEC_TAIL_BYTES as u64));
+        file.seek(std::io::SeekFrom::Start(start))
             .await
             .map_err(|err| SandboxError::Unavailable(format!("{}: {err}", self.path.display())))?;
-        let mut bytes = Vec::with_capacity((len - self.pos) as usize);
-        file.read_to_end(&mut bytes)
+        let mut bytes = Vec::with_capacity((len - start) as usize);
+        (&mut file)
+            .take(EXEC_TAIL_BYTES as u64)
+            .read_to_end(&mut bytes)
             .await
             .map_err(|err| SandboxError::Unavailable(format!("{}: {err}", self.path.display())))?;
+        let mut offset = start;
         let complete = match bytes.iter().rposition(|b| *b == b'\n') {
             Some(at) => &bytes[..=at],
             // No complete line: a final pass takes the partial tail as
@@ -59,7 +68,20 @@ impl StreamTail {
             None if !final_pass => return Ok(()),
             None => bytes.as_slice(),
         };
-        self.pos += complete.len() as u64;
+        // If the window skipped into the middle of a line, that line's
+        // head is gone: drop its remainder up to the first newline.
+        let complete = if start > self.pos {
+            match complete.iter().position(|b| *b == b'\n') {
+                Some(at) => {
+                    offset += at as u64 + 1;
+                    &complete[at + 1..]
+                }
+                None => return Ok(()),
+            }
+        } else {
+            complete
+        };
+        self.pos = offset + complete.len() as u64;
         if complete.last() != Some(&b'\n') {
             let line = String::from_utf8_lossy(complete).into_owned();
             progress.output(&format!("{line}\n"));

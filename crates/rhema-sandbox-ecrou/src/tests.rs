@@ -504,6 +504,39 @@ async fn the_final_pass_takes_a_trailing_partial_line() {
 }
 
 #[tokio::test]
+async fn the_tail_pump_reads_only_the_tail_window_of_a_runaway_file() {
+    let dir = scratch_dir().expect("tempdir");
+    let path = dir.path().join("out");
+    // Three caps of content: the first two are outside the window a
+    // single read may hold, and must neither be emitted nor kept.
+    let mut content = Vec::new();
+    for n in 0..3 {
+        content.extend_from_slice(format!("line-{n}\n").as_bytes());
+        content.extend_from_slice(&vec![b'x'; EXEC_TAIL_BYTES]);
+        content.push(b'\n');
+    }
+    std::fs::write(&path, &content).expect("the runaway output is written");
+    let mut stream = StreamTail {
+        path,
+        ..StreamTail::default()
+    };
+    let mut lines: Vec<String> = Vec::new();
+    stream
+        .pump(&mut OutputOnly(|line| lines.push(line.to_owned())), true)
+        .await
+        .expect("the pump reads the window");
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("line-0") || line.contains("line-1")),
+        "old lines are outside the window: {lines:?}"
+    );
+    let tail = stream.take();
+    assert!(tail.len() <= EXEC_TAIL_BYTES, "the tail is capped");
+    assert!(!tail.windows(6).any(|w| w == b"line-0"));
+}
+
+#[tokio::test]
 async fn the_tail_pump_treats_an_absent_file_as_silence() {
     let dir = scratch_dir().expect("tempdir");
     let mut stream = StreamTail {
