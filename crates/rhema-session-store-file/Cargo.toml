@@ -10,11 +10,11 @@ authors.workspace = true
 
 [dependencies]
 # The trait, ids, metadata, errors, and the opening-prompt helper
-rhema-session-store = { path = "../rhema-session-store", version = "0.6.0" }
+rhema-session-store = { path = "../rhema-session-store", version = "0.6.1" }
 # The saved value
-rhema-core = { path = "../rhema-core", version = "0.6.0" }
+rhema-core = { path = "../rhema-core", version = "0.6.1" }
 # The 0700/0600 privacy helpers
-rhema-config = { path = "../rhema-config", version = "0.6.0" }
+rhema-config = { path = "../rhema-config", version = "0.6.1" }
 # The body is the bare Session JSON, written streaming
 serde_json = { workspace = true }
 # The picker's index beside the files
@@ -26,7 +26,7 @@ blake3 = { workspace = true }
 # The tests build image payloads the way a producer does
 base64 = "0.23"
 # The replayable contract suite
-rhema-session-store = { path = "../rhema-session-store", version = "0.6.0", features = ["store-contract"] }
+rhema-session-store = { path = "../rhema-session-store", version = "0.6.1", features = ["store-contract"] }
 tempfile = "3"
 
 [lints]

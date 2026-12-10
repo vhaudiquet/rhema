@@ -17,7 +17,7 @@ native = ["dep:reqwest"]
 
 [dependencies]
 # The seam this crate implements
-rhema-embedding = { path = "../rhema-embedding", version = "0.6.0" }
+rhema-embedding = { path = "../rhema-embedding", version = "0.6.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # dyn EmbeddingProvider

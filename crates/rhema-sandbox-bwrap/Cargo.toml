@@ -11,10 +11,10 @@ authors.workspace = true
 [dependencies]
 # The seam and the process family's shared machinery (`spawn`): the
 # timeout prefix, the stream pump, the fs routes, `FsRoot`
-rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.0", features = ["spawn"] }
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.1", features = ["spawn"] }
 # The direct path's exec body, reused through the command-wrapper seam:
 # one spawn, one pump, one exit classification for both backends
-rhema-sandbox-local = { path = "../rhema-sandbox-local", version = "0.6.0" }
+rhema-sandbox-local = { path = "../rhema-sandbox-local", version = "0.6.1" }
 async-trait = { workspace = true }
 
 [dev-dependencies]
