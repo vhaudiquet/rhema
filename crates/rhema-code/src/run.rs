@@ -896,12 +896,13 @@ async fn event_loop(
     // the same frame's re-states rebuild.
     let mut pieces_placed: Vec<crate::ui::BubblePiece> = Vec::new();
     let mut sprite_fills = (None, None);
-    // A turn ending or a resize repaints the screen under the image
-    // layer. Ghostty drops the bubble placements then, while this
-    // runner still believes its slots are placed, so the next frame
-    // re-transmits the sprites and re-states every placement instead
-    // of trusting the remembered state. The flag is set when the turn
-    // ends or a resize lands, and the draw that follows consumes it.
+    // A turn ending, a resize, or a scroll repaints the screen under
+    // the image layer. Ghostty drops the bubble placements then, while
+    // this runner still believes its slots are placed, so the next
+    // frame re-transmits the sprites and re-states every placement
+    // instead of trusting the remembered state. The flag is set when
+    // the turn ends, a resize lands, or the wheel moves, and the draw
+    // that follows consumes it.
     let mut refresh_card = false;
     // Whether the screen owes the terminal a frame: true at entry for
     // the first paint, set by input and resizes, cleared by the draw
@@ -1084,6 +1085,16 @@ async fn event_loop(
                 }
                 Event::Mouse(mouse) => {
                     dirty = true;
+                    // A scroll moves the card's placements, and the
+                    // terminal may drop them as it repaints: the next
+                    // draw re-states them from nothing.
+                    if matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::ScrollUp
+                            | crossterm::event::MouseEventKind::ScrollDown
+                    ) {
+                        refresh_card = true;
+                    }
                     match mouse.kind {
                         crossterm::event::MouseEventKind::ScrollUp => app.on_mouse_scroll(true),
                         crossterm::event::MouseEventKind::ScrollDown => app.on_mouse_scroll(false),
