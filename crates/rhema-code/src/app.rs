@@ -304,10 +304,10 @@ pub struct App {
     /// started: once it has, the model's own environment section
     /// carries the fact and the strip would be an echo.
     pub missing_tools: Vec<String>,
-    /// Where the onboarding welcome step drew its logo, when it did:
-    /// the runner places the terminal-graphics image there after the
-    /// frame, and clears it when the rect goes away. `None` on every
-    /// other screen.
+    /// Where the current screen draws the logo, when it does: the
+    /// onboarding welcome step and the settings About page. The runner
+    /// places the terminal-graphics image there after the frame, and
+    /// clears it when the rect goes away. `None` on every other screen.
     pub logo_rect: Option<ratatui::layout::Rect>,
     /// The prompt card's pieces the frame recorded, in screen cells:
     /// the runner diffs them against the graphics layer's placements

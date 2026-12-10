@@ -150,7 +150,14 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         Screen::Picker(picker) => render_picker(frame, picker, icons, &theme),
         Screen::Profile(profile) => render_profile_picker(frame, profile, &theme),
         Screen::Resume(resume) => render_resume_picker(frame, resume, &theme, app.home.as_deref()),
-        Screen::Settings(settings) => render_settings(frame, settings, &theme, icons, &mut hits),
+        Screen::Settings(settings) => render_settings(
+            frame,
+            settings,
+            &theme,
+            icons,
+            &mut hits,
+            &mut app.logo_rect,
+        ),
         Screen::Chat => {
             // An error wraps, so its strip grows to the wrapped height
             // (plus the /retry hint's own row when one can run). Either

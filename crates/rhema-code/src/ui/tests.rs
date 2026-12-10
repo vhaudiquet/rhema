@@ -136,6 +136,7 @@ fn a_settings_dialog_fades_the_page_behind_it() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut Vec::new(),
+                    &mut None,
                 )
             })
             .unwrap();
@@ -176,6 +177,7 @@ fn the_add_dialog_frame_and_title_read_on_both_grounds() {
                     theme,
                     &crate::icons::UNICODE,
                     &mut Vec::new(),
+                    &mut None,
                 )
             })
             .unwrap();
@@ -234,7 +236,16 @@ fn the_appearance_labels_keep_a_gap_before_their_values() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -267,7 +278,16 @@ fn the_sandbox_page_marks_itself_experimental() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -304,7 +324,16 @@ fn the_sandbox_page_puts_active_first_in_green() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let rows: Vec<String> = (0..40)
         .map(|y| {
@@ -344,7 +373,14 @@ fn the_sandbox_add_dialog_shows_the_bubblewrap_form() {
         let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    &settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         let lines: Vec<String> = (0..40)
@@ -383,7 +419,16 @@ fn the_sandbox_add_dialog_shows_the_bubblewrap_form() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let lines: Vec<String> = (0..40)
         .map(|y| {
@@ -438,7 +483,16 @@ fn the_sandbox_confirm_asks_about_this_instance() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let lines: Vec<String> = (0..40)
         .map(|y| {
@@ -465,7 +519,16 @@ fn the_instance_confirm_names_the_provider_and_its_answer() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -492,7 +555,16 @@ fn the_websearch_confirm_names_the_provider_and_its_answer() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -518,7 +590,16 @@ fn the_profile_confirm_names_the_profile_and_its_answer() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -550,7 +631,14 @@ fn the_update_page_shows_the_versions_and_its_install_row() {
         let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..40)
@@ -637,7 +725,16 @@ fn the_usage_page_shows_the_detailed_split() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(84, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -696,7 +793,14 @@ fn the_usage_page_shows_the_views_shape() {
         let mut terminal = Terminal::new(TestBackend::new(84, 40)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..40)
@@ -816,7 +920,16 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let rows: Vec<String> = (0..18)
         .map(|y| {
@@ -901,7 +1014,16 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text = (0..24)
         .map(|y| {
@@ -970,7 +1092,14 @@ fn the_subagents_cap_row_draws_its_value_and_the_default_tag() {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..24)
@@ -1025,7 +1154,16 @@ fn the_subagents_page_caps_the_description_at_two_rows() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let rows: Vec<String> = (0..24)
         .map(|y| {
@@ -1105,7 +1243,16 @@ fn the_skills_page_caps_the_description_and_dims_the_license() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let rows: Vec<String> = (0..24)
         .map(|y| {
@@ -1187,7 +1334,16 @@ fn the_profiles_page_lists_the_registry_and_their_targets() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text = (0..24)
         .map(|y| {
@@ -1511,7 +1667,14 @@ fn the_page_renders_its_title_and_rule() {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..24)
@@ -1540,6 +1703,48 @@ fn the_page_renders_its_title_and_rule() {
     );
 }
 
+/// The About logo's cell rect, and the rows the page blanks for it:
+/// directly below the heading, sized to the rows the fields spare,
+/// one blank row of air under the image, and nothing when the page
+/// has no room for a readable mark.
+#[test]
+fn the_about_logo_sits_below_the_heading() {
+    let areas = crate::ui::settings::page_areas(Rect::new(0, 0, 100, 30));
+    // 30 rows: 26 of content, 2 air, the 3-line header, a 9-line body.
+    let rect = crate::ui::settings::about_logo_in(&areas, SettingsSection::About, 9).unwrap();
+    assert_eq!(rect.width, 16);
+    assert_eq!(rect.height, 8);
+    assert_eq!(rect.x, areas.content.x + 3, "left-aligned with the fields");
+    assert_eq!(rect.y, areas.content.y + areas.top + 3);
+    assert!(
+        crate::ui::settings::about_logo_in(&areas, SettingsSection::Providers, 9).is_none(),
+        "only the About page carries the logo"
+    );
+    // 22 rows: 18 of content and the same body leave 4 rows of mark.
+    let tight = crate::ui::settings::page_areas(Rect::new(0, 0, 100, 22));
+    let rect = crate::ui::settings::about_logo_in(&tight, SettingsSection::About, 9).unwrap();
+    assert_eq!(rect.height, 4, "a short page shrinks the mark");
+    // The measured page reserves the mark, then one row of air.
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::About;
+    let (plain, _, _) = crate::ui::settings::settings_page(&settings, &DARK, 72, None);
+    let (page, _, _) = crate::ui::settings::settings_page(&settings, &DARK, 72, Some(4));
+    assert_eq!(
+        page.len(),
+        plain.len() + 4 + 1,
+        "the blanked rows sit over the body"
+    );
+    assert_eq!(
+        page[3].spans.len(),
+        0,
+        "the image rows render blank: the graphics pass fills them"
+    );
+    assert!(
+        !page[plain.len() - 1].spans.is_empty(),
+        "the fields survive under the mark"
+    );
+}
+
 /// The add dialog opens on the categories, and a category opens its
 /// provider list. Both levels register click targets.
 #[test]
@@ -1550,7 +1755,16 @@ fn the_add_dialog_starts_with_categories_then_lists_providers() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let rows: Vec<String> = (0..18)
         .map(|y| {
@@ -1592,7 +1806,16 @@ fn the_add_dialog_starts_with_categories_then_lists_providers() {
     settings.dialog.as_mut().unwrap().choose_category();
     let mut hits = Vec::new();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let rows: Vec<String> = (0..16)
         .map(|y| {
@@ -2652,6 +2875,7 @@ mod scroll_tests {
                     &crate::palette::DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
+                    &mut None,
                 )
             })
             .unwrap();
@@ -4517,7 +4741,16 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text = (0..24)
         .map(|y| {
@@ -4552,7 +4785,16 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
     settings.mcp.clear();
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text = (0..24)
         .map(|y| {
@@ -4686,7 +4928,16 @@ fn the_websearch_page_renders_no_ghost_add_row() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -4756,7 +5007,16 @@ fn the_decision_page_renders_its_rows_and_one_add_row() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -4807,7 +5067,16 @@ fn the_decision_page_without_instances_states_the_fact() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..20)
         .map(|y| {
@@ -4833,7 +5102,16 @@ fn the_decision_confirm_names_the_instance_and_its_answer() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let text: String = (0..40)
         .map(|y| {
@@ -4863,7 +5141,14 @@ fn the_add_decision_dialog_renders_its_kinds_its_stages_and_the_masked_key() {
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..30)
@@ -4935,7 +5220,14 @@ fn the_websearch_and_decision_pages_say_so_when_empty() {
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    &settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..16)
@@ -5114,7 +5406,16 @@ fn a_short_providers_page_scrolls_to_its_selected_row() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let mut screen = String::new();
     for y in 0..16 {
@@ -5141,7 +5442,16 @@ fn the_models_page_spins_while_the_catalog_loads() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let mut screen = String::new();
     for y in 0..14 {
@@ -5194,7 +5504,16 @@ fn the_models_page_draws_the_rows_that_landed_while_more_are_out() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let mut screen = String::new();
     for y in 0..14 {
@@ -5265,7 +5584,16 @@ fn the_models_page_lists_the_catalog_under_the_page_cursor() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let mut screen = String::new();
     for y in 0..14 {
@@ -5366,7 +5694,16 @@ fn the_models_page_lays_the_catalog_out_in_titled_columns() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(120, 26)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let row = |y: u16| -> Vec<String> {
         (0..120)
@@ -5440,7 +5777,16 @@ fn a_narrow_pane_drops_the_columns_before_the_names() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(64, 18)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let mut text = String::new();
     for y in 0..18 {
@@ -5466,7 +5812,14 @@ fn the_settings_page_keeps_its_air() {
         let mut terminal = Terminal::new(TestBackend::new(90, height)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    &settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         (0..height)
@@ -5532,7 +5885,16 @@ fn the_catalog_titles_are_typeset_apart_from_their_cells() {
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(110, 26)).unwrap();
     terminal
-        .draw(|frame| render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits))
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
         .unwrap();
     let row = |y: usize| -> Vec<(String, ratatui::style::Style)> {
         (0..110)
@@ -5603,7 +5965,14 @@ fn the_models_page_keeps_its_filter_box_where_it_stands() {
         let mut terminal = Terminal::new(TestBackend::new(100, 26)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    &settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         let text = |y: usize| {
@@ -5665,7 +6034,14 @@ fn a_filter_with_no_match_keeps_the_titles_over_its_message() {
         let mut terminal = Terminal::new(TestBackend::new(100, 18)).unwrap();
         terminal
             .draw(|frame| {
-                render_settings(frame, &settings, &DARK, &crate::icons::UNICODE, &mut hits)
+                render_settings(
+                    frame,
+                    &settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    &mut None,
+                )
             })
             .unwrap();
         let text = |y: usize| {

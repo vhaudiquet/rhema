@@ -18,8 +18,84 @@ const PAGE_TOP: u16 = 2;
 /// The height under which the top margin shrinks to one row.
 const PAGE_TOP_MIN_HEIGHT: u16 = 22;
 
-/// The settings screen: the sidebar of sections on the left, the selected
-/// section's page on the right, its key hints pinned to the bottom row.
+/// The About page's tallest logo, in cell rows; the width doubles it
+/// because cells are roughly twice as tall as wide, so the square art
+/// stays square. A short page shrinks the image rather than clip the
+/// fields under it, and drops it below [`ABOUT_LOGO_MIN_ROWS`].
+const ABOUT_LOGO_ROWS: u16 = 8;
+/// The shortest logo that still reads as the mark.
+const ABOUT_LOGO_MIN_ROWS: u16 = 4;
+/// Lines every page carries above its body: the title, the rule, and
+/// one row of air.
+const PAGE_HEADER_ROWS: u16 = 3;
+
+/// The settings page's boxes: the sidebar's column, the page's content
+/// and footer, and the rows of air above the content.
+pub(super) struct PageAreas {
+    pub(super) sidebar: Rect,
+    pub(super) content: Rect,
+    pub(super) footer: Rect,
+    pub(super) top: u16,
+}
+
+/// Lays the settings screen out. The sidebar holds its longest label,
+/// "Decision models", with the marker and the padding: two cells of air
+/// inside its edge, one against the page. The page keeps its hints off
+/// the bottom edge, one row of air above the border.
+pub(super) fn page_areas(area: Rect) -> PageAreas {
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    let top = if inner.height >= PAGE_TOP_MIN_HEIGHT {
+        PAGE_TOP
+    } else {
+        1
+    };
+    let [sidebar, page_area] =
+        Layout::horizontal([Constraint::Length(20), Constraint::Min(24)]).areas(inner);
+    let [content, footer] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(page_area);
+    PageAreas {
+        sidebar,
+        content,
+        footer,
+        top,
+    }
+}
+
+/// The About page's logo rect: the image sits directly below the
+/// "About" heading, above the fields. `body_rows` is the field body's
+/// wrapped line count at this width, so the image only ever takes
+/// rows the page can spare; `None` when this is another page, the
+/// page is too short or too narrow, or the mark would be too small
+/// to read.
+pub(super) fn about_logo_in(
+    areas: &PageAreas,
+    section: SettingsSection,
+    body_rows: u16,
+) -> Option<Rect> {
+    if section != SettingsSection::About {
+        return None;
+    }
+    // Below the heading (title, rule, one row of air), the image and
+    // one blank row, then the body. Nothing renders past the footer.
+    let reserved = areas.top + PAGE_HEADER_ROWS + body_rows;
+    let spare = areas.content.height.saturating_sub(reserved);
+    let rows = ABOUT_LOGO_ROWS.min(spare.saturating_sub(1));
+    if rows < ABOUT_LOGO_MIN_ROWS {
+        return None;
+    }
+    let text_width = areas.content.width.saturating_sub(PAGE_PAD * 2);
+    let cols = rows * 2;
+    if cols > text_width {
+        return None;
+    }
+    Some(Rect {
+        x: areas.content.x + PAGE_PAD,
+        y: areas.content.y + areas.top + PAGE_HEADER_ROWS,
+        width: cols,
+        height: rows,
+    })
+}
+
 /// The settings screen: the sidebar of sections on the left, the
 /// selected section's page, titled, ruled, padded, on the right, its
 /// key hints pinned to the bottom row, and the add-instance dialog
@@ -32,26 +108,16 @@ pub(crate) fn render_settings(
     theme: &Theme,
     icons: &crate::icons::Icons,
     hits: &mut Vec<(Rect, SettingsHit)>,
+    logo_rect: &mut Option<Rect>,
 ) {
     let area = frame.area();
     let block = super::chrome::panel(None, theme);
-    let inner = block.inner(area);
     frame.render_widget(block, area);
-
-    // The sidebar holds its longest label, "Decision models", with
-    // the marker and the padding: two cells of air inside its edge, one
-    // against the page.
-    let top = if inner.height >= PAGE_TOP_MIN_HEIGHT {
-        PAGE_TOP
-    } else {
-        1
-    };
-    let [sidebar_area, page_area] =
-        Layout::horizontal([Constraint::Length(20), Constraint::Min(24)]).areas(inner);
-    // The page keeps its hints off the bottom edge, one row of air
-    // above the border.
-    let [content_area, footer_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(page_area);
+    let areas = page_areas(area);
+    let sidebar_area = areas.sidebar;
+    let content_area = areas.content;
+    let footer_area = areas.footer;
+    let top = areas.top;
     // The content pane wraps at its true text width, and the page sits
     // two rows under the border, three cells in from the sidebar.
     let text_width = content_area.width.saturating_sub(PAGE_PAD * 2) as usize;
@@ -96,7 +162,20 @@ pub(crate) fn render_settings(
         sidebar_area,
     );
 
-    let (page, footer, row_hits) = settings_page(settings, theme, text_width);
+    let about_logo = (settings.section == SettingsSection::About && crate::term_image::supported())
+        .then(|| {
+            let (measured, _, _) = settings_page(settings, theme, text_width, None);
+            let body_rows = u16::try_from(measured.len().saturating_sub(3)).unwrap_or(u16::MAX);
+            about_logo_in(&areas, settings.section, body_rows)
+        })
+        .flatten();
+    *logo_rect = about_logo;
+    let (page, footer, row_hits) = settings_page(
+        settings,
+        theme,
+        text_width,
+        about_logo.map(|rect| rect.height),
+    );
     // The Models page's rows are the shared picker's, drawn under the
     // page's heading: one cursor, the page's, over one list.
     let models_page = settings.section == SettingsSection::Models;
@@ -452,6 +531,7 @@ pub(crate) fn settings_page(
     settings: &crate::screens::SettingsScreen,
     theme: &Theme,
     width: usize,
+    logo_rows: Option<u16>,
 ) -> (
     Vec<Line<'static>>,
     Vec<Span<'static>>,
@@ -1379,6 +1459,12 @@ pub(crate) fn settings_page(
             )
         }
         SettingsSection::About => {
+            if let Some(rows) = logo_rows {
+                // The image composites over these rows after the
+                // frame; the version line sits one row under it.
+                lines.extend(std::iter::repeat_n(Line::default(), usize::from(rows)));
+                lines.push(Line::default());
+            }
             lines.push(Line::from(
                 Span::raw(format!("Rhema Code {}", env!("CARGO_PKG_VERSION"))).bold(),
             ));
