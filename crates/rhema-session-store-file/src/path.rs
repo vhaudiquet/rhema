@@ -73,8 +73,8 @@ impl PathStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use rhema_core::{Message, Role};
+    use std::fs;
 
     fn session_with(prompt: &str) -> Session {
         Session {
