@@ -14,6 +14,25 @@ use ratatui::{Terminal, backend::TestBackend};
 use rhema_provider::ModelCard;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The page's text alone, the frame and sidebar cut away and the
+/// lines joined, so a phrase the page wraps can be matched whole.
+/// The sidebar takes the first 21 cells (border and its 20) and the
+/// page pads 3 more.
+fn page_text(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            line.chars()
+                .skip(24)
+                .collect::<String>()
+                .trim_end_matches(['│', ' '])
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn model(id: &str) -> ModelCard {
     ModelCard {
         id: id.to_owned(),
@@ -749,16 +768,20 @@ fn the_usage_page_shows_the_detailed_split() {
                 .map(|x| terminal.backend().buffer()[(x, y)].symbol())
                 .collect::<String>()
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(text.contains("Detailed Session Usage"), "{text}");
     // The note names each of the three counts once, so the rows stay
     // three figures wide.
     assert!(
-        text.contains("what one request carried on average"),
+        page_text(&text).contains("what one request carried on average"),
         "{text}"
     );
-    assert!(text.contains("counted once at about four"), "{text}");
-    assert!(text.contains("requests; 78% cached"), "{text}");
+    assert!(
+        page_text(&text).contains("counted once at about four"),
+        "{text}"
+    );
+    assert!(page_text(&text).contains("requests; 78% cached"), "{text}");
     // Every row carries all three counts, the total included.
     assert!(
         text.contains("10k sent \u{b7} ~94.5k log \u{b7} 100k billed"),
@@ -816,7 +839,8 @@ fn the_usage_page_shows_the_views_shape() {
                     .map(|x| terminal.backend().buffer()[(x, y)].symbol())
                     .collect::<String>()
             })
-            .collect::<String>()
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::Usage;
@@ -866,10 +890,9 @@ fn the_usage_page_shows_the_views_shape() {
     // The row wraps at the pane's width, so the note is matched in
     // pieces.
     assert!(
-        text.contains("under budget · 5 requests rode the log"),
+        page_text(&text).contains("under budget · 5 requests rode the log whole"),
         "{text}"
     );
-    assert!(text.contains("whole"), "{text}");
 
     // The image cap below the byte budget: the request carried ten of
     // thirty-two images, and the page says so instead of claiming the
@@ -883,7 +906,7 @@ fn the_usage_page_shows_the_views_shape() {
     });
     let text = draw(&settings);
     assert!(
-        text.contains("under budget · 10 of 32 images in view"),
+        page_text(&text).contains("under budget · 10 of 32 images in view"),
         "{text}"
     );
 
@@ -2007,20 +2030,21 @@ fn the_page_renders_its_title_and_rule() {
 #[test]
 fn the_about_logo_sits_below_the_heading() {
     let areas = crate::ui::settings::page_areas(Rect::new(0, 0, 100, 30));
-    // 30 rows: 26 of content, 2 air, the one-line header, a 9-line body.
+    // 30 rows: 26 of content, 2 air, the header and its air row, a
+    // 9-line body.
     let rect = crate::ui::settings::about_logo_in(&areas, SettingsSection::About, 9).unwrap();
     assert_eq!(rect.width, 16);
     assert_eq!(rect.height, 8);
-    assert_eq!(rect.x, areas.content.x + 3, "left-aligned with the fields");
-    assert_eq!(rect.y, areas.content.y + areas.top + 1);
+    assert_eq!(rect.x, areas.content.x + 5, "left-aligned with the fields");
+    assert_eq!(rect.y, areas.content.y + areas.top + 2);
     assert!(
         crate::ui::settings::about_logo_in(&areas, SettingsSection::Providers, 9).is_none(),
         "only the About page carries the logo"
     );
-    // 22 rows: 18 of content and the same body leave 6 rows of mark.
+    // 22 rows: 18 of content and the same body leave 5 rows of mark.
     let tight = crate::ui::settings::page_areas(Rect::new(0, 0, 100, 22));
     let rect = crate::ui::settings::about_logo_in(&tight, SettingsSection::About, 9).unwrap();
-    assert_eq!(rect.height, 6, "a short page shrinks the mark");
+    assert_eq!(rect.height, 5, "a short page shrinks the mark");
     // The measured page reserves the mark, then one row of air.
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::About;
@@ -5380,7 +5404,8 @@ fn the_decision_page_renders_its_rows_and_one_add_row() {
     );
     assert!(
         // The kind reads as stored, the file's spelling.
-        text.contains("Local Jev · jev · jev-latest · http://localhost:30000  no key · default"),
+        page_text(&text)
+            .contains("Local Jev · jev · jev-latest · http://localhost:30000 no key · default"),
         "the default, the blank model's default, the endpoint, the missing key: {text}"
     );
     assert_eq!(
@@ -6015,8 +6040,8 @@ fn the_models_page_lists_the_catalog_under_the_page_cursor() {
         .expect("the heading row");
     assert_eq!(
         column_of(heading, "Models"),
-        Some(id_x - 2),
-        "the list sits in the page's text column: {screen}"
+        Some(id_x - 4),
+        "the list sits two cells in under the title: {screen}"
     );
     let rows: Vec<usize> = hits
         .iter()

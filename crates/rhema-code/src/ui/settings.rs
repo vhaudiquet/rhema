@@ -26,8 +26,12 @@ const ABOUT_LOGO_ROWS: u16 = 8;
 /// The shortest logo that still reads as the mark.
 const ABOUT_LOGO_MIN_ROWS: u16 = 4;
 /// Lines every page carries above its body: one header line, the
-/// section's title, rule, and state together.
-const PAGE_HEADER_ROWS: u16 = 1;
+/// section's title, rule, and state together, and one row of air.
+const PAGE_HEADER_ROWS: u16 = 2;
+
+/// How far the body sits in under the header line: the title anchors
+/// the page, the rows read as its content.
+const PAGE_BODY_INDENT: usize = 2;
 
 /// The widest text column a page draws. Past it, a field's value and
 /// its label drift apart on a wide terminal, and prose wraps into
@@ -110,7 +114,7 @@ pub(super) fn about_logo_in(
         return None;
     }
     Some(Rect {
-        x: areas.content.x + PAGE_PAD,
+        x: areas.content.x + PAGE_PAD + PAGE_BODY_INDENT as u16,
         y: areas.content.y + areas.top + PAGE_HEADER_ROWS,
         width: cols,
         height: rows,
@@ -150,13 +154,14 @@ pub(crate) fn render_settings(
     // row is a click target; the list scrolls to keep the selection in
     // view on a short terminal.
     if let Some(sidebar_area) = areas.sidebar {
-        let rule = "─".repeat(sidebar_area.width.saturating_sub(2) as usize);
         let header = [
             Line::from(vec![
                 Span::raw(icons.settings).fg(theme.accent_text),
                 Span::raw(" Settings").bold(),
             ]),
-            Line::from(Span::raw(rule).fg(theme.border_strong)),
+            // The heading keeps the page header's air row: no rule of
+            // its own, and the sections start level with the page body.
+            Line::default(),
         ];
         let entries = sidebar_entries(settings, theme);
         let viewport = sidebar_area
@@ -267,11 +272,13 @@ pub(crate) fn render_settings(
         if y >= content_area.y.saturating_add(content_area.height) {
             continue;
         }
+        let indented = line_index >= PAGE_HEADER_ROWS as usize;
         hits.push((
             Rect {
-                x: content_area.x + PAGE_PAD,
+                x: content_area.x + PAGE_PAD + if indented { PAGE_BODY_INDENT as u16 } else { 0 },
                 y,
-                width: text_width as u16,
+                width: text_width.saturating_sub(if indented { PAGE_BODY_INDENT } else { 0 })
+                    as u16,
                 height: 1,
             },
             hit,
@@ -290,9 +297,9 @@ pub(crate) fn render_settings(
         let rows = super::model_picker::render_model_picker(
             frame,
             Rect {
-                x: content_area.x + PAGE_PAD,
+                x: content_area.x + PAGE_PAD + PAGE_BODY_INDENT as u16,
                 y: content_area.y + header,
-                width: text_width as u16,
+                width: text_width.saturating_sub(PAGE_BODY_INDENT) as u16,
                 height: room,
             },
             &settings.model_picker,
@@ -854,10 +861,13 @@ pub(crate) fn settings_page(
     let footer = |hints: &str| vec![Span::raw(hints.to_owned()).fg(theme.text3)];
     let hints = page_footer(settings, width);
     // Every page opens with one header line: its title, a rule, and
-    // the section's state at the rule's tail. The interactive row
-    // indices count this line in.
-    let mut lines = vec![page_header(settings, theme, width)];
-    match settings.section {
+    // the section's state at the rule's tail, then a row of air. The
+    // interactive row indices count these lines in.
+    let mut lines = vec![page_header(settings, theme, width), Line::default()];
+    // The body sits one step in under the header: it wraps two cells
+    // narrower, and every body line takes the indent below.
+    let width = width.saturating_sub(PAGE_BODY_INDENT);
+    let (mut lines, footer, row_hits) = match settings.section {
         // The picker draws this page's rows under the heading.
         SettingsSection::Models => (lines, Vec::new(), Vec::new()),
         SettingsSection::Providers => {
@@ -1799,5 +1809,12 @@ pub(crate) fn settings_page(
             ));
             (lines, footer(&hints), Vec::new())
         }
+    };
+    for line in lines.iter_mut().skip(PAGE_HEADER_ROWS as usize) {
+        let style = line.style;
+        let mut spans = vec![Span::raw(" ".repeat(PAGE_BODY_INDENT))];
+        spans.append(&mut line.spans);
+        *line = Line::from(spans).style(style);
     }
+    (lines, footer, row_hits)
 }
