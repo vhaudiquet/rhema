@@ -1085,8 +1085,8 @@ pub(crate) fn render_line(
             // with the exit code trailing in brackets, green for zero,
             // red for anything else.
             if name == "bash" {
-                let mut spans = vec![Span::raw("$ ").fg(theme.text3)];
-                spans.push(Span::raw(transcript::describe(name, args)));
+                let mut spans = vec![Span::raw("$ ").fg(theme.text2)];
+                spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
                 match code {
                     Some(0) => spans.push(Span::raw(" [0]").fg(theme.ok)),
                     Some(n) => spans.push(Span::raw(format!(" [{n}]")).fg(theme.error)),
@@ -1102,22 +1102,22 @@ pub(crate) fn render_line(
             if name == "subagent" {
                 let mut spans = vec![Span::raw(format!("{badge} ")).fg(theme.text3)];
                 match ok {
-                    Some(true) => spans.push(Span::raw("✓ ").fg(theme.ok)),
+                    Some(true) => spans.push(Span::raw("✓ ").fg(theme.text3)),
                     Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
                     // Still running: keep the mark column aligned.
                     None => spans.push(Span::raw("  ")),
                 }
-                spans.push(Span::raw(transcript::describe(name, args)));
+                spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
                 return Line::from(spans);
             }
             let mut spans = vec![Span::raw("⌁ ").fg(theme.text3)];
             match ok {
-                Some(true) => spans.push(Span::raw("✓ ").fg(theme.ok)),
+                Some(true) => spans.push(Span::raw("✓ ").fg(theme.text3)),
                 Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
                 // Still running: keep the mark column aligned.
                 None => spans.push(Span::raw("  ")),
             }
-            spans.push(Span::raw(transcript::describe(name, args)));
+            spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
             Line::from(spans)
         }
         transcript::Line::Notice(text) => {
@@ -1162,8 +1162,8 @@ pub(crate) fn tool_row(
         &command,
         width.saturating_sub(prefix_width + suffix_width + 1),
     );
-    let mut spans = vec![Span::raw("$ ").fg(theme.text3)];
-    spans.push(Span::raw(command.clone()));
+    let mut spans = vec![Span::raw("$ ").fg(theme.text2)];
+    spans.push(Span::raw(command.clone()).fg(theme.text3));
     if let Some((text, color)) = suffix {
         let gap = width
             .saturating_sub(prefix_width + command.width() + suffix_width)
