@@ -187,6 +187,8 @@ pub enum SettingsAction {
     CycleCursor,
     /// Toggle the transcript's scrollbar.
     ToggleScrollbar,
+    /// Put every Appearance choice back to its startup default.
+    ResetAppearance,
     /// Enter or `e` on a subagent row: open the definition in `$EDITOR`.
     /// The built-in has no file, the app copies it into the global
     /// directory first, where it shadows the built-in from then on.
@@ -1047,7 +1049,7 @@ impl SettingsScreen {
             SettingsSection::Providers => self.instance_rows().len(),
             SettingsSection::Profiles => self.profiles.len() + 1,
             SettingsSection::Sandbox => self.sandbox_rows().len(),
-            SettingsSection::Appearance => 6,
+            SettingsSection::Appearance => 7,
             SettingsSection::Skills => self.skills.len(),
             // The cap row leads; the definitions follow it.
             SettingsSection::Subagents => self.subagents.len() + 1,
@@ -1090,7 +1092,8 @@ impl SettingsScreen {
                 2 => SettingsAction::ToggleBackground,
                 3 => SettingsAction::ToggleIcons,
                 4 => SettingsAction::CycleCursor,
-                _ => SettingsAction::ToggleScrollbar,
+                5 => SettingsAction::ToggleScrollbar,
+                _ => SettingsAction::ResetAppearance,
             },
             SettingsSection::Subagents => match self.selected_subagent() {
                 Some(_) => SettingsAction::EditSubagent,

@@ -155,8 +155,8 @@ fn a_settings_dialog_fades_the_page_behind_it() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut Vec::new(),
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -196,8 +196,8 @@ fn the_add_dialog_frame_and_title_read_on_both_grounds() {
                     theme,
                     &crate::icons::UNICODE,
                     &mut Vec::new(),
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -262,8 +262,8 @@ fn the_appearance_labels_keep_a_gap_before_their_values() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -282,10 +282,143 @@ fn the_appearance_labels_keep_a_gap_before_their_values() {
     let row = |label: &str, value: &str| format!("{:<18}{value}", label);
     assert!(text.contains(&row("Background", "Native")), "{text}");
     assert!(text.contains(&row("Colors", "Rhema")), "{text}");
-    assert!(text.contains(&row("Theme", "Dark")), "{text}");
+    assert!(text.contains(&row("Dark mode", "Dark")), "{text}");
     assert!(text.contains(&row("Icons", "Nerd")), "{text}");
     assert!(text.contains(&row("Cursor", "Default")), "{text}");
     assert!(!text.contains("BackgroundNative"), "{text}");
+}
+
+/// The Appearance strip is the selector's result: it draws the real
+/// surfaces under the reset row, and the caret, the icon set and the
+/// rail it shows follow the toggles.
+#[test]
+fn the_appearance_strip_previews_the_caret_the_icons_and_the_rail() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Appearance;
+    settings.cursor = crate::cursor::CursorStyle::Block;
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    let mut draw = |settings: &crate::screens::SettingsScreen| {
+        let mut drawn = None;
+        terminal
+            .draw(|frame| {
+                drawn = Some(render_settings(
+                    frame,
+                    settings,
+                    &DARK,
+                    &crate::icons::UNICODE,
+                    &mut hits,
+                    true,
+                ));
+            })
+            .unwrap();
+        let drawn = drawn.expect("the frame drew");
+        let buffer = terminal.backend().buffer();
+        let rows = (0..40)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<String>>();
+        // The cells as drawn, and the card pieces reported, for the
+        // checks below.
+        let cells = (0..40)
+            .map(|y| (0..100).map(|x| buffer[(x, y)].clone()).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        (rows, cells, drawn.card)
+    };
+    let (rows, grid, pieces) = draw(&settings);
+    let row_of = |rows: &[String], needle: &str| {
+        rows.iter()
+            .position(|row| row.contains(needle))
+            .unwrap_or_else(|| panic!("no row carries {needle:?}: {rows:#?}"))
+    };
+    let reset = row_of(&rows, "Reset to defaults");
+    let prompt = row_of(&rows, "❯ add a regression test");
+    assert!(prompt > reset, "the strip sits under the selector");
+    // The input row closes on the frame's own column, not a cell short.
+    let corner = rows[prompt - 1]
+        .chars()
+        .position(|c| c == '╮')
+        .expect("the frame's top-right corner");
+    assert_eq!(
+        grid[prompt][corner].symbol(),
+        "│",
+        "the prompt row aligns with its frame: {}",
+        rows[prompt]
+    );
+    // The bubble's card is reported to the graphics pass: the prompt
+    // set's nine slices, the cap above the fill, the foot below it.
+    let bubble = row_of(&rows, "fix the failing parser test");
+    let piece = |sprite: u32| {
+        pieces
+            .iter()
+            .find(|piece| piece.sprite == sprite)
+            .unwrap_or_else(|| panic!("no piece for sprite {sprite}: {pieces:?}"))
+    };
+    let cap = piece(crate::term_image::Corner::TopLeft.sprite_id());
+    let fill = piece(crate::term_image::Edge::Fill.sprite_id());
+    let foot = piece(crate::term_image::Corner::BottomLeft.sprite_id());
+    assert_eq!(
+        fill.row as usize, bubble,
+        "the fill covers the bubble's row: {pieces:?}"
+    );
+    assert_eq!(cap.row + 1, fill.row, "the cap sits above the fill");
+    assert_eq!(foot.row, fill.row + fill.rows, "the foot closes the card");
+    // The pieces land on the drawn frame's cells: same rows, same
+    // columns.
+    let cap_row = bubble - 1;
+    let foot_row = bubble + 1;
+    assert_eq!(cap.row as usize, cap_row);
+    assert_eq!(foot.row as usize, foot_row);
+    let column = |row: &str, glyph: char| row.chars().position(|c| c == glyph).unwrap() as u16;
+    assert_eq!(column(&rows[cap_row], '╭'), cap.col);
+    assert_eq!(column(&rows[foot_row], '╰'), foot.col);
+    // Every corner anchors on the cell its arc draws, as in the
+    // transcript: a misplaced piece would tint the wrong cells.
+    for (sprite, glyph) in [
+        (crate::term_image::Corner::TopLeft.sprite_id(), '╭'),
+        (crate::term_image::Corner::TopRight.sprite_id(), '╮'),
+        (crate::term_image::Corner::BottomLeft.sprite_id(), '╰'),
+        (crate::term_image::Corner::BottomRight.sprite_id(), '╯'),
+    ] {
+        let piece = piece(sprite);
+        assert_eq!(
+            grid[piece.row as usize][piece.col as usize].symbol(),
+            glyph.to_string(),
+            "corner {sprite} sits on its glyph"
+        );
+    }
+    assert!(
+        rows[prompt].contains('█'),
+        "the block caret shows: {}",
+        rows[prompt]
+    );
+    let reply = row_of(&rows, "● The borrow");
+    assert!(
+        rows[reply].contains('▐'),
+        "the scrollbar rail shows: {}",
+        rows[reply]
+    );
+    // The real surfaces: the bubble frame, the shell call, the
+    // response bullet, the input frame and the footer segments.
+    for needle in ["╭", "cargo test -p rhema-code", "● ", "╰", "75k/4.2"] {
+        row_of(&rows, needle);
+    }
+    // The rail clears with the toggle, and the default caret is the
+    // thin neutral bar, not the block.
+    settings.cursor = crate::cursor::CursorStyle::Default;
+    settings.scrollbar = false;
+    let (rows, ..) = draw(&settings);
+    let prompt = row_of(&rows, "❯ add a regression test");
+    assert!(!rows[prompt].contains('█'), "{}", rows[prompt]);
+    let reply = row_of(&rows, "● The borrow");
+    assert!(
+        !rows[reply].contains('▐'),
+        "the rail clears: {}",
+        rows[reply]
+    );
 }
 
 /// The Sandbox page marks itself experimental before its rows. The
@@ -304,8 +437,8 @@ fn the_sandbox_page_marks_itself_experimental() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -350,8 +483,8 @@ fn the_sandbox_page_marks_active_in_green() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..40)
@@ -405,8 +538,8 @@ fn the_sandbox_add_dialog_shows_the_bubblewrap_form() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         let lines: Vec<String> = (0..40)
@@ -452,8 +585,8 @@ fn the_sandbox_add_dialog_shows_the_bubblewrap_form() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let lines: Vec<String> = (0..40)
@@ -516,8 +649,8 @@ fn the_sandbox_confirm_asks_about_this_instance() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let lines: Vec<String> = (0..40)
@@ -552,8 +685,8 @@ fn the_instance_confirm_names_the_provider_and_its_answer() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -588,8 +721,8 @@ fn the_websearch_confirm_names_the_provider_and_its_answer() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -623,8 +756,8 @@ fn the_profile_confirm_names_the_profile_and_its_answer() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -663,8 +796,8 @@ fn the_update_page_shows_the_versions_and_its_install_row() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..40)
@@ -758,8 +891,8 @@ fn the_usage_page_shows_the_detailed_split() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -829,8 +962,8 @@ fn the_usage_page_shows_the_views_shape() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..40)
@@ -959,8 +1092,8 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..24)
@@ -1060,8 +1193,8 @@ fn the_sidebar_scrolls_to_the_selected_section() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut Vec::new(),
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..14)
@@ -1107,8 +1240,8 @@ fn a_narrow_settings_screen_folds_the_sidebar_away() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut Vec::new(),
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..20)
@@ -1189,8 +1322,8 @@ fn the_sandbox_row_marks_active_with_the_state_word() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..40)
@@ -1266,8 +1399,8 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -1305,8 +1438,8 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -1374,8 +1507,8 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -1416,8 +1549,8 @@ fn the_subagents_cap_row_draws_its_value_and_the_default_tag() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..24)
@@ -1481,8 +1614,8 @@ fn the_subagents_page_caps_the_description_at_two_rows() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..24)
@@ -1570,8 +1703,8 @@ fn the_skills_page_caps_the_description_and_dims_the_license() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..24)
@@ -1661,8 +1794,8 @@ fn the_profiles_page_lists_the_registry_and_their_targets() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -1674,13 +1807,27 @@ fn the_profiles_page_lists_the_registry_and_their_targets() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("Profiles"), "the page titles: {text}");
-    assert!(
-        text.contains("google · gemini  active"),
-        "the configured row's details: {text}"
-    );
-    assert!(
-        text.contains("no provider  no key"),
-        "the empty row's details: {text}"
+    // The rows split into columns: the backend keeps one cell, the
+    // state another, so the two rows line up.
+    let row = |name: &str| {
+        text.lines()
+            .find(|line| line.contains(&format!("● {name}")))
+            .unwrap_or_else(|| panic!("no row for {name}: {text}"))
+    };
+    assert!(row("personal").contains("google/gemini"), "{text}");
+    assert!(row("personal").contains("active"), "{text}");
+    assert!(row("work").contains("no provider"), "{text}");
+    assert!(row("work").contains("no key"), "{text}");
+    // Display columns, not byte offsets: the selected row's marker is
+    // one glyph wider than the unselected row's two spaces.
+    let col = |line: &str, needle: &str| {
+        let at = line.find(needle).expect("the state");
+        line[..at].chars().count()
+    };
+    assert_eq!(
+        col(row("personal"), "active"),
+        col(row("work"), "no key"),
+        "the state column holds for both rows: {text}"
     );
     assert!(text.contains("+ Add a profile..."), "the add row: {text}");
     assert!(
@@ -1993,8 +2140,8 @@ fn the_page_renders_its_title_and_rule() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..24)
@@ -2048,8 +2195,8 @@ fn the_about_logo_sits_below_the_heading() {
     // The measured page reserves the mark, then one row of air.
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::About;
-    let (plain, _, _) = crate::ui::settings::settings_page(&settings, &DARK, 72, None);
-    let (page, _, _) = crate::ui::settings::settings_page(&settings, &DARK, 72, Some(4));
+    let (plain, ..) = crate::ui::settings::settings_page(&settings, &DARK, 72, None);
+    let (page, ..) = crate::ui::settings::settings_page(&settings, &DARK, 72, Some(4));
     assert_eq!(
         page.len(),
         plain.len() + 4 + 1,
@@ -2083,8 +2230,8 @@ fn the_add_dialog_starts_with_categories_then_lists_providers() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..18)
@@ -2134,8 +2281,8 @@ fn the_add_dialog_starts_with_categories_then_lists_providers() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..16)
@@ -3190,14 +3337,14 @@ mod scroll_tests {
         let mut hits = Vec::new();
         terminal
             .draw(|frame| {
-                crate::ui::settings::render_settings(
+                let _ = crate::ui::settings::render_settings(
                     frame,
                     &settings,
                     &crate::palette::DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -5069,8 +5216,8 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -5109,8 +5256,8 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -5158,8 +5305,8 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text = (0..24)
@@ -5303,8 +5450,8 @@ fn the_websearch_page_renders_no_ghost_add_row() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -5382,8 +5529,8 @@ fn the_decision_page_renders_its_rows_and_one_add_row() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -5428,8 +5575,8 @@ fn the_decision_page_renders_its_rows_and_one_add_row() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -5470,8 +5617,8 @@ fn the_decision_page_without_instances_states_the_fact() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..20)
@@ -5505,8 +5652,8 @@ fn the_decision_confirm_names_the_instance_and_its_answer() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let text: String = (0..40)
@@ -5543,8 +5690,8 @@ fn the_add_decision_dialog_renders_its_kinds_its_stages_and_the_masked_key() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..30)
@@ -5622,8 +5769,8 @@ fn the_websearch_and_decision_pages_say_so_when_empty() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..16)
@@ -5809,8 +5956,8 @@ fn a_short_providers_page_scrolls_to_its_selected_row() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let mut screen = String::new();
@@ -5845,8 +5992,8 @@ fn the_models_page_spins_while_the_catalog_loads() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let mut screen = String::new();
@@ -5907,8 +6054,8 @@ fn the_models_page_draws_the_rows_that_landed_while_more_are_out() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let mut screen = String::new();
@@ -5987,8 +6134,8 @@ fn the_models_page_lists_the_catalog_under_the_page_cursor() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let mut screen = String::new();
@@ -6097,8 +6244,8 @@ fn the_models_page_lays_the_catalog_out_in_titled_columns() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let row = |y: u16| -> Vec<String> {
@@ -6180,8 +6327,8 @@ fn a_narrow_pane_drops_the_columns_before_the_names() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let mut text = String::new();
@@ -6214,8 +6361,8 @@ fn the_settings_page_keeps_its_air() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         (0..height)
@@ -6287,8 +6434,8 @@ fn the_catalog_titles_are_typeset_apart_from_their_cells() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let row = |y: usize| -> Vec<(String, ratatui::style::Style)> {
@@ -6366,8 +6513,8 @@ fn the_models_page_keeps_its_filter_box_where_it_stands() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         let text = |y: usize| {
@@ -6435,8 +6582,8 @@ fn a_filter_with_no_match_keeps_the_titles_over_its_message() {
                     &DARK,
                     &crate::icons::UNICODE,
                     &mut hits,
-                    &mut None,
-                )
+                    false,
+                );
             })
             .unwrap();
         let text = |y: usize| {
@@ -6679,8 +6826,8 @@ fn the_page_caps_its_text_column() {
                 &DARK,
                 &crate::icons::UNICODE,
                 &mut hits,
-                &mut None,
-            )
+                false,
+            );
         })
         .unwrap();
     let rows: Vec<String> = (0..30)

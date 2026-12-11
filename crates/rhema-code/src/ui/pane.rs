@@ -412,113 +412,9 @@ pub(crate) fn render_transcript(
     app.bubble_pieces = Vec::new();
     if graphics {
         for (first_row, geometry) in &bubbles {
-            let foot_row = first_row + geometry.rows.saturating_sub(1);
-            // The card slices to the rows the viewport holds: a piece
-            // anchors on whole cells, and every cell it claims must be
-            // a well cell, the sprites are not the Paragraph, they
-            // clip nothing on their own.
-            let first = (*first_row).max(top);
-            let last = foot_row.min(top + visible.saturating_sub(1));
-            if first > last {
-                continue;
-            }
-            let width = geometry.width as u16;
+            let first_row = *first_row as isize - top as isize;
             let left = inner.x + geometry.left as u16;
-            let right = left + width - 1;
-            let screen_y = |row_index: usize| inner.y + (row_index - top) as u16;
-            // The card's own sprite set: the prompt set at the base,
-            // the notification set one width above, so both cards
-            // scroll under the same placement discipline.
-            let offset = geometry.fill.sprite_offset();
-            let mut card: Vec<BubblePiece> = Vec::new();
-            let mut edge = |sprite: u32, col: u16, row_index: usize, cols: u16, rows: u16| {
-                card.push(BubblePiece {
-                    sprite: sprite + offset,
-                    col,
-                    row: screen_y(row_index),
-                    cols,
-                    rows,
-                    slot: 0,
-                });
-            };
-            // The cap band: the two arcs and the rule between them.
-            if *first_row >= first && *first_row <= last {
-                edge(
-                    crate::term_image::Corner::TopLeft.sprite_id(),
-                    left,
-                    *first_row,
-                    1,
-                    1,
-                );
-                edge(
-                    crate::term_image::Edge::Top.sprite_id(),
-                    left + 1,
-                    *first_row,
-                    width - 2,
-                    1,
-                );
-                edge(
-                    crate::term_image::Corner::TopRight.sprite_id(),
-                    right,
-                    *first_row,
-                    1,
-                    1,
-                );
-            }
-            // The interior band: the fill and the two sides it runs
-            // between. `foot_row` tops the frame, so the band is empty
-            // on a single-row frame, saturating keeps it so.
-            let body_top = (*first_row + 1).max(first);
-            let body_foot = foot_row.saturating_sub(1).min(last);
-            if body_top <= body_foot {
-                let rows = (body_foot - body_top + 1) as u16;
-                edge(
-                    crate::term_image::Edge::Left.sprite_id(),
-                    left,
-                    body_top,
-                    1,
-                    rows,
-                );
-                edge(
-                    crate::term_image::Edge::Fill.sprite_id(),
-                    left + 1,
-                    body_top,
-                    width - 2,
-                    rows,
-                );
-                edge(
-                    crate::term_image::Edge::Right.sprite_id(),
-                    right,
-                    body_top,
-                    1,
-                    rows,
-                );
-            }
-            // The foot band: the rule and its two arcs.
-            if foot_row >= first && foot_row <= last {
-                edge(
-                    crate::term_image::Corner::BottomLeft.sprite_id(),
-                    left,
-                    foot_row,
-                    1,
-                    1,
-                );
-                edge(
-                    crate::term_image::Edge::Bottom.sprite_id(),
-                    left + 1,
-                    foot_row,
-                    width - 2,
-                    1,
-                );
-                edge(
-                    crate::term_image::Corner::BottomRight.sprite_id(),
-                    right,
-                    foot_row,
-                    1,
-                    1,
-                );
-            }
-            for piece in card {
+            for piece in card_pieces(geometry, first_row, left, inner.y, visible) {
                 let rect = Rect::new(piece.col, piece.row, piece.cols, piece.rows);
                 if occlusions.iter().any(|dialog| dialog.intersects(rect)) {
                     continue;
@@ -594,6 +490,126 @@ pub(crate) fn render_transcript(
     // window pass so the `lines` borrow the blocks render from has
     // fallen.
     app.transcript.clear_dirty();
+}
+
+/// One card's nine-slice pieces, clipped to a viewport. `first_row`
+/// is the cap's row relative to the viewport's first row, negative
+/// when the card starts above it, `left` the card's left column on
+/// screen, `viewport_y` and `viewport_rows` the rows the frame holds:
+/// a piece anchors on whole cells, so every cell it claims must be a
+/// viewport cell. The pieces are ordered cap, body, foot, and carry no
+/// slot: the caller numbers them.
+pub(crate) fn card_pieces(
+    geometry: &BubbleGeom,
+    first_row: isize,
+    left: u16,
+    viewport_y: u16,
+    viewport_rows: usize,
+) -> Vec<BubblePiece> {
+    let height = geometry.rows as isize;
+    let last = (viewport_rows as isize - 1).min(first_row + height - 1);
+    let first = first_row.max(0);
+    if viewport_rows == 0 || first > last {
+        return Vec::new();
+    }
+    let width = geometry.width as u16;
+    let right = left + width - 1;
+    // A relative row's screen row: the viewport's origin plus the row.
+    let screen_y = |row: isize| viewport_y + row as u16;
+    let offset = geometry.fill.sprite_offset();
+    let mut card: Vec<BubblePiece> = Vec::new();
+    let mut edge = |sprite: u32, col: u16, row: u16, cols: u16, rows: u16| {
+        card.push(BubblePiece {
+            sprite: sprite + offset,
+            col,
+            row,
+            cols,
+            rows,
+            slot: 0,
+        });
+    };
+    // The cap band: the two arcs and the rule between them. Drawn
+    // only when the cap row itself is in the viewport.
+    if first_row >= 0 {
+        let row = screen_y(first_row);
+        edge(
+            crate::term_image::Corner::TopLeft.sprite_id(),
+            left,
+            row,
+            1,
+            1,
+        );
+        edge(
+            crate::term_image::Edge::Top.sprite_id(),
+            left + 1,
+            row,
+            width - 2,
+            1,
+        );
+        edge(
+            crate::term_image::Corner::TopRight.sprite_id(),
+            right,
+            row,
+            1,
+            1,
+        );
+    }
+    // The interior band: the fill and the two sides it runs between.
+    // A card scrolled above the viewport fills from its first row.
+    let body_top = (first_row + 1).max(0);
+    let body_foot = (first_row + height - 2).min(last);
+    if body_top <= body_foot {
+        let rows = (body_foot - body_top + 1) as u16;
+        let row = screen_y(body_top);
+        edge(
+            crate::term_image::Edge::Left.sprite_id(),
+            left,
+            row,
+            1,
+            rows,
+        );
+        edge(
+            crate::term_image::Edge::Fill.sprite_id(),
+            left + 1,
+            row,
+            width - 2,
+            rows,
+        );
+        edge(
+            crate::term_image::Edge::Right.sprite_id(),
+            right,
+            row,
+            1,
+            rows,
+        );
+    }
+    // The foot band: the rule and its two arcs, drawn only when the
+    // foot row itself is in the viewport.
+    if last == first_row + height - 1 {
+        let row = screen_y(last);
+        edge(
+            crate::term_image::Corner::BottomLeft.sprite_id(),
+            left,
+            row,
+            1,
+            1,
+        );
+        edge(
+            crate::term_image::Edge::Bottom.sprite_id(),
+            left + 1,
+            row,
+            width - 2,
+            1,
+        );
+        edge(
+            crate::term_image::Corner::BottomRight.sprite_id(),
+            right,
+            row,
+            1,
+            1,
+        );
+    }
+    card
 }
 
 /// The scroll rail in the transcript's right margin: one half-block

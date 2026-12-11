@@ -121,6 +121,25 @@ pub(super) fn about_logo_in(
     })
 }
 
+/// What `render_settings` reports beside the drawn frame: the logo
+/// rect, and the preview card's pieces for the runner's graphics pass.
+#[derive(Debug, Default)]
+pub(crate) struct SettingsFrame {
+    pub(crate) logo: Option<Rect>,
+    /// The pieces are empty unless the terminal draws the card.
+    pub(crate) card: Vec<BubblePiece>,
+}
+
+/// One settings page as the renderer consumes it: the rows, the
+/// footer's key hints, the clickable rows by line, and the preview
+/// cards by line (the Appearance strip's bubble).
+pub(crate) type Page = (
+    Vec<Line<'static>>,
+    Vec<Span<'static>>,
+    Vec<(usize, SettingsHit)>,
+    Vec<(usize, super::pane::BubbleGeom)>,
+);
+
 /// The settings screen: the sidebar of sections on the left, the
 /// selected section's page, titled, ruled, padded, on the right, its
 /// key hints pinned to the bottom row, and the add-instance dialog
@@ -133,11 +152,24 @@ pub(crate) fn render_settings(
     theme: &Theme,
     icons: &crate::icons::Icons,
     hits: &mut Vec<(Rect, SettingsHit)>,
-    logo_rect: &mut Option<Rect>,
-) {
+    graphics: bool,
+) -> SettingsFrame {
     let area = frame.area();
     let block = super::chrome::panel(None, theme);
     frame.render_widget(block, area);
+    // A dialog dims the page and draws over it: the card's image sits
+    // under the text layer, so a piece left under a dialog would stay
+    // bright through the dim. No card while one is open.
+    let modal = settings.dialog.is_some()
+        || settings.add_profile.is_some()
+        || settings.sandbox_dialog.is_some()
+        || settings.sandbox_confirm.is_some()
+        || settings.mcp_dialog.is_some()
+        || settings.mcp_confirm.is_some()
+        || settings.websearch_confirm.is_some()
+        || settings.decision_confirm.is_some()
+        || settings.instance_confirm.is_some()
+        || settings.profile_confirm.is_some();
     let areas = page_areas(area);
     let content_area = areas.content;
     let footer_area = areas.footer;
@@ -220,14 +252,13 @@ pub(crate) fn render_settings(
 
     let about_logo = (settings.section == SettingsSection::About && crate::term_image::supported())
         .then(|| {
-            let (measured, _, _) = settings_page(settings, theme, text_width, None);
+            let (measured, ..) = settings_page(settings, theme, text_width, None);
             let body_rows = u16::try_from(measured.len().saturating_sub(PAGE_HEADER_ROWS as usize))
                 .unwrap_or(u16::MAX);
             about_logo_in(&areas, settings.section, body_rows)
         })
         .flatten();
-    *logo_rect = about_logo;
-    let (page, footer, row_hits) = settings_page(
+    let (page, footer, row_hits, cards) = settings_page(
         settings,
         theme,
         text_width,
@@ -284,6 +315,30 @@ pub(crate) fn render_settings(
             hit,
         ));
     }
+    // The Appearance strip's card: the bubble's fill is an image, so
+    // the cells it covers go to the runner's graphics pass, the same
+    // nine-slice the transcript's cards place under the text.
+    let mut bubbles = Vec::new();
+    if graphics && !modal {
+        let rows = content_area.height.saturating_sub(top) as usize;
+        for (line, geometry) in &cards {
+            let first_row = *line as isize - scroll as isize;
+            // The page indents its body after the strip is built, so
+            // the card sits that far right of the strip's own column.
+            let left = content_area.x + PAGE_PAD + PAGE_BODY_INDENT as u16 + geometry.left as u16;
+            for piece in
+                super::pane::card_pieces(geometry, first_row, left, content_area.y + top, rows)
+            {
+                bubbles.push(piece);
+            }
+        }
+        // Slots ride the list's order, one per piece, as in the
+        // transcript: the runner's placement ids stay put across the
+        // frames that keep the same pieces.
+        for (index, piece) in bubbles.iter_mut().enumerate() {
+            piece.slot = index as u16 + 1;
+        }
+    }
     if models_page && content_area.height > top + 2 {
         // Under the header the page builder laid out. The list sits on
         // the page's own text column, so its cursor lands where every
@@ -334,16 +389,6 @@ pub(crate) fn render_settings(
         footer_area,
     );
 
-    let modal = settings.dialog.is_some()
-        || settings.add_profile.is_some()
-        || settings.sandbox_dialog.is_some()
-        || settings.sandbox_confirm.is_some()
-        || settings.mcp_dialog.is_some()
-        || settings.mcp_confirm.is_some()
-        || settings.websearch_confirm.is_some()
-        || settings.decision_confirm.is_some()
-        || settings.instance_confirm.is_some()
-        || settings.profile_confirm.is_some();
     if modal {
         super::chrome::dim_backdrop(frame.buffer_mut(), theme);
     }
@@ -382,6 +427,10 @@ pub(crate) fn render_settings(
     }
     if let Some(name) = &settings.profile_confirm {
         render_deletion_confirm(frame, "profile", name, theme);
+    }
+    SettingsFrame {
+        logo: about_logo,
+        card: bubbles,
     }
 }
 
@@ -475,6 +524,199 @@ pub(crate) fn settings_row(line: Line<'static>, selected: bool, theme: &Theme) -
     } else {
         line
     }
+}
+
+/// The Appearance page's live sample: one line of each surface the
+/// app draws (a prompt bubble, a tool call, a response, the input box,
+/// the footer), in the theme on screen, so every toggle above shows
+/// itself in the same frame. The strip sits under the selector: the
+/// rows are the controls, the strip is their result.
+fn appearance_strip(
+    settings: &crate::screens::SettingsScreen,
+    theme: &Theme,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<(usize, super::pane::BubbleGeom)>) {
+    if width == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let icons = if settings.icons_nerd {
+        &crate::icons::NERD
+    } else {
+        &crate::icons::UNICODE
+    };
+    // The rail takes the pane's last column, as in the transcript: the
+    // sample rows wrap a cell short so the rail never covers text. The
+    // scrollbar toggle draws or clears it.
+    let rail = settings.scrollbar;
+    let body = width.saturating_sub(if rail { 1 } else { 0 });
+    let mut lines = Vec::new();
+
+    // The reader's prompt: the real bubble, right-aligned. Its card
+    // fill is an image, so the geometry rides back to the caller and
+    // the runner's graphics pass paints it, the same nine-slice the
+    // transcript places.
+    let mut cards = Vec::new();
+    let (bubble, geometry) =
+        super::pane::render_user("fix the failing parser test", &[], &[], theme, body);
+    if let Some(geometry) = geometry {
+        cards.push((lines.len() + geometry.first_row, geometry));
+    }
+    lines.extend(bubble);
+
+    // A tool call: the real transcript row for a finished shell call.
+    lines.push(super::pane::render_line(
+        &crate::transcript::Line::ToolCall {
+            id: "preview".to_owned(),
+            name: "bash".to_owned(),
+            args: r#"{"command": "cargo test -p rhema-code"}"#.to_owned(),
+            ok: Some(true),
+            code: Some(0),
+        },
+        theme,
+        icons.subagent,
+    ));
+
+    // The model's reply: the markdown renderer for the text, the
+    // response bullet in front, wrapped at the transcript's width
+    // (two cells for the bullet, one more for the rail).
+    let reply_width = body.saturating_sub(2).saturating_sub(usize::from(rail));
+    let reply =
+        crate::markdown::render_markdown("The borrow ends before the retry.", theme, reply_width);
+    let text = reply
+        .first()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    lines.extend(wrap_line(
+        &Line::from(vec![
+            Span::styled("● ", Style::default().fg(theme.accent_text)),
+            Span::raw(text).fg(theme.text),
+        ]),
+        body,
+    ));
+
+    if rail {
+        // The rail over the sample rows: a track in the border tone
+        // with a brighter thumb over the window it marks.
+        let thumb = 0..lines.len().min(4);
+        for (index, line) in lines.iter_mut().enumerate() {
+            let used = line.width();
+            line.spans
+                .push(Span::raw(" ".repeat(body.saturating_sub(used))));
+            line.spans
+                .push(Span::raw("▐").fg(if thumb.contains(&index) {
+                    theme.text3
+                } else {
+                    theme.border
+                }));
+        }
+    }
+
+    // The input box: the real frame, the prompt, and the caret the
+    // cursor toggle picks (the terminal's own reads as a thin neutral
+    // bar, the picked shapes take the accent).
+    let (caret, caret_ink) = match settings.cursor {
+        crate::cursor::CursorStyle::Default => ("▏", theme.text3),
+        crate::cursor::CursorStyle::Block => ("█", theme.accent_text),
+        crate::cursor::CursorStyle::Line => ("│", theme.accent_text),
+        crate::cursor::CursorStyle::Underline => ("▁", theme.accent_text),
+    };
+    let inner_width = width.saturating_sub(2);
+    let prompt = Line::from(vec![
+        Span::raw("❯ ").fg(theme.text3),
+        Span::raw("add a regression test").fg(theme.text),
+        Span::raw(caret).fg(caret_ink),
+    ]);
+    // The frame as rows, the way the pane hands a block to a paragraph:
+    // the top border, the inner row, the bottom border.
+    let edge = |left: char, right: char| {
+        Line::from(Span::styled(
+            format!("{left}{}{right}", "─".repeat(inner_width)),
+            Style::default().fg(theme.accent),
+        ))
+    };
+    lines.push(edge('╭', '╮'));
+    let mut row = vec![Span::styled("│", Style::default().fg(theme.accent))];
+    row.extend(prompt.spans);
+    let used = row.iter().map(|span| span.content.width()).sum::<usize>();
+    // `used` counts the opening border too, and the row must end on
+    // the same column as the frame's corners.
+    row.push(Span::raw(" ".repeat(inner_width + 1 - used)));
+    row.push(Span::styled("│", Style::default().fg(theme.accent)));
+    lines.push(Line::from(row));
+    lines.push(edge('╰', '╯'));
+
+    // The footer: the same segments and inks the real bar draws, with
+    // sample figures. A narrow pane cuts the model id, as the real bar
+    // cuts whatever runs past its edge.
+    let fraction = 0.018;
+    let model = "subq-savant-1.4-free";
+    let footer = |model: &str| {
+        vec![
+            Span::raw(" ῥ").fg(theme.accent_text),
+            Span::raw(" · ").fg(theme.text3),
+            Span::raw("personal").fg(crate::palette::default_profile_color("personal", theme)),
+            Span::raw(format!(" · {} ", icons.folder)).fg(theme.text3),
+            Span::raw("prjs/").fg(theme.text3),
+            Span::raw("rhema").fg(theme.text2).bold(),
+            Span::raw(format!(" · {model}")).fg(theme.text2),
+            Span::raw(format!(" · {} M", icons.thinking)).fg(theme.text3),
+            Span::raw(format!(
+                " · {} 75k/4.2M ({:.1}%)",
+                (icons.context)(fraction),
+                fraction * 100.0
+            ))
+            .fg(theme.text3),
+            Span::raw(" · $0.00").fg(theme.text3),
+        ]
+    };
+    // The bar is one row whatever the terminal: the pane's edge cuts
+    // it, the same way the real footer loses its tail on a narrow
+    // window. A segment half over the edge is cut with an ellipsis.
+    let mut used = 0;
+    let mut spans = Vec::new();
+    for span in footer(model) {
+        let room = width.saturating_sub(used);
+        if room == 0 {
+            break;
+        }
+        if span.content.width() <= room {
+            used += span.content.width();
+            spans.push(span);
+        } else {
+            spans.push(Span::styled(column(&span.content, room).0, span.style));
+            break;
+        }
+    }
+    lines.push(Line::from(spans));
+    (lines, cards)
+}
+
+/// One table cell: the text cut to `width` display cells, an ellipsis
+/// when it does not fit, and the padding that keeps the next column
+/// starting on the same cell on every row.
+fn column(text: &str, width: usize) -> (String, String) {
+    let fits = text.width() <= width;
+    let budget = if fits { width } else { width.saturating_sub(1) };
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > budget {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    if !fits && width > 0 {
+        out.push('…');
+        used += 1;
+    }
+    (out, " ".repeat(width.saturating_sub(used)))
 }
 
 /// A row's state, as a word: the one vocabulary every settings page
@@ -775,7 +1017,7 @@ fn page_footer(settings: &crate::screens::SettingsScreen, width: usize) -> Strin
             }
         }
         SettingsSection::Appearance => {
-            "enter toggles · c colors · t theme · b background · i icons · s cursor · r scrollbar"
+            "enter toggles · c colors · t dark · b background · i icons · s cursor · r scrollbar"
                 .to_owned()
         }
         SettingsSection::Subagents => {
@@ -853,11 +1095,7 @@ pub(crate) fn settings_page(
     theme: &Theme,
     width: usize,
     logo_rows: Option<u16>,
-) -> (
-    Vec<Line<'static>>,
-    Vec<Span<'static>>,
-    Vec<(usize, SettingsHit)>,
-) {
+) -> Page {
     let footer = |hints: &str| vec![Span::raw(hints.to_owned()).fg(theme.text3)];
     let hints = page_footer(settings, width);
     // Every page opens with one header line: its title, a rule, and
@@ -867,6 +1105,9 @@ pub(crate) fn settings_page(
     // The body sits one step in under the header: it wraps two cells
     // narrower, and every body line takes the indent below.
     let width = width.saturating_sub(PAGE_BODY_INDENT);
+    // The page's cards, by rendered line: only the Appearance strip
+    // has one, and its fill is an image the graphics pass paints.
+    let mut cards: Vec<(usize, super::pane::BubbleGeom)> = Vec::new();
     let (mut lines, footer, row_hits) = match settings.section {
         // The picker draws this page's rows under the heading.
         SettingsSection::Models => (lines, Vec::new(), Vec::new()),
@@ -922,6 +1163,62 @@ pub(crate) fn settings_page(
         }
         SettingsSection::Profiles => {
             let mut row_hits = Vec::new();
+            // The rows read as a table: name, backend and state each
+            // keep one column, so a long name never shoves the next
+            // profile's provider/model under a different cell.
+            let targets: Vec<(String, Vec<RowState>)> = settings
+                .profiles
+                .iter()
+                .map(|row| {
+                    let mut target = match &row.provider {
+                        Some(provider) => provider.clone(),
+                        None => "no provider".to_owned(),
+                    };
+                    if let Some(model) = &row.model {
+                        target.push('/');
+                        target.push_str(model);
+                    }
+                    let mut states = Vec::new();
+                    if row.active {
+                        states.push(RowState::Active);
+                    }
+                    if !row.usable {
+                        states.push(RowState::NoKey);
+                    }
+                    (target, states)
+                })
+                .collect();
+            let states_text = |states: &[RowState]| {
+                states
+                    .iter()
+                    .map(|state| state.label())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            let name_max = settings
+                .profiles
+                .iter()
+                .map(|row| row.name.width())
+                .max()
+                .unwrap_or(0);
+            let target_max = targets
+                .iter()
+                .map(|(target, _)| target.width())
+                .max()
+                .unwrap_or(0);
+            let states_max = targets
+                .iter()
+                .map(|(_, states)| states_text(states).width())
+                .max()
+                .unwrap_or(0);
+            // The marker, the dot, one gap after each column, and the
+            // state column are fixed; the name and backend share the
+            // rest, the backend giving way first.
+            let budget = width.saturating_sub(6 + states_max);
+            let name_w = name_max.clamp(8, 20).min(budget.max(8));
+            let target_w = target_max
+                .clamp(8, 32)
+                .min(budget.saturating_sub(name_w).max(8));
             for (index, row) in settings.profiles.iter().enumerate() {
                 let selected = index == settings.row;
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));
@@ -932,31 +1229,17 @@ pub(crate) fn settings_page(
                     .as_deref()
                     .and_then(crate::palette::parse_hex_color)
                     .unwrap_or_else(|| crate::palette::default_profile_color(&row.name, theme));
-                let mut detail = String::new();
-                match &row.provider {
-                    Some(provider) => detail.push_str(provider),
-                    None => detail.push_str("no provider"),
-                }
-                if let Some(model) = &row.model {
-                    detail.push_str(&format!(" · {model}"));
-                }
-                let mut states = Vec::new();
-                if row.active {
-                    states.push(RowState::Active);
-                }
-                if !row.usable {
-                    states.push(RowState::NoKey);
-                }
+                let (name, name_pad) = column(&row.name, name_w);
+                let (target, target_pad) = column(&targets[index].0, target_w);
                 let mut spans = vec![
                     super::chrome::marker(selected, theme),
                     Span::raw("● ").fg(color),
-                    Span::raw(row.name.clone()).fg(color),
-                    Span::raw(format!("  {detail}")).fg(theme.text3),
+                    Span::raw(name).fg(color),
+                    Span::raw(format!("{name_pad} ")),
+                    Span::raw(target).fg(theme.text3),
+                    Span::raw(format!("{target_pad} ")),
                 ];
-                if !states.is_empty() {
-                    spans.push(Span::raw("  ").fg(theme.text3));
-                    spans.extend(row_states(&states, theme));
-                }
+                spans.extend(row_states(&targets[index].1, theme));
                 let line = Line::from(spans);
                 lines.push(settings_row(line, selected, theme));
             }
@@ -1052,7 +1335,10 @@ pub(crate) fn settings_page(
             let mut row_hits = Vec::new();
             let toggles = [
                 ("Colors", settings.colors.label()),
-                ("Theme", if settings.theme_dark { "Dark" } else { "Light" }),
+                (
+                    "Dark mode",
+                    if settings.theme_dark { "Dark" } else { "Light" },
+                ),
                 (
                     "Background",
                     if settings.background_native {
@@ -1073,6 +1359,13 @@ pub(crate) fn settings_page(
                 ("Scrollbar", if settings.scrollbar { "On" } else { "Off" }),
             ];
             for (index, (label, value)) in toggles.iter().enumerate() {
+                // The rows split into what paints the screen and what
+                // draws in it; the headings are lines, not targets.
+                if index == 0 {
+                    lines.push(Line::from(Span::raw("Theme").bold()));
+                } else if index == 3 {
+                    lines.push(Line::from(Span::raw("Terminal").bold()));
+                }
                 let selected = index == settings.row;
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));
                 let line = Line::from(vec![
@@ -1082,7 +1375,28 @@ pub(crate) fn settings_page(
                 ]);
                 lines.push(settings_row(line, selected, theme));
             }
+            // The reset row closes the selector: one enter puts every
+            // choice above back to its startup default.
+            let selected = settings.row == toggles.len();
+            row_hits.push((lines.len(), SettingsHit::PageRow(toggles.len())));
+            lines.push(settings_row(
+                Line::from(vec![
+                    super::chrome::marker(selected, theme),
+                    Span::raw("Reset to defaults").fg(theme.text2),
+                ]),
+                selected,
+                theme,
+            ));
             lines.push(Line::default());
+            lines.push(Line::from(super::chrome::rule(width, theme)));
+            let strip = lines.len();
+            let (preview, preview_cards) = appearance_strip(settings, theme, width);
+            lines.extend(preview);
+            cards.extend(
+                preview_cards
+                    .into_iter()
+                    .map(|(row, geometry)| (strip + row, geometry)),
+            );
             (lines, footer(&hints), row_hits)
         }
         SettingsSection::Skills => {
@@ -1816,5 +2130,5 @@ pub(crate) fn settings_page(
         spans.append(&mut line.spans);
         *line = Line::from(spans).style(style);
     }
-    (lines, footer, row_hits)
+    (lines, footer, row_hits, cards)
 }

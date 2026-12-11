@@ -1114,6 +1114,48 @@ impl App {
         Effect::SetCursorStyle(style)
     }
 
+    /// Puts every Appearance choice back to its startup default (the
+    /// Rhema palette, dark tokens, the terminal's background, Nerd
+    /// icons, the terminal's own caret, the scrollbar on) and persists
+    /// them in one save. The screen repaints this frame and the open
+    /// page's rows follow, like each toggle does on its own.
+    pub(crate) fn reset_appearance(&mut self) -> Vec<Effect> {
+        let colors = crate::palette::Palette::default();
+        let background = crate::palette::Background::default();
+        let icons = crate::icons::Flavor::default();
+        let cursor = crate::cursor::CursorStyle::default();
+        let scrollbar = true;
+        self.options.colors = colors;
+        self.options.theme = crate::palette::ThemeKind::Dark;
+        self.options.background = background;
+        self.options.icons = icons;
+        self.options.cursor = cursor;
+        self.options.scrollbar = scrollbar;
+        self.theme = self.options.resolved_theme();
+        self.icons = icons.set();
+        self.config.colors = Some(colors.stored_name().to_owned());
+        self.config.theme = Some("dark".to_owned());
+        self.config.background = Some(background.stored_name().to_owned());
+        let icons_name = if icons == crate::icons::Flavor::Nerd {
+            "nerd"
+        } else {
+            "unicode"
+        };
+        self.config.icons = Some(icons_name.to_owned());
+        self.config.cursor = Some(cursor.stored_name().to_owned());
+        self.config.scrollbar = Some(scrollbar);
+        if let Screen::Settings(settings) = &mut self.screen {
+            settings.colors = colors;
+            settings.theme_dark = true;
+            settings.background_native = background == crate::palette::Background::Native;
+            settings.icons_nerd = icons == crate::icons::Flavor::Nerd;
+            settings.cursor = cursor;
+            settings.scrollbar = scrollbar;
+        }
+        self.save_config();
+        vec![Effect::SetCursorStyle(cursor)]
+    }
+
     /// Flips the transcript's scrollbar and persists the choice, live
     /// like the theme toggle: the rail stops drawing (or comes back)
     /// this frame, and the config records it for the next startup. The

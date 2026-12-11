@@ -551,6 +551,7 @@ impl App {
                 self.toggle_scrollbar();
                 Vec::new()
             }
+            SettingsAction::ResetAppearance => self.reset_appearance(),
             SettingsAction::SelectSandbox(choice) => self.choose_sandbox(choice),
             SettingsAction::OpenSandboxDialog => {
                 if let Screen::Settings(settings) = &mut self.screen {

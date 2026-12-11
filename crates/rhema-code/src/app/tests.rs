@@ -6148,6 +6148,49 @@ fn settings_toggles_the_theme_live_and_persists_it() {
 }
 
 #[test]
+fn the_appearance_reset_row_restores_every_default_in_one_save() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    crate::commands::dispatch(&mut h.app, "/settings");
+    tab_to(&mut h, SettingsSection::Appearance);
+    // Move everything off its default first.
+    for short in ['c', 't', 'b', 'i', 's', 'r'] {
+        h.app.on_key(key(KeyCode::Char(short)));
+    }
+    assert_ne!(h.app.options.colors, crate::palette::Palette::default());
+    assert_eq!(h.app.options.theme, crate::palette::ThemeKind::Light);
+    assert!(!h.app.options.scrollbar);
+    // Walk to the reset row and press it.
+    for _ in 0..6 {
+        h.app.on_key(key(KeyCode::Down));
+    }
+    h.app.on_key(key(KeyCode::Enter));
+    assert_eq!(h.app.options.colors, crate::palette::Palette::default());
+    assert_eq!(h.app.options.theme, crate::palette::ThemeKind::Dark);
+    assert_eq!(
+        h.app.options.background,
+        crate::palette::Background::default()
+    );
+    assert_eq!(h.app.options.icons, crate::icons::Flavor::default());
+    assert!(h.app.options.scrollbar);
+    assert_eq!(
+        h.app.theme,
+        h.app.options.resolved_theme(),
+        "the swap is live"
+    );
+    let saved = h.store.load().unwrap();
+    assert_eq!(saved.colors.as_deref(), Some("rhema"));
+    assert_eq!(saved.theme.as_deref(), Some("dark"));
+    assert_eq!(saved.scrollbar, Some(true));
+    let Screen::Settings(settings) = &h.app.screen else {
+        panic!("expected the settings screen");
+    };
+    assert!(
+        settings.theme_dark && settings.scrollbar,
+        "the page follows"
+    );
+}
+
+#[test]
 fn settings_toggles_the_icon_flavor_and_persists_it() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     crate::commands::dispatch(&mut h.app, "/settings");
