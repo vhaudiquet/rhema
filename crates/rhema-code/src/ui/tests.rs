@@ -227,8 +227,8 @@ fn the_picker_row_badges_only_the_capabilities_a_model_declares() {
     assert!(!row_text(&card).contains('◉'), "{}", row_text(&card));
 }
 
-/// The Appearance page's toggles: the label column holds a space
-/// between the longest label (`Background`, ten cells) and its value.
+/// The Appearance page's toggles share the settings pages' label
+/// column, so their values line up with the fields elsewhere.
 #[test]
 fn the_appearance_labels_keep_a_gap_before_their_values() {
     let mut settings = crate::screens::SettingsScreen::new();
@@ -260,7 +260,7 @@ fn the_appearance_labels_keep_a_gap_before_their_values() {
     // The screen's own placeholder state, nerd icons, native
     // background, the terminal's own caret, is what renders here; the
     // opener overwrites it.
-    let row = |label: &str, value: &str| format!("{:<11}{value}", label);
+    let row = |label: &str, value: &str| format!("{:<18}{value}", label);
     assert!(text.contains(&row("Background", "Native")), "{text}");
     assert!(text.contains(&row("Colors", "Rhema")), "{text}");
     assert!(text.contains(&row("Theme", "Dark")), "{text}");
@@ -299,10 +299,10 @@ fn the_sandbox_page_marks_itself_experimental() {
     assert!(text.contains("Sandbox backends are experimental"), "{text}");
 }
 
-/// The Sandbox page's active mark leads the detail line, in the
-/// success green; the workspace memory is not a page mark.
+/// The Sandbox page's active mark closes the row, in the success
+/// green; the workspace memory is not a page mark.
 #[test]
-fn the_sandbox_page_puts_active_first_in_green() {
+fn the_sandbox_page_marks_active_in_green() {
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::Sandbox;
     settings.sandbox_active = crate::args::SandboxChoice::Docker;
@@ -346,7 +346,14 @@ fn the_sandbox_page_puts_active_first_in_green() {
         .iter()
         .find(|row| row.contains("rhema-dev"))
         .expect("the instance row");
-    assert!(row.contains("active · docker · rhema-dev"), "{row}");
+    assert!(row.contains("docker · rhema-dev"), "{row}");
+    assert!(
+        row.trim_end()
+            .trim_end_matches('│')
+            .trim_end()
+            .ends_with("active"),
+        "the state closes the row: {row}"
+    );
     assert!(!rows.join("\n").contains("last used here"));
     let x = row.find("active").expect("the mark") as u16;
     let y = rows
@@ -996,7 +1003,7 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
     assert!(text.contains("Profile"), "the page's rows: {text}");
     assert!(text.contains("personal"), "{text}");
     assert!(
-        text.contains("google (google) active"),
+        text.contains("google (google)  active"),
         "the active instance row: {text}"
     );
     assert!(
@@ -1101,6 +1108,102 @@ fn a_narrow_settings_screen_folds_the_sidebar_away() {
     );
 }
 
+/// One state vocabulary: each state has one word and one tone, so a
+/// switch reads the same wherever it is drawn.
+#[test]
+fn the_row_states_speak_one_vocabulary() {
+    use crate::ui::settings::{RowState, row_state};
+    let cases = [
+        (RowState::On, "on", DARK.ok),
+        (RowState::Active, "active", DARK.ok),
+        (RowState::Off, "off", DARK.text3),
+        (RowState::Default, "default", DARK.text3),
+        (RowState::Muted, "muted", DARK.text3),
+        (RowState::NoKey, "no key", DARK.warn),
+    ];
+    for (state, label, tone) in cases {
+        let span = row_state(state, &DARK);
+        assert_eq!(span.content, label);
+        assert_eq!(span.style.fg, Some(tone), "{label}");
+    }
+}
+
+/// The Sandbox row speaks the state vocabulary and draws no dot; the
+/// selected row is one lit line, its wrapped description included in
+/// the hit but not in the fill.
+#[test]
+fn the_sandbox_row_marks_active_with_the_state_word() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Sandbox;
+    settings.sandbox_active = crate::args::SandboxChoice::Docker;
+    settings.stored = rhema_config::Profile::default();
+    settings.stored.sandbox = Some(rhema_config::SandboxSettings {
+        kind: Some("docker".to_owned()),
+        active: Some("dev".to_owned()),
+        ..rhema_config::SandboxSettings::default()
+    });
+    settings.stored.place_sandbox_instance(
+        "dev",
+        rhema_config::SandboxInstance {
+            kind: "docker".to_owned(),
+            target: Some("rhema-dev".to_owned()),
+            vm: None,
+            bwrap: None,
+        },
+    );
+    settings.row = settings
+        .sandbox_rows()
+        .iter()
+        .position(|row| row.name == "dev")
+        .expect("the dev row");
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
+        .unwrap();
+    let rows: Vec<String> = (0..40)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    let y = rows
+        .iter()
+        .position(|row| row.contains("rhema-dev"))
+        .expect("the instance row");
+    assert!(rows[y].contains("docker · rhema-dev"), "{}", rows[y]);
+    assert!(
+        rows[y]
+            .trim_end()
+            .trim_end_matches('│')
+            .trim_end()
+            .ends_with("active"),
+        "the state closes the row: {}",
+        rows[y]
+    );
+    assert!(
+        !rows[y].contains('●') && !rows[y].contains('○'),
+        "no state dot: {}",
+        rows[y]
+    );
+    let filled =
+        |y: usize| (0..80).any(|x| terminal.backend().buffer()[(x, y as u16)].bg == DARK.elevated);
+    assert!(filled(y), "the row is lit");
+    if rows.get(y + 1).is_some_and(|row| row.contains("allows")) {
+        assert!(!filled(y + 1), "the description is not a second lit row");
+    }
+}
+
 /// The Subagents page lists every definition with its provenance and
 /// registers one click target per row.
 #[test]
@@ -1170,8 +1273,18 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         text.contains("Runs one self-contained task in a fresh agent"),
         "an off row still lists: {text}"
     );
-    assert!(text.contains("●"), "the on dot: {text}");
-    assert!(text.contains("○"), "the off dot: {text}");
+    assert!(
+        text.contains("general-purpose · built-in  on"),
+        "the on state is a word: {text}"
+    );
+    assert!(
+        text.contains("reviewer · workspace  off"),
+        "the off state is a word: {text}"
+    );
+    assert!(
+        !text.contains('●') && !text.contains('○'),
+        "no state dots: {text}"
+    );
     assert!(
         text.contains("enter/e - edit in $EDITOR"),
         "the footer hints: {text}"
@@ -1474,11 +1587,11 @@ fn the_profiles_page_lists_the_registry_and_their_targets() {
         .join("\n");
     assert!(text.contains("Profiles"), "the page titles: {text}");
     assert!(
-        text.contains("google · gemini · active"),
+        text.contains("google · gemini  active"),
         "the configured row's details: {text}"
     );
     assert!(
-        text.contains("no provider · no API key"),
+        text.contains("no provider  no key"),
         "the empty row's details: {text}"
     );
     assert!(text.contains("+ Add a profile..."), "the add row: {text}");
@@ -3003,7 +3116,7 @@ mod scroll_tests {
             .flat_map(|y| (0..buffer.area.width).map(move |x| buffer[(x, y)].symbol().to_owned()))
             .collect();
         assert!(screen.contains("home (llama-cpp)"), "{screen}");
-        assert!(screen.contains("work sub (copilot) active"), "{screen}");
+        assert!(screen.contains("work sub (copilot)  active"), "{screen}");
         assert_eq!(screen.matches(" active").count(), 1, "{screen}");
         assert!(screen.contains("+ Add a new instance..."), "{screen}");
         // One click target per rendered row: the three instance rows.
@@ -4880,7 +4993,7 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("atlassian · stdio · muted"), "{text}");
+    assert!(text.contains("atlassian · stdio  muted"), "{text}");
     assert!(text.contains("broken · unresolvable"), "{text}");
     assert!(text.contains("Jira and Confluence"), "{text}");
     assert!(
@@ -5157,7 +5270,7 @@ fn the_decision_page_renders_its_rows_and_one_add_row() {
     );
     assert!(
         // The kind reads as stored, the file's spelling.
-        text.contains("Local Jev · jev · jev-latest · http://localhost:30000 · no key · default"),
+        text.contains("Local Jev · jev · jev-latest · http://localhost:30000  no key · default"),
         "the default, the blank model's default, the endpoint, the missing key: {text}"
     );
     assert_eq!(

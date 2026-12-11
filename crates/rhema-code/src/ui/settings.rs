@@ -452,12 +452,74 @@ pub(crate) fn settings_hint(text: &str, theme: &Theme, width: usize) -> Vec<Line
 }
 
 /// A selectable page row: the ❯ marker, the line lit when selected.
+/// Only the row's first line takes the fill: a wrapped description is
+/// part of the row, not a second lit row.
 pub(crate) fn settings_row(line: Line<'static>, selected: bool, theme: &Theme) -> Line<'static> {
     if selected {
         line.style(Style::default().bg(theme.elevated))
     } else {
         line
     }
+}
+
+/// A row's state, as a word: the one vocabulary every settings page
+/// speaks, so a switch reads the same on Providers as on Skills. Color
+/// repeats the meaning, but the word carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowState {
+    /// A switch that is on.
+    On,
+    /// A switch that is off.
+    Off,
+    /// The instance, profile, or sandbox in use.
+    Active,
+    /// The fallback a section uses while nothing is set.
+    Default,
+    /// Configured without the credential it needs.
+    NoKey,
+    /// Installed but held back from the session.
+    Muted,
+}
+
+impl RowState {
+    /// The word the row draws.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            RowState::On => "on",
+            RowState::Off => "off",
+            RowState::Active => "active",
+            RowState::Default => "default",
+            RowState::NoKey => "no key",
+            RowState::Muted => "muted",
+        }
+    }
+
+    /// The tone: success for what works, warning for what needs a
+    /// hand, dim for what is simply off.
+    fn tone(self, theme: &Theme) -> ratatui::style::Color {
+        match self {
+            RowState::On | RowState::Active => theme.ok,
+            RowState::NoKey => theme.warn,
+            RowState::Off | RowState::Default | RowState::Muted => theme.text3,
+        }
+    }
+}
+
+/// The state word, colored.
+pub(crate) fn row_state(state: RowState, theme: &Theme) -> Span<'static> {
+    Span::raw(state.label()).fg(state.tone(theme))
+}
+
+/// Several states in one slot, ` · ` between them: `active · no key`.
+pub(crate) fn row_states(states: &[RowState], theme: &Theme) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, state) in states.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" · ").fg(theme.text3));
+        }
+        spans.push(row_state(*state, theme));
+    }
+    spans
 }
 
 /// Word-wraps plain prose to `width` display cells. The settings
@@ -654,26 +716,25 @@ pub(crate) fn settings_page(
             for (index, row) in settings.instance_rows().into_iter().enumerate() {
                 let selected = index == settings.row;
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));
-                let marker = Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text);
-                let line =
-                    if row.add {
-                        Line::from(vec![
+                let marker = super::chrome::marker(selected, theme);
+                let line = if row.add {
+                    Line::from(vec![
+                        marker,
+                        Span::raw("+ Add a new instance...").fg(theme.text2),
+                    ])
+                } else {
+                    let mut spans =
+                        vec![
                             marker,
-                            Span::raw("+ Add a new instance...").fg(theme.text2),
-                        ])
-                    } else {
-                        Line::from(vec![
-                            marker,
-                            Span::raw("● ").fg(if row.active { theme.ok } else { theme.text3 }),
                             Span::raw(format!("{} ({})", row.name, row.provider))
                                 .fg(if row.active { theme.text } else { theme.text2 }),
-                            if row.active {
-                                Span::raw(" active").fg(theme.text3)
-                            } else {
-                                Span::raw("").fg(theme.text)
-                            },
-                        ])
-                    };
+                        ];
+                    if row.active {
+                        spans.push(Span::raw("  ").fg(theme.text3));
+                        spans.push(row_state(RowState::Active, theme));
+                    }
+                    Line::from(spans)
+                };
                 lines.push(settings_row(line, selected, theme));
             }
             (lines, footer("d - delete provider"), row_hits)
@@ -698,18 +759,24 @@ pub(crate) fn settings_page(
                 if let Some(model) = &row.model {
                     detail.push_str(&format!(" · {model}"));
                 }
-                if !row.usable {
-                    detail.push_str(" · no API key");
-                }
+                let mut states = Vec::new();
                 if row.active {
-                    detail.push_str(" · active");
+                    states.push(RowState::Active);
                 }
-                let line = Line::from(vec![
-                    Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
+                if !row.usable {
+                    states.push(RowState::NoKey);
+                }
+                let mut spans = vec![
+                    super::chrome::marker(selected, theme),
                     Span::raw("● ").fg(color),
                     Span::raw(row.name.clone()).fg(color),
                     Span::raw(format!("  {detail}")).fg(theme.text3),
-                ]);
+                ];
+                if !states.is_empty() {
+                    spans.push(Span::raw("  ").fg(theme.text3));
+                    spans.extend(row_states(&states, theme));
+                }
+                let line = Line::from(spans);
                 lines.push(settings_row(line, selected, theme));
             }
             let add = settings.profiles.len();
@@ -717,7 +784,7 @@ pub(crate) fn settings_page(
             row_hits.push((lines.len(), SettingsHit::PageRow(add)));
             lines.push(settings_row(
                 Line::from(vec![
-                    Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
+                    super::chrome::marker(selected, theme),
                     Span::raw("+ Add a profile...").fg(theme.text2),
                 ]),
                 selected,
@@ -744,7 +811,7 @@ pub(crate) fn settings_page(
                     row_hits.push((start, SettingsHit::PageRow(index)));
                     lines.push(settings_row(
                         Line::from(vec![
-                            Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
+                            super::chrome::marker(selected, theme),
                             Span::raw("+ Add a sandbox instance...").fg(theme.text2),
                         ]),
                         selected,
@@ -766,15 +833,16 @@ pub(crate) fn settings_page(
                     Style::default().fg(theme.text)
                 };
                 let mut title = vec![
-                    Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
+                    super::chrome::marker(selected, theme),
                     Span::styled(row.name.to_owned(), name_style),
                     Span::raw("  ").fg(theme.text3),
+                    Span::raw(detail).fg(theme.text3),
                 ];
+                // The state closes the row, as on every other page.
                 if row.active {
-                    title.push(Span::styled("active", Style::default().fg(theme.ok)));
-                    title.push(Span::raw(" · ").fg(theme.text3));
+                    title.push(Span::raw("  ").fg(theme.text3));
+                    title.push(row_state(RowState::Active, theme));
                 }
-                title.push(Span::raw(detail).fg(theme.text3));
                 row_hits.push((start, SettingsHit::PageRow(index)));
                 lines.push(settings_row(Line::from(title), selected, theme));
                 // The instance's own line: what it allows, and what it
@@ -785,11 +853,12 @@ pub(crate) fn settings_page(
                         continue;
                     }
                     row_hits.push((lines.len(), SettingsHit::PageRow(index)));
-                    lines.push(settings_row(
-                        Line::from(vec![Span::raw("    "), Span::raw(part).fg(theme.text3)]),
-                        selected,
-                        theme,
-                    ));
+                    // The description belongs to the selected row but
+                    // does not repeat its fill: one row, one lit line.
+                    lines.push(Line::from(vec![
+                        Span::raw("    "),
+                        Span::raw(part).fg(theme.text3),
+                    ]));
                 }
                 lines.push(Line::default());
             }
@@ -828,8 +897,8 @@ pub(crate) fn settings_page(
                 let selected = index == settings.row;
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));
                 let line = Line::from(vec![
-                    Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
-                    Span::raw(format!("{:<11}", label)).fg(theme.text3),
+                    super::chrome::marker(selected, theme),
+                    Span::raw(format!("{:<18}", label)).fg(theme.text3),
                     Span::raw((*value).to_owned()).fg(theme.text),
                 ]);
                 lines.push(settings_row(line, selected, theme));
@@ -868,21 +937,25 @@ pub(crate) fn settings_page(
             for (index, skill) in settings.skills.iter().enumerate() {
                 let selected = index == settings.row;
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));
-                // The dot is the on/off state: filled and ok-green on,
-                // hollow and dim off, the same pair the skills step of
-                // the onboarding wizard draws.
-                let dot = if skill.enabled { "●" } else { "○" };
-                let dot_color = if skill.enabled { theme.ok } else { theme.text3 };
+                // The state is a word, not a dot: the same `on`/`off`
+                // every switch on every page speaks.
                 let line = Line::from(vec![
                     super::chrome::marker(selected, theme),
-                    Span::raw(dot).fg(dot_color),
-                    Span::raw(" ").fg(theme.text3),
                     Span::raw(skill.name.clone()).fg(if skill.enabled {
                         theme.text
                     } else {
                         theme.text3
                     }),
                     Span::raw(format!(" · {}", skill.source.label())).fg(theme.text3),
+                    Span::raw("  ").fg(theme.text3),
+                    row_state(
+                        if skill.enabled {
+                            RowState::On
+                        } else {
+                            RowState::Off
+                        },
+                        theme,
+                    ),
                 ]);
                 lines.push(settings_row(line, selected, theme));
                 // The description, at most two rows, the same cap the
@@ -923,7 +996,8 @@ pub(crate) fn settings_page(
                 Span::raw(settings.subagent_jobs().to_string()).fg(theme.text),
             ]);
             if settings.subagent_jobs.is_none() {
-                cap_line.push_span(Span::raw(" default").fg(theme.text3));
+                cap_line.push_span(Span::raw(" ").fg(theme.text3));
+                cap_line.push_span(row_state(RowState::Default, theme));
             }
             let cap_hit = lines.len();
             lines.push(settings_row(cap_line, cap_selected, theme));
@@ -958,25 +1032,23 @@ pub(crate) fn settings_page(
                 // The hit rect lands on the name line; the detail lines
                 // under it are description, not a second target.
                 row_hits.push((lines.len(), SettingsHit::PageRow(index + 1)));
-                let marker = Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text);
-                // The dot is the on/off state: filled and ok-green on,
-                // hollow and dim off, the Skills page's pair.
-                let dot = if subagent.enabled { "●" } else { "○" };
-                let dot_color = if subagent.enabled {
-                    theme.ok
-                } else {
-                    theme.text3
-                };
                 let line = Line::from(vec![
-                    marker,
-                    Span::raw(dot).fg(dot_color),
-                    Span::raw(" ").fg(theme.text3),
+                    super::chrome::marker(selected, theme),
                     Span::raw(subagent.name.clone()).fg(if subagent.enabled {
                         theme.text
                     } else {
                         theme.text3
                     }),
                     Span::raw(format!(" · {}", subagent.source.label())).fg(theme.text3),
+                    Span::raw("  ").fg(theme.text3),
+                    row_state(
+                        if subagent.enabled {
+                            RowState::On
+                        } else {
+                            RowState::Off
+                        },
+                        theme,
+                    ),
                 ]);
                 lines.push(settings_row(line, selected, theme));
                 // The description, at most two rows: prose, indented
@@ -1031,15 +1103,6 @@ pub(crate) fn settings_page(
                 // and notice lines under it are detail, not a second
                 // target.
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));
-                // The dot is the muted state: filled for a server the
-                // manager starts, hollow and dim for one the session
-                // mutes, the skills page's pair, meanings swapped.
-                let dot = if server.disabled { "○" } else { "●" };
-                let dot_color = if server.disabled {
-                    theme.text3
-                } else {
-                    theme.ok
-                };
                 let name_color = if server.disabled {
                     theme.text3
                 } else {
@@ -1047,8 +1110,6 @@ pub(crate) fn settings_page(
                 };
                 let mut line = Line::from(vec![
                     super::chrome::marker(selected, theme),
-                    Span::raw(dot).fg(dot_color),
-                    Span::raw(" ").fg(theme.text3),
                     Span::raw(server.name.clone()).fg(name_color),
                 ]);
                 if let Some(transport) = server.transport {
@@ -1059,9 +1120,15 @@ pub(crate) fn settings_page(
                     // what the assembly does about it.
                     line.push_span(Span::raw(" · unresolvable").fg(theme.warn));
                 }
-                if server.disabled {
-                    line.push_span(Span::raw(" · muted").fg(theme.text3));
-                }
+                line.push_span(Span::raw("  ").fg(theme.text3));
+                line.push_span(row_state(
+                    if server.disabled {
+                        RowState::Muted
+                    } else {
+                        RowState::On
+                    },
+                    theme,
+                ));
                 lines.push(settings_row(line, selected, theme));
                 lines.extend(wrap_line(
                     &Line::from(Span::raw(format!("    {}", server.description))).fg(theme.text3),
@@ -1103,16 +1170,14 @@ pub(crate) fn settings_page(
                     super::chrome::marker(selected, theme),
                     Span::raw("Web search").fg(theme.text),
                     Span::raw("  ").fg(theme.text3),
-                    Span::raw(if settings.websearch_enabled {
-                        "on"
-                    } else {
-                        "off"
-                    })
-                    .fg(if settings.websearch_enabled {
-                        theme.ok
-                    } else {
-                        theme.text3
-                    }),
+                    row_state(
+                        if settings.websearch_enabled {
+                            RowState::On
+                        } else {
+                            RowState::Off
+                        },
+                        theme,
+                    ),
                 ]),
                 selected,
                 theme,
@@ -1185,16 +1250,14 @@ pub(crate) fn settings_page(
                     super::chrome::marker(selected, theme),
                     Span::raw("Decision models").fg(theme.text),
                     Span::raw("  ").fg(theme.text3),
-                    Span::raw(if settings.decision_enabled {
-                        "on"
-                    } else {
-                        "off"
-                    })
-                    .fg(if settings.decision_enabled {
-                        theme.ok
-                    } else {
-                        theme.text3
-                    }),
+                    row_state(
+                        if settings.decision_enabled {
+                            RowState::On
+                        } else {
+                            RowState::Off
+                        },
+                        theme,
+                    ),
                 ]),
                 selected,
                 theme,
@@ -1222,17 +1285,23 @@ pub(crate) fn settings_page(
                 if let Some(url) = &row.base_url {
                     detail.push_str(&format!(" · {url}"));
                 }
+                let mut states = Vec::new();
                 if !row.keyed {
-                    detail.push_str(" · no key");
+                    states.push(RowState::NoKey);
                 }
                 if row.default {
-                    detail.push_str(" · default");
+                    states.push(RowState::Default);
                 }
-                let line = Line::from(vec![
+                let mut spans = vec![
                     super::chrome::marker(selected, theme),
                     Span::raw(row.name.clone()).fg(theme.text),
                     Span::raw(format!(" · {detail}")).fg(theme.text3),
-                ]);
+                ];
+                if !states.is_empty() {
+                    spans.push(Span::raw("  ").fg(theme.text3));
+                    spans.extend(row_states(&states, theme));
+                }
+                let line = Line::from(spans);
                 // An endpoint makes a row longer than a narrow pane:
                 // it wraps, and the first line carries the click.
                 lines.extend(
@@ -1296,7 +1365,7 @@ pub(crate) fn settings_page(
             };
             lines.extend(wrap_line(
                 &Line::from(
-                    std::iter::once(Span::raw(format!("{:<12}", "Allowance")).fg(theme.text3))
+                    std::iter::once(Span::raw(format!("{:<18}", "Allowance")).fg(theme.text3))
                         .chain(allowance_value)
                         .collect::<Vec<_>>(),
                 ),
