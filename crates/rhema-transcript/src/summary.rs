@@ -40,17 +40,30 @@ pub fn unknown_bytes(content: &Content) -> usize {
     serde_json::to_string(content).map_or(0, |json| json.len())
 }
 
-/// The bytes a message costs the budget: text, tool-call arguments,
-/// and tool-result content, summed, with each image at [`IMAGE_BYTES`]
-/// instead of its encoded length. This is the unit the view's budget
-/// spends.
+/// The bytes a tool call costs the budget: its name and arguments,
+/// plus the provider data it carries, which the wire replays as
+/// reasoning on some dialects. Counting it here keeps the budget on
+/// what the request sends, not just on the visible text.
+fn tool_call_bytes(call: &rhema_core::ToolCall) -> usize {
+    let provider = if call.provider_data.is_null() {
+        0
+    } else {
+        call.provider_data.to_string().len()
+    };
+    call.name.len() + call.args.to_string().len() + provider
+}
+
+/// The bytes a message costs the budget: text, tool-call arguments
+/// and their replayed provider data, and tool-result content, summed,
+/// with each image at [`IMAGE_BYTES`] instead of its encoded length.
+/// This is the unit the view's budget spends.
 pub fn message_bytes(message: &Message) -> usize {
     message
         .content
         .iter()
         .map(|content| match content {
             Content::Text(text) => text.len(),
-            Content::ToolCall(call) => call.name.len() + call.args.to_string().len(),
+            Content::ToolCall(call) => tool_call_bytes(call),
             Content::ToolResult(result) => result.content.len() + result.images.len() * IMAGE_BYTES,
             Content::Image(_) => IMAGE_BYTES,
             _ => unknown_bytes(content),
@@ -80,7 +93,7 @@ pub fn message_tokens(message: &Message) -> u64 {
         .iter()
         .map(|content| match content {
             Content::Text(text) => text_tokens(text.len()),
-            Content::ToolCall(call) => text_tokens(call.name.len() + call.args.to_string().len()),
+            Content::ToolCall(call) => text_tokens(tool_call_bytes(call)),
             Content::ToolResult(result) => {
                 text_tokens(result.content.len()) + result.images.len() as u64 * IMAGE_TOKENS
             }
@@ -342,6 +355,35 @@ mod tests {
         assert_eq!(message_bytes(&message), 3 + IMAGE_BYTES);
         let rendered = render_message(&message);
         assert!(rendered.contains("[image: image/png]"), "{rendered}");
+    }
+
+    /// The reasoning a tool call replays is sent back on later
+    /// requests, so the budget must charge it: a band that looks small
+    /// on visible text alone is what let a 256 KB cap pass a 2.8 MB
+    /// band in a real session.
+    #[test]
+    fn replayed_reasoning_rides_in_the_budget() {
+        let args = serde_json::json!({"command": "ls"});
+        let args_bytes = args.to_string().len();
+        let call = |provider_data| Message {
+            annotations: Default::default(),
+            role: Role::Assistant,
+            content: vec![Content::ToolCall(ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: args.clone(),
+                provider_data,
+            })],
+        };
+        let bare = call(serde_json::Value::Null);
+        // 384 bytes of reasoning plus the wrapper: 400 bytes total.
+        let reasoning = "x".repeat(384);
+        let replayed = call(serde_json::json!({ "reasoning": reasoning }));
+
+        assert_eq!(message_bytes(&bare), 4 + args_bytes);
+        assert_eq!(message_bytes(&replayed), 4 + args_bytes + 400);
+        assert_eq!(message_tokens(&bare), (4 + args_bytes) as u64 / 4);
+        assert_eq!(message_tokens(&replayed), (4 + args_bytes + 400) as u64 / 4);
     }
 
     #[test]
