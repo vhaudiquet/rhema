@@ -1011,8 +1011,8 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
         "the add row: {text}"
     );
     assert!(
-        text.contains("d - delete provider"),
-        "the footer hints: {text}"
+        text.contains("enter activates · d removes"),
+        "the footer hints follow the selected instance: {text}"
     );
     // Every sidebar row plus the instance and add rows are clickable.
     assert_eq!(
@@ -1262,17 +1262,51 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         "a definition without a model frontmatter renders no meta line: {text}"
     );
     assert!(
+        !text.contains("zai/glm · 12 steps max"),
+        "an unselected row keeps its detail folded: {text}"
+    );
+    assert!(
+        !text.contains("Runs one self-contained task in a fresh agent"),
+        "an unselected row keeps its description folded: {text}"
+    );
+    // The reviewer under the cursor spells itself out: description,
+    // then the overrides on the meta line.
+    settings.row = 2;
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
+        .unwrap();
+    let text = (0..24)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
         text.contains("zai/glm · 12 steps max"),
-        "overrides render on the meta line: {text}"
+        "the selected row's overrides render on its meta line: {text}"
+    );
+    assert!(
+        text.contains("reviews diffs"),
+        "the selected row's description renders: {text}"
     );
     assert!(
         !text.contains("256"),
         "the default step budget is not a setting to re-read per row: {text}"
     );
-    assert!(
-        text.contains("Runs one self-contained task in a fresh agent"),
-        "an off row still lists: {text}"
-    );
+
     assert!(
         text.contains("general-purpose · built-in  on"),
         "the on state is a word: {text}"
@@ -1286,16 +1320,12 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         "no state dots: {text}"
     );
     assert!(
-        text.contains("enter/e - edit in $EDITOR"),
-        "the footer hints: {text}"
+        text.contains("enter/e edits · space toggles"),
+        "the footer hints follow the selected definition: {text}"
     );
     assert!(
-        text.contains("space - toggle"),
-        "the footer hints the toggle: {text}"
-    );
-    assert!(
-        text.contains("-/+ cap"),
-        "the footer hints the cap row: {text}"
+        !text.contains("1-9"),
+        "a definition row advertises no cap key: {text}"
     );
     assert!(
         text.contains("Maximum parallel subagents"),
@@ -1307,6 +1337,39 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         hits.len(),
         settings.sections().len() + 3,
         "sidebar rows and the three page rows register: {hits:?}"
+    );
+
+    // The cap row takes the cursor back: its own keys, and no edit key
+    // that would do nothing there.
+    settings.row = 0;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
+        .unwrap();
+    let text = (0..24)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("-/+ or 1-9 set the cap"),
+        "the footer hints the cap row under the cursor: {text}"
+    );
+    assert!(
+        !text.contains("edits"),
+        "a cap row advertises no definition key: {text}"
     );
 }
 
@@ -1368,6 +1431,8 @@ fn the_subagents_cap_row_draws_its_value_and_the_default_tag() {
 fn the_subagents_page_caps_the_description_at_two_rows() {
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::Subagents;
+    // The cap row leads; the definition under the cursor is row one.
+    settings.row = 1;
     settings.subagents_global_dir = Some("/cfg".into());
     settings.subagents_workspace_dir = "/w/.rhema/subagents".into();
     settings.subagents = vec![crate::screens::SubagentRow {
@@ -1596,8 +1661,8 @@ fn the_profiles_page_lists_the_registry_and_their_targets() {
     );
     assert!(text.contains("+ Add a profile..."), "the add row: {text}");
     assert!(
-        text.contains("enter switch · c color · d remove"),
-        "the footer hints: {text}"
+        text.contains("enter selects · c colors · d removes"),
+        "the footer hints follow the selected profile: {text}"
     );
     // Every sidebar row plus the two profile rows and the add row.
     assert_eq!(
@@ -1942,20 +2007,20 @@ fn the_page_renders_its_title_and_rule() {
 #[test]
 fn the_about_logo_sits_below_the_heading() {
     let areas = crate::ui::settings::page_areas(Rect::new(0, 0, 100, 30));
-    // 30 rows: 26 of content, 2 air, the 3-line header, a 9-line body.
+    // 30 rows: 26 of content, 2 air, the one-line header, a 9-line body.
     let rect = crate::ui::settings::about_logo_in(&areas, SettingsSection::About, 9).unwrap();
     assert_eq!(rect.width, 16);
     assert_eq!(rect.height, 8);
     assert_eq!(rect.x, areas.content.x + 3, "left-aligned with the fields");
-    assert_eq!(rect.y, areas.content.y + areas.top + 3);
+    assert_eq!(rect.y, areas.content.y + areas.top + 1);
     assert!(
         crate::ui::settings::about_logo_in(&areas, SettingsSection::Providers, 9).is_none(),
         "only the About page carries the logo"
     );
-    // 22 rows: 18 of content and the same body leave 4 rows of mark.
+    // 22 rows: 18 of content and the same body leave 6 rows of mark.
     let tight = crate::ui::settings::page_areas(Rect::new(0, 0, 100, 22));
     let rect = crate::ui::settings::about_logo_in(&tight, SettingsSection::About, 9).unwrap();
-    assert_eq!(rect.height, 4, "a short page shrinks the mark");
+    assert_eq!(rect.height, 6, "a short page shrinks the mark");
     // The measured page reserves the mark, then one row of air.
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::About;
@@ -1967,7 +2032,7 @@ fn the_about_logo_sits_below_the_heading() {
         "the blanked rows sit over the body"
     );
     assert_eq!(
-        page[3].spans.len(),
+        page[1].spans.len(),
         0,
         "the image rows render blank: the graphics pass fills them"
     );
@@ -4995,15 +5060,60 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
         .join("\n");
     assert!(text.contains("atlassian · stdio  muted"), "{text}");
     assert!(text.contains("broken · unresolvable"), "{text}");
-    assert!(text.contains("Jira and Confluence"), "{text}");
+    assert!(
+        text.contains("Jira and Confluence"),
+        "the selected row's description: {text}"
+    );
+    assert!(
+        !text.contains("both transports named"),
+        "an unselected row keeps its description folded: {text}"
+    );
+    assert!(
+        !text.contains("mcp server `broken` skipped"),
+        "an unselected row keeps its notice folded: {text}"
+    );
+    // The broken server under the cursor shows its description and the
+    // notice that says what the assembly does about it.
+    settings.row = 1;
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
+        .unwrap();
+    let text = (0..24)
+        .map(|y| {
+            (0..100)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("both transports named"),
+        "the selected row's description: {text}"
+    );
+    assert!(
+        !text.contains("Jira and Confluence"),
+        "the row that lost the cursor folds again: {text}"
+    );
     assert!(
         text.contains("mcp server `broken` skipped"),
-        "the notice shows under its row: {text}"
+        "the notice shows under the selected row: {text}"
     );
     assert!(text.contains("+ Add a server..."), "the add row: {text}");
     assert!(
-        text.contains("enter mutes · d removes"),
-        "the footer hints: {text}"
+        text.contains("enter toggles · d removes"),
+        "the footer hints follow the selected server: {text}"
     );
     // Every sidebar row plus the two server rows and the add row are
     // clickable.
@@ -5279,8 +5389,35 @@ fn the_decision_page_renders_its_rows_and_one_add_row() {
         "one add row: {text}"
     );
     assert!(
-        text.contains("enter toggles the switch, sets the default"),
-        "the footer hints: {text}"
+        text.contains("enter toggles decision models"),
+        "the footer hints follow the switch row: {text}"
+    );
+    settings.row = 1;
+    hits.clear();
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
+        .unwrap();
+    let text: String = (0..40)
+        .map(|y| {
+            (0..100)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("enter sets the default · d removes"),
+        "the footer hints follow the selected model: {text}"
     );
     // The switch, two instance rows, and the add row register their
     // click targets.
@@ -6285,9 +6422,15 @@ fn a_filter_with_no_match_keeps_the_titles_over_its_message() {
         let header = (0..18)
             .find(|y| text(*y).contains("Cap."))
             .expect("the header");
+        let row = text(header);
         let titles = ["Model", "In", "Out", "Cap.", "Ctx"]
             .into_iter()
-            .map(|title| (text(header).find(title).expect(title), title.to_owned()))
+            .map(|title| {
+                let at = row.find(title).expect(title);
+                // The header shares its line with the rule's box glyphs,
+                // so a byte offset is not a column: count cells.
+                (row[..at].chars().count(), title.to_owned())
+            })
             .collect();
         (titles, header, text(header + 2))
     };
@@ -6304,11 +6447,14 @@ fn a_filter_with_no_match_keeps_the_titles_over_its_message() {
         !page.contains("Model"),
         "the titles are a row of their own: {page}"
     );
-    // Under the data, not under the marker column.
-    let indent = message.find("no match").expect("the message");
+    // Under the data, not under the marker column. The message shares
+    // its line with the border and the sidebar headings, so both sides
+    // are counted in cells, not bytes.
+    let at = message.find("no match").expect("the message");
+    let indent = message[..at].chars().count();
     assert_eq!(
         indent, full_titles[0].0,
-        "the message starts where a row does"
+        "the message starts where a row does: {titles:?}"
     );
 }
 
@@ -6458,4 +6604,91 @@ fn a_clamped_line_measures_its_halves_in_chars() {
         .map(|span| span.content.as_ref())
         .collect();
     assert_eq!(text, "éé abc…", "the words that fit are kept");
+}
+
+/// The page header is one line: the title, a rule, and the section's
+/// state at the rule's tail. A state too long for the pane is dropped
+/// rather than clipped, and the title never gives way.
+#[test]
+fn the_page_header_carries_the_section_and_its_state() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.profile = "personal".into();
+    settings.stored.provider = Some("google".into());
+    settings.stored.model = Some("gemini-3".into());
+    let text = |width: usize| {
+        crate::ui::settings::settings_page(&settings, &DARK, width, None)
+            .0
+            .first()
+            .map(|line| line.to_string())
+            .unwrap_or_default()
+    };
+    let wide = text(100);
+    assert!(wide.starts_with("Providers "), "{wide}");
+    assert!(wide.ends_with(" personal · google/gemini-3"), "{wide}");
+    assert!(wide.contains('─'), "a rule fills the middle: {wide}");
+    assert_eq!(
+        unicode_width::UnicodeWidthStr::width(wide.as_str()),
+        100,
+        "the header fills the pane exactly"
+    );
+    // A narrow pane keeps the title and the rule, and drops the state.
+    let narrow = text(30);
+    assert!(narrow.starts_with("Providers "), "{narrow}");
+    assert!(!narrow.contains("personal"), "{narrow}");
+    assert_eq!(unicode_width::UnicodeWidthStr::width(narrow.as_str()), 30);
+}
+
+/// The page's text column stops at 100 cells on a wide terminal: the
+/// click targets and the picker agree with the text they sit on.
+#[test]
+fn the_page_caps_its_text_column() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.focus_section(SettingsSection::About);
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(200, 30)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                &mut None,
+            )
+        })
+        .unwrap();
+    let rows: Vec<String> = (0..30)
+        .map(|y| {
+            (0..200)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    let header = rows
+        .iter()
+        .find(|row| row.contains("About ─"))
+        .expect("the header");
+    // Past the cap, the header's rule has ended: the row is blank
+    // from there to the border, which still runs to the far edge.
+    let start = header[..header.find("About ─").expect("the title")]
+        .chars()
+        .count();
+    let column: String = header.chars().skip(start).take(100).collect();
+    assert!(
+        column.ends_with(&format!("v{}", env!("CARGO_PKG_VERSION"))),
+        "the state closes the capped column: {column}"
+    );
+    assert!(
+        header
+            .chars()
+            .skip(start + 100)
+            .take(10)
+            .all(|ch| ch == ' '),
+        "nothing draws past the cap: {header}"
+    );
+    assert!(
+        header.trim_end().ends_with('│'),
+        "the border keeps its edge"
+    );
 }

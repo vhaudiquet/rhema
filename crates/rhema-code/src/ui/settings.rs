@@ -25,9 +25,14 @@ const PAGE_TOP_MIN_HEIGHT: u16 = 22;
 const ABOUT_LOGO_ROWS: u16 = 8;
 /// The shortest logo that still reads as the mark.
 const ABOUT_LOGO_MIN_ROWS: u16 = 4;
-/// Lines every page carries above its body: the title, the rule, and
-/// one row of air.
-const PAGE_HEADER_ROWS: u16 = 3;
+/// Lines every page carries above its body: one header line, the
+/// section's title, rule, and state together.
+const PAGE_HEADER_ROWS: u16 = 1;
+
+/// The widest text column a page draws. Past it, a field's value and
+/// its label drift apart on a wide terminal, and prose wraps into
+/// lines too long to track back.
+const PAGE_MAX_WIDTH: usize = 100;
 
 /// The settings page's boxes: the sidebar's column, the page's content
 /// and footer, and the rows of air above the content.
@@ -135,7 +140,9 @@ pub(crate) fn render_settings(
     let top = areas.top;
     // The content pane wraps at its true text width, and the page sits
     // two rows under the border, three cells in from the sidebar.
-    let text_width = content_area.width.saturating_sub(PAGE_PAD * 2) as usize;
+    // The text column stops at PAGE_MAX_WIDTH: the pane may be wider,
+    // the page reads best at a bounded measure.
+    let text_width = (content_area.width.saturating_sub(PAGE_PAD * 2) as usize).min(PAGE_MAX_WIDTH);
 
     // The sidebar: the gear heading and a rule stay pinned, then each
     // group's heading and its sections. The selected section is bold,
@@ -209,7 +216,8 @@ pub(crate) fn render_settings(
     let about_logo = (settings.section == SettingsSection::About && crate::term_image::supported())
         .then(|| {
             let (measured, _, _) = settings_page(settings, theme, text_width, None);
-            let body_rows = u16::try_from(measured.len().saturating_sub(3)).unwrap_or(u16::MAX);
+            let body_rows = u16::try_from(measured.len().saturating_sub(PAGE_HEADER_ROWS as usize))
+                .unwrap_or(u16::MAX);
             about_logo_in(&areas, settings.section, body_rows)
         })
         .flatten();
@@ -270,14 +278,14 @@ pub(crate) fn render_settings(
         ));
     }
     if models_page && content_area.height > top + 2 {
-        // Under the header the page builder laid out: title, rule, one
-        // row of air. The list sits on the page's own text column, so
-        // its cursor lands where every other page's row cursor lands,
-        // under the title, and its columns line up with the text around
-        // them. The block takes the page's whole body whatever the
-        // catalog holds: a filter box that slid up as rows were filtered
-        // away would move out from under the hands typing in it.
-        let header = top + 2;
+        // Under the header the page builder laid out. The list sits on
+        // the page's own text column, so its cursor lands where every
+        // other page's row cursor lands, under the title, and its
+        // columns line up with the text around them. The block takes
+        // the page's whole body whatever the catalog holds: a filter
+        // box that slid up as rows were filtered away would move out
+        // from under the hands typing in it.
+        let header = top + PAGE_HEADER_ROWS;
         let room = content_area.height - header;
         let rows = super::model_picker::render_model_picker(
             frame,
@@ -664,6 +672,172 @@ fn view_shape(
     lines
 }
 
+/// The page's header: the section's title, a rule filling the rest of
+/// the line, and the section's state at the rule's tail. A state too
+/// long for the pane is dropped rather than clipped.
+fn page_header(
+    settings: &crate::screens::SettingsScreen,
+    theme: &Theme,
+    width: usize,
+) -> Line<'static> {
+    let title = settings.section.label();
+    let title_width = UnicodeWidthStr::width(title);
+    let state = section_state(settings)
+        .filter(|state| title_width + UnicodeWidthStr::width(state.as_str()) + 5 <= width);
+    let rule_width = match &state {
+        Some(state) => {
+            width.saturating_sub(title_width + 2 + UnicodeWidthStr::width(state.as_str()))
+        }
+        None => width.saturating_sub(title_width + 1),
+    };
+    let mut spans = vec![
+        Span::raw(title).bold(),
+        Span::raw(" ").fg(theme.border_strong),
+        Span::raw("─".repeat(rule_width)).fg(theme.border_strong),
+    ];
+    if let Some(state) = state {
+        spans.push(Span::raw(" ").fg(theme.border_strong));
+        spans.push(Span::raw(state).fg(theme.text3));
+    }
+    Line::from(spans)
+}
+
+/// The header's trailing state: a few words naming what the section is
+/// set to, so the page answers which one without a field row. `None`
+/// when the section has nothing short and true to say.
+fn section_state(settings: &crate::screens::SettingsScreen) -> Option<String> {
+    let on_off = |on: bool| if on { "on" } else { "off" }.to_owned();
+    let state = match settings.section {
+        SettingsSection::Providers => {
+            let provider = settings.stored.provider_name()?;
+            match &settings.stored.model {
+                Some(model) => format!("{} · {provider}/{model}", settings.profile),
+                None => format!("{} · {provider}", settings.profile),
+            }
+        }
+        SettingsSection::Models => settings.stored.model.clone()?,
+        SettingsSection::Profiles => settings.profile.clone(),
+        SettingsSection::Sandbox => settings.sandbox_active.stored_name().to_owned(),
+        SettingsSection::Skills => counted(settings.skills.len(), "skill"),
+        SettingsSection::Subagents => counted(settings.subagents.len(), "definition"),
+        SettingsSection::Mcp => counted(settings.mcp.len(), "server"),
+        SettingsSection::WebSearch => on_off(settings.websearch_enabled),
+        SettingsSection::Decision => on_off(settings.decision_enabled),
+        SettingsSection::Appearance => format!(
+            "{} · {}",
+            settings.colors.label(),
+            if settings.theme_dark { "dark" } else { "light" }
+        ),
+        SettingsSection::Usage if settings.session_cost > 0.0 => {
+            format!("${:.2} this session", settings.session_cost)
+        }
+        SettingsSection::About => format!("v{}", env!("CARGO_PKG_VERSION")),
+        SettingsSection::Usage | SettingsSection::Update => return None,
+    };
+    Some(state)
+}
+
+/// `3 servers`, and `1 server`: a count with its noun, pluralized.
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("{count} {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// The footer's hints, read off the row under the cursor rather than
+/// the page: a key is advertised only where it does something. The
+/// `selected_*` helpers answer `None` on the add rows, so each page's
+/// add row gets the hint that opens its dialog.
+fn page_footer(settings: &crate::screens::SettingsScreen, width: usize) -> String {
+    match settings.section {
+        SettingsSection::Models => String::new(),
+        SettingsSection::Providers => {
+            if settings.selected_instance().is_some() {
+                "enter activates · d removes".to_owned()
+            } else {
+                "enter adds an instance".to_owned()
+            }
+        }
+        SettingsSection::Profiles => {
+            if settings.selected_profile().is_some() {
+                "enter selects · c colors · d removes".to_owned()
+            } else {
+                "enter adds a profile".to_owned()
+            }
+        }
+        SettingsSection::Appearance => {
+            "enter toggles · c colors · t theme · b background · i icons · s cursor · r scrollbar"
+                .to_owned()
+        }
+        SettingsSection::Subagents => {
+            if settings.on_subagent_cap() {
+                "-/+ or 1-9 set the cap".to_owned()
+            } else if let Some(row) = settings.selected_subagent() {
+                let mut hints = "enter/e edits · space toggles".to_owned();
+                let note = "; the built-in is copied to the global dir first";
+                if row.path.is_none() && width >= hints.chars().count() + note.chars().count() + 2 {
+                    hints.push_str(note);
+                }
+                hints
+            } else {
+                String::new()
+            }
+        }
+        SettingsSection::Sandbox => {
+            if settings.selected_sandbox_instance().is_some() {
+                "enter activates · d removes".to_owned()
+            } else if settings.selected_sandbox().is_some() {
+                "enter activates".to_owned()
+            } else {
+                "enter adds a sandbox".to_owned()
+            }
+        }
+        SettingsSection::Skills => {
+            if settings.selected_skill().is_some() {
+                "enter/space toggles".to_owned()
+            } else {
+                String::new()
+            }
+        }
+        SettingsSection::Mcp => {
+            if settings.selected_mcp_server().is_some() {
+                "enter toggles · d removes".to_owned()
+            } else {
+                "enter installs a server".to_owned()
+            }
+        }
+        SettingsSection::WebSearch => {
+            if settings.row == 0 {
+                "enter toggles web search".to_owned()
+            } else if settings.selected_websearch().is_some() {
+                "k up · j down · d removes".to_owned()
+            } else {
+                "enter adds a provider".to_owned()
+            }
+        }
+        SettingsSection::Decision => {
+            if settings.row == 0 {
+                "enter toggles decision models".to_owned()
+            } else if settings.selected_decision().is_some() {
+                "enter sets the default · d removes".to_owned()
+            } else {
+                "enter adds a model".to_owned()
+            }
+        }
+        SettingsSection::Usage => "esc back".to_owned(),
+        SettingsSection::Update => {
+            if settings.update.update_available() {
+                "enter installs, in the background".to_owned()
+            } else {
+                String::new()
+            }
+        }
+        SettingsSection::About => String::new(),
+    }
+}
+
 /// A settings page: its content lines, its footer hints, and the click
 /// targets of its interactive rows as rendered line indices, the text
 /// is wrapped to the pane's width, so the indices are exact.
@@ -678,14 +852,11 @@ pub(crate) fn settings_page(
     Vec<(usize, SettingsHit)>,
 ) {
     let footer = |hints: &str| vec![Span::raw(hints.to_owned()).fg(theme.text3)];
-    // Every page opens with its title and a rule, mirroring the
-    // sidebar's heading, then one row of air before the content. The
-    // interactive row indices count these header lines in.
-    let mut lines = vec![
-        Line::from(Span::raw(settings.section.label()).bold()),
-        Line::from(super::chrome::rule(width, theme)),
-        Line::default(),
-    ];
+    let hints = page_footer(settings, width);
+    // Every page opens with one header line: its title, a rule, and
+    // the section's state at the rule's tail. The interactive row
+    // indices count this line in.
+    let mut lines = vec![page_header(settings, theme, width)];
     match settings.section {
         // The picker draws this page's rows under the heading.
         SettingsSection::Models => (lines, Vec::new(), Vec::new()),
@@ -737,7 +908,7 @@ pub(crate) fn settings_page(
                 };
                 lines.push(settings_row(line, selected, theme));
             }
-            (lines, footer("d - delete provider"), row_hits)
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Profiles => {
             let mut row_hits = Vec::new();
@@ -791,7 +962,7 @@ pub(crate) fn settings_page(
                 theme,
             ));
             lines.push(Line::default());
-            (lines, footer("enter switch · c color · d remove"), row_hits)
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Sandbox => {
             // The page's one disclosure comes before the rows, so
@@ -846,28 +1017,26 @@ pub(crate) fn settings_page(
                 row_hits.push((start, SettingsHit::PageRow(index)));
                 lines.push(settings_row(Line::from(title), selected, theme));
                 // The instance's own line: what it allows, and what it
-                // prevents. Every rendered line is a hit for the same
-                // row, so clicking the description selects it too.
-                for part in wrap_text(&row.description, width.saturating_sub(4)) {
-                    if part.is_empty() {
-                        continue;
+                // prevents, only while it is selected: a list that
+                // spelled every entry out ran to several screens.
+                if selected {
+                    for part in wrap_text(&row.description, width.saturating_sub(4)) {
+                        if part.is_empty() {
+                            continue;
+                        }
+                        row_hits.push((lines.len(), SettingsHit::PageRow(index)));
+                        // The description does not repeat the row's
+                        // fill: one row, one lit line.
+                        lines.push(Line::from(vec![
+                            Span::raw("    "),
+                            Span::raw(part).fg(theme.text3),
+                        ]));
                     }
-                    row_hits.push((lines.len(), SettingsHit::PageRow(index)));
-                    // The description belongs to the selected row but
-                    // does not repeat its fill: one row, one lit line.
-                    lines.push(Line::from(vec![
-                        Span::raw("    "),
-                        Span::raw(part).fg(theme.text3),
-                    ]));
                 }
                 lines.push(Line::default());
             }
             lines.push(Line::default());
-            (
-                lines,
-                footer("enter runs bash · d removes · + add a sandbox"),
-                row_hits,
-            )
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Appearance => {
             let mut row_hits = Vec::new();
@@ -904,11 +1073,7 @@ pub(crate) fn settings_page(
                 lines.push(settings_row(line, selected, theme));
             }
             lines.push(Line::default());
-            (
-                lines,
-                footer("c colors · t theme · b background · i icons · s cursor · r scrollbar"),
-                row_hits,
-            )
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Skills => {
             lines.extend(settings_field(
@@ -981,7 +1146,7 @@ pub(crate) fn settings_page(
                     ));
                 }
             }
-            (lines, footer("enter/space - toggle on and off"), row_hits)
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Subagents => {
             // The cap leads, the page's one setting: the definitions
@@ -1052,7 +1217,11 @@ pub(crate) fn settings_page(
                 ]);
                 lines.push(settings_row(line, selected, theme));
                 // The description, at most two rows: prose, indented
-                // like the name, an ellipsis when it does not fit.
+                // like the name, an ellipsis when it does not fit. Only
+                // the selected row spells itself out.
+                if !selected {
+                    continue;
+                }
                 lines.extend(crate::ui::wrap_clamped(
                     &subagent.description,
                     width,
@@ -1077,13 +1246,6 @@ pub(crate) fn settings_page(
                         width,
                     ));
                 }
-            }
-            // The hints must not clip on a narrow terminal: the edit
-            // note rides only when the pane fits it whole.
-            let mut hints = "-/+ cap · space - toggle · enter/e - edit in $EDITOR".to_owned();
-            let note = "; the built-in is copied to the global dir first";
-            if width >= hints.chars().count() + note.chars().count() + 2 {
-                hints.push_str(note);
             }
             (lines, footer(&hints), row_hits)
         }
@@ -1130,15 +1292,20 @@ pub(crate) fn settings_page(
                     theme,
                 ));
                 lines.push(settings_row(line, selected, theme));
-                lines.extend(wrap_line(
-                    &Line::from(Span::raw(format!("    {}", server.description))).fg(theme.text3),
-                    width,
-                ));
-                if let Some(notice) = &server.notice {
+                // The detail under the row reads only while the row is
+                // selected: one entry at a time, not the whole list.
+                if selected {
                     lines.extend(wrap_line(
-                        &Line::from(Span::raw(format!("    {notice}"))).fg(theme.warn),
+                        &Line::from(Span::raw(format!("    {}", server.description)))
+                            .fg(theme.text3),
                         width,
                     ));
+                    if let Some(notice) = &server.notice {
+                        lines.extend(wrap_line(
+                            &Line::from(Span::raw(format!("    {notice}"))).fg(theme.warn),
+                            width,
+                        ));
+                    }
                 }
             }
             let add = settings.mcp.len();
@@ -1153,11 +1320,7 @@ pub(crate) fn settings_page(
                 theme,
             ));
             lines.push(Line::default());
-            (
-                lines,
-                footer("enter mutes · d removes · the add row installs one"),
-                row_hits,
-            )
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::WebSearch => {
             let mut row_hits = Vec::new();
@@ -1234,11 +1397,7 @@ pub(crate) fn settings_page(
                 theme,
             ));
             lines.push(Line::default());
-            (
-                lines,
-                footer("enter toggles the switch \u{b7} k up \u{b7} j down \u{b7} d removes"),
-                row_hits,
-            )
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Decision => {
             let mut row_hits = Vec::new();
@@ -1323,11 +1482,7 @@ pub(crate) fn settings_page(
                 theme,
             ));
             lines.push(Line::default());
-            (
-                lines,
-                footer("enter toggles the switch, sets the default · d removes"),
-                row_hits,
-            )
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::Usage => {
             let allowance_value: Vec<Span<'static>> = match &settings.allowance {
@@ -1500,7 +1655,7 @@ pub(crate) fn settings_page(
                     lines.extend(settings_hint("no transcript in this session", theme, width));
                 }
             }
-            (lines, footer("esc back"), Vec::new())
+            (lines, footer(&hints), Vec::new())
         }
         SettingsSection::Update => {
             let mut row_hits = Vec::new();
@@ -1599,11 +1754,7 @@ pub(crate) fn settings_page(
                     width,
                 ));
             }
-            (
-                lines,
-                footer("enter installs · the install runs in the background"),
-                row_hits,
-            )
+            (lines, footer(&hints), row_hits)
         }
         SettingsSection::About => {
             if let Some(rows) = logo_rows {
@@ -1646,7 +1797,7 @@ pub(crate) fn settings_page(
                 theme,
                 width,
             ));
-            (lines, footer(""), Vec::new())
+            (lines, footer(&hints), Vec::new())
         }
     }
 }
