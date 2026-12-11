@@ -918,7 +918,9 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
     settings.stored.instance = Some("google".into());
 
     let mut hits = Vec::new();
-    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    // Tall enough that every grouped section fits: the scroll case has
+    // its own test.
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
         .draw(|frame| {
             render_settings(
@@ -931,7 +933,7 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
             )
         })
         .unwrap();
-    let rows: Vec<String> = (0..18)
+    let rows: Vec<String> = (0..24)
         .map(|y| {
             (0..80)
                 .map(|x| terminal.backend().buffer()[(x, y)].symbol())
@@ -952,7 +954,38 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
             section.label()
         );
     }
-    assert!(text.contains("❯ Providers"), "the selection marked: {text}");
+    // The groups head their sections, in order.
+    let mut last = 0;
+    for group in ["Session", "Capabilities", "Interface", "System"] {
+        let at = text.find(group).expect("the group heading draws");
+        assert!(at > last, "{group} follows the group before it: {text}");
+        last = at;
+    }
+    // The selected section is bold, and the sidebar carries no cursor:
+    // the page's row is the screen's only one.
+    let selected_y = rows
+        .iter()
+        .position(|row| {
+            row.trim_start_matches('│')
+                .trim_start()
+                .starts_with("Providers")
+        })
+        .expect("the selected row draws");
+    // Cells are one symbol each: a byte offset would miss on the
+    // multi-byte border glyph.
+    let provider_x = rows[selected_y].chars().take_while(|c| *c != 'P').count() as u16;
+    assert!(
+        terminal.backend().buffer()[(provider_x, selected_y as u16)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD),
+        "the selection is bold: {text}"
+    );
+    let sidebar: String = rows
+        .iter()
+        .map(|row| row.chars().take(21).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!sidebar.contains('❯'), "no section cursor: {sidebar}");
     // The content pane opens with the section's own title over a
     // rule, aligned with the sidebar heading's row.
     let heading_row = rows.iter().find(|row| row.contains("⚙")).expect("gear row");
@@ -979,6 +1012,92 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
         hits.len(),
         settings.sections().len() + 2,
         "sidebar rows and the two page rows register: {hits:?}"
+    );
+}
+
+/// A short sidebar scrolls to its selection instead of clipping it,
+/// and keeps the heading and rule pinned above the list.
+#[test]
+fn the_sidebar_scrolls_to_the_selected_section() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.focus_section(SettingsSection::About);
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut Vec::new(),
+                &mut None,
+            )
+        })
+        .unwrap();
+    let rows: Vec<String> = (0..14)
+        .map(|y| {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    let text = rows.join("\n");
+    // The sidebar's own column, past the border and before the page.
+    let sidebar: String = rows
+        .iter()
+        .map(|row| row.chars().take(21).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(sidebar.contains('⚙'), "the heading stays pinned: {text}");
+    assert!(
+        sidebar.contains("System"),
+        "the selected section's group rides along: {text}"
+    );
+    assert!(
+        sidebar.contains("About"),
+        "the selection scrolls into view: {text}"
+    );
+    assert!(
+        !sidebar.contains("Providers"),
+        "the list scrolled past the top: {text}"
+    );
+}
+
+/// A narrow screen folds the sidebar away and gives the page its
+/// width: the page title still names the section.
+#[test]
+fn a_narrow_settings_screen_folds_the_sidebar_away() {
+    let settings = crate::screens::SettingsScreen::new();
+    let mut terminal = Terminal::new(TestBackend::new(50, 20)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut Vec::new(),
+                &mut None,
+            )
+        })
+        .unwrap();
+    let rows: Vec<String> = (0..20)
+        .map(|y| {
+            (0..50)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    let text = rows.join("\n");
+    assert!(!text.contains('⚙'), "no sidebar: {text}");
+    let title = rows
+        .iter()
+        .find(|row| row.contains("Providers"))
+        .expect("the page title draws");
+    assert_eq!(
+        title.chars().take_while(|c| *c != 'P').count(),
+        4,
+        "the page starts at the border plus its padding: {title}"
     );
 }
 
@@ -5584,7 +5703,7 @@ fn the_models_page_lists_the_catalog_under_the_page_cursor() {
     );
 
     let mut hits = Vec::new();
-    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(66, 14)).unwrap();
     terminal
         .draw(|frame| {
             render_settings(
@@ -5622,7 +5741,7 @@ fn the_models_page_lists_the_catalog_under_the_page_cursor() {
     // title, where every other page's row marker sits; the id follows a
     // cell later.
     let row_cells = |y: u16| -> Vec<String> {
-        (0..60)
+        (0..66)
             .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_owned())
             .collect()
     };
@@ -5852,15 +5971,14 @@ fn the_settings_page_keeps_its_air() {
         .find(|y| !inside(&tall[*y as usize]).is_empty())
         .expect("the page draws something");
     assert_eq!(last, 30 - 3, "the hints sit a row above the border");
-    // A short terminal gives the top row back: the sections all fit.
+    // A short terminal gives the top row back: the heading sits one row
+    // under the border, and the grouped list scrolls under it.
     let short = draw(18);
-    for section in crate::screens::SettingsScreen::new().sections() {
-        assert!(
-            short.iter().any(|row| row.contains(section.label())),
-            "{} on a short page",
-            section.label()
-        );
-    }
+    assert_eq!(
+        short.iter().position(|row| row.contains('⚙')),
+        Some(2),
+        "one row of air on a short page"
+    );
 }
 
 /// The titles read as titles: bold, a tone above the cells they name,
@@ -6065,9 +6183,13 @@ fn a_filter_with_no_match_keeps_the_titles_over_its_message() {
     assert_eq!(titles, full_titles, "the columns hold their places");
     assert_eq!(header, full_header, "the titles hold their row");
     assert!(message.contains("no match"), "{message}");
+    // The page's column starts past the border and the sidebar; the
+    // sidebar has section names of its own, "Models" among them, so
+    // the title check reads the page alone.
+    let page: String = message.chars().skip(21).collect();
     assert!(
-        !message.contains("Model"),
-        "the titles are a row of their own: {message}"
+        !page.contains("Model"),
+        "the titles are a row of their own: {page}"
     );
     // Under the data, not under the marker column.
     let indent = message.find("no match").expect("the message");

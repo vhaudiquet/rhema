@@ -32,16 +32,26 @@ const PAGE_HEADER_ROWS: u16 = 3;
 /// The settings page's boxes: the sidebar's column, the page's content
 /// and footer, and the rows of air above the content.
 pub(super) struct PageAreas {
-    pub(super) sidebar: Rect,
+    /// The sidebar's column; `None` on a screen too narrow to spare
+    /// it, where the page takes the whole width.
+    pub(super) sidebar: Option<Rect>,
     pub(super) content: Rect,
     pub(super) footer: Rect,
     pub(super) top: u16,
 }
 
-/// Lays the settings screen out. The sidebar holds its longest label,
-/// "Decision models", with the marker and the padding: two cells of air
-/// inside its edge, one against the page. The page keeps its hints off
-/// the bottom edge, one row of air above the border.
+/// The sidebar's column width: its longest label, "Decision models",
+/// with two cells of air inside its edge and one against the page.
+const SIDEBAR_WIDTH: u16 = 20;
+
+/// The width under which the sidebar folds away. At 60 the page keeps a
+/// 34-cell text column beside it, the width a wrapped description needs
+/// to stay readable; under it the section list costs more than it
+/// gives, and the page title still names the section.
+const SIDEBAR_MIN_WIDTH: u16 = 60;
+
+/// Lays the settings screen out. The page keeps its hints off the
+/// bottom edge, one row of air above the border.
 pub(super) fn page_areas(area: Rect) -> PageAreas {
     let inner = Block::default().borders(Borders::ALL).inner(area);
     let top = if inner.height >= PAGE_TOP_MIN_HEIGHT {
@@ -49,8 +59,14 @@ pub(super) fn page_areas(area: Rect) -> PageAreas {
     } else {
         1
     };
-    let [sidebar, page_area] =
-        Layout::horizontal([Constraint::Length(20), Constraint::Min(24)]).areas(inner);
+    let (sidebar, page_area) = if inner.width >= SIDEBAR_MIN_WIDTH {
+        let [sidebar, page_area] =
+            Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(24)])
+                .areas(inner);
+        (Some(sidebar), page_area)
+    } else {
+        (None, inner)
+    };
     let [content, footer] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(page_area);
     PageAreas {
@@ -114,7 +130,6 @@ pub(crate) fn render_settings(
     let block = super::chrome::panel(None, theme);
     frame.render_widget(block, area);
     let areas = page_areas(area);
-    let sidebar_area = areas.sidebar;
     let content_area = areas.content;
     let footer_area = areas.footer;
     let top = areas.top;
@@ -122,45 +137,74 @@ pub(crate) fn render_settings(
     // two rows under the border, three cells in from the sidebar.
     let text_width = content_area.width.saturating_sub(PAGE_PAD * 2) as usize;
 
-    // The sidebar: the gear heading, a rule, then one row per section,
-    // the selected one marked and lit. Every row is a click target; the
-    // rows sit under the top padding, the heading, and the rule.
-    let rule = "─".repeat(sidebar_area.width.saturating_sub(2) as usize);
-    let mut sidebar = vec![
-        Line::from(vec![
-            Span::raw(icons.settings).fg(theme.accent_text),
-            Span::raw(" Settings").bold(),
-        ]),
-        Line::from(Span::raw(rule).fg(theme.border_strong)),
-    ];
-    let sections = settings.sections();
-    for section in &sections {
-        let selected = *section == settings.section;
-        let style = if selected {
-            Style::default().fg(theme.accent_text).bold()
-        } else {
-            Style::default().fg(theme.text2)
-        };
-        sidebar.push(Line::from(vec![
-            Span::raw(if selected { "❯ " } else { "  " }).fg(theme.accent_text),
-            Span::styled(section.label().to_owned(), style),
-        ]));
+    // The sidebar: the gear heading and a rule stay pinned, then each
+    // group's heading and its sections. The selected section is bold,
+    // the page's row is the only cursor on the screen. Every section
+    // row is a click target; the list scrolls to keep the selection in
+    // view on a short terminal.
+    if let Some(sidebar_area) = areas.sidebar {
+        let rule = "─".repeat(sidebar_area.width.saturating_sub(2) as usize);
+        let header = [
+            Line::from(vec![
+                Span::raw(icons.settings).fg(theme.accent_text),
+                Span::raw(" Settings").bold(),
+            ]),
+            Line::from(Span::raw(rule).fg(theme.border_strong)),
+        ];
+        let entries = sidebar_entries(settings, theme);
+        let viewport = sidebar_area
+            .height
+            .saturating_sub(top)
+            .saturating_sub(header.len() as u16) as usize;
+        let selected = entries
+            .iter()
+            .position(|(_, hit)| *hit == Some(settings.section))
+            .unwrap_or(0);
+        let mut scroll = (selected + 1).saturating_sub(viewport);
+        // Keep the selected section's group heading in view when the
+        // viewport holds it: a section alone at the top edge loses the
+        // group it belongs to.
+        if let Some(heading) = entries
+            .get(..=selected)
+            .and_then(|rows| rows.iter().rposition(|(_, hit)| hit.is_none()))
+            && selected - heading < viewport
+        {
+            scroll = scroll.min(heading);
+        }
+        let scroll = scroll.min(entries.len().saturating_sub(viewport));
+        for (index, (_, hit)) in entries.iter().enumerate() {
+            let Some(section) = hit else { continue };
+            let Some(visible) = index.checked_sub(scroll) else {
+                continue;
+            };
+            if visible >= viewport {
+                continue;
+            }
+            hits.push((
+                Rect {
+                    x: sidebar_area.x + 2,
+                    y: sidebar_area.y + top + header.len() as u16 + visible as u16,
+                    width: sidebar_area.width.saturating_sub(3),
+                    height: 1,
+                },
+                SettingsHit::Sidebar(*section),
+            ));
+        }
+        let lines = header
+            .into_iter()
+            .chain(
+                entries
+                    .into_iter()
+                    .skip(scroll)
+                    .take(viewport)
+                    .map(|(line, _)| line),
+            )
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::default().padding(Padding::new(2, 1, top, 0))),
+            sidebar_area,
+        );
     }
-    for (index, section) in sections.iter().enumerate() {
-        hits.push((
-            Rect {
-                x: sidebar_area.x + 2,
-                y: sidebar_area.y + top + 2 + index as u16,
-                width: sidebar_area.width.saturating_sub(3),
-                height: 1,
-            },
-            SettingsHit::Sidebar(*section),
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(sidebar).block(Block::default().padding(Padding::new(2, 1, top, 0))),
-        sidebar_area,
-    );
 
     let about_logo = (settings.section == SettingsSection::About && crate::term_image::supported())
         .then(|| {
@@ -324,6 +368,40 @@ pub(crate) fn render_settings(
     if let Some(name) = &settings.profile_confirm {
         render_deletion_confirm(frame, "profile", name, theme);
     }
+}
+
+/// One sidebar row and the section it opens, in drawn order: a group's
+/// heading (no section) then that group's sections. The selected
+/// section is bold and carries no cursor, the page's row is the
+/// screen's only one.
+fn sidebar_entries(
+    settings: &crate::screens::SettingsScreen,
+    theme: &Theme,
+) -> Vec<(Line<'static>, Option<SettingsSection>)> {
+    let mut entries = Vec::new();
+    let mut group = None;
+    for section in settings.sections() {
+        if group != Some(section.group()) {
+            group = Some(section.group());
+            entries.push((
+                Line::from(Span::styled(
+                    section.group().label().to_owned(),
+                    Style::default().fg(theme.text3),
+                )),
+                None,
+            ));
+        }
+        let style = if section == settings.section {
+            Style::default().fg(theme.accent_text).bold()
+        } else {
+            Style::default().fg(theme.text2)
+        };
+        entries.push((
+            Line::from(Span::styled(format!(" {}", section.label()), style)),
+            Some(section),
+        ));
+    }
+    entries
 }
 
 /// Tokens as the Usage page spells an amount: kilo-scaled past a

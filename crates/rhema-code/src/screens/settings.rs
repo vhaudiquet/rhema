@@ -52,17 +52,37 @@ impl SettingsSection {
         SettingsSection::Providers,
         SettingsSection::Models,
         SettingsSection::Profiles,
+        SettingsSection::Usage,
         SettingsSection::Sandbox,
-        SettingsSection::Appearance,
         SettingsSection::Skills,
         SettingsSection::Subagents,
         SettingsSection::Mcp,
         SettingsSection::WebSearch,
         SettingsSection::Decision,
-        SettingsSection::Usage,
+        SettingsSection::Appearance,
         SettingsSection::Update,
         SettingsSection::About,
     ];
+
+    /// The sidebar group this section sits under. Sections of one
+    /// group are contiguous in [`Self::ALL`], so the sidebar draws a
+    /// heading whenever the group changes.
+    pub fn group(self) -> SettingsGroup {
+        match self {
+            SettingsSection::Providers
+            | SettingsSection::Models
+            | SettingsSection::Profiles
+            | SettingsSection::Usage => SettingsGroup::Session,
+            SettingsSection::Sandbox
+            | SettingsSection::Skills
+            | SettingsSection::Subagents
+            | SettingsSection::Mcp
+            | SettingsSection::WebSearch
+            | SettingsSection::Decision => SettingsGroup::Capabilities,
+            SettingsSection::Appearance => SettingsGroup::Interface,
+            SettingsSection::Update | SettingsSection::About => SettingsGroup::System,
+        }
+    }
 
     /// The label the sidebar draws for this section.
     pub fn label(self) -> &'static str {
@@ -80,6 +100,34 @@ impl SettingsSection {
             SettingsSection::Usage => "Usage",
             SettingsSection::Update => "Update",
             SettingsSection::About => "About",
+        }
+    }
+}
+
+/// A group of the settings sidebar: the sections under one heading, in
+/// sidebar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsGroup {
+    /// The profile and what serves it: providers, models, the profile
+    /// list, and the session's usage.
+    Session,
+    /// What the session can do: sandboxes, skills, subagents, MCP
+    /// servers, web search, and decision models.
+    Capabilities,
+    /// How the screen looks.
+    Interface,
+    /// The build itself: its update and its details.
+    System,
+}
+
+impl SettingsGroup {
+    /// The heading the sidebar draws for this group.
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsGroup::Session => "Session",
+            SettingsGroup::Capabilities => "Capabilities",
+            SettingsGroup::Interface => "Interface",
+            SettingsGroup::System => "System",
         }
     }
 }

@@ -560,19 +560,21 @@ fn settings_arrows_move_the_sidebar_and_wrap() {
         SettingsSection::Providers,
         "right wraps back"
     );
-    settings.handle_key(key(KeyCode::Tab));
-    assert_eq!(settings.section, SettingsSection::Models);
-    settings.handle_key(key(KeyCode::Tab));
-    assert_eq!(settings.section, SettingsSection::Profiles);
-    settings.handle_key(key(KeyCode::Tab));
-    assert_eq!(settings.section, SettingsSection::Sandbox);
+    // Tabs walk the sidebar order, grouped: the session's pages,
+    // then the capabilities'.
+    for section in [
+        SettingsSection::Models,
+        SettingsSection::Profiles,
+        SettingsSection::Usage,
+        SettingsSection::Sandbox,
+    ] {
+        settings.handle_key(key(KeyCode::Tab));
+        assert_eq!(settings.section, section);
+    }
     // The Models page takes the typing keys but never the sidebar's, so
     // a tab off it still moves on.
+    settings.focus_section(SettingsSection::Models);
     settings.handle_key(key(KeyCode::Tab));
-    assert_eq!(settings.section, SettingsSection::Appearance);
-    settings.handle_key(key(KeyCode::Left));
-    assert_eq!(settings.section, SettingsSection::Sandbox);
-    settings.handle_key(key(KeyCode::Left));
     assert_eq!(settings.section, SettingsSection::Profiles);
     settings.handle_key(key(KeyCode::Left));
     assert_eq!(settings.section, SettingsSection::Models);
