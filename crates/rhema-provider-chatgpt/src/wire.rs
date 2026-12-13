@@ -871,10 +871,13 @@ fn stream_error(message: String) -> ProviderError {
 /// Normalizes the ChatGPT backend's `{"models": […]}` page: visible,
 /// API-servable rows become chat cards.
 ///
-/// A row's `slug` is the id, `context_window` (or `max_context_window`)
-/// its input ceiling, and `input_modalities` decides the vision flag
-/// when it names one. Sparse rows default rather than fail: a catalog
-/// drift must not take the picker down.
+/// A row's `slug` is the id, `max_context_window` (falling back to
+/// `context_window`) its input ceiling, and `input_modalities` decides
+/// the vision flag when it names one. Rows carry both windows: the
+/// maximum is what the model accepts, `context_window` the plan's
+/// standard serving size, so the ceiling outranks it and the picker
+/// reports what the model can actually take. Sparse rows default
+/// rather than fail: a catalog drift must not take the picker down.
 pub fn normalize_models(page: &Value) -> Vec<ModelCard> {
     let entries = page
         .get("models")
@@ -909,9 +912,9 @@ pub fn normalize_models(page: &Value) -> Vec<ModelCard> {
                 .unwrap_or_default()
                 .to_owned();
             let input_token_limit = entry
-                .get("context_window")
+                .get("max_context_window")
                 .and_then(Value::as_u64)
-                .or_else(|| entry.get("max_context_window").and_then(Value::as_u64));
+                .or_else(|| entry.get("context_window").and_then(Value::as_u64));
             let output_token_limit = entry.get("max_output_tokens").and_then(Value::as_u64);
             let supports_vision =
                 entry
@@ -1330,14 +1333,25 @@ mod tests {
                     "visibility": "list",
                     "supported_in_api": true
                 },
+                {
+                    "slug": "gpt-5.6",
+                    "display_name": "GPT-5.6",
+                    "context_window": 400000,
+                    "visibility": "list",
+                    "supported_in_api": true
+                },
                 {"slug": "hidden", "visibility": "hide", "supported_in_api": true},
                 {"slug": "not-api", "supported_in_api": false},
             ]
         });
         let models = normalize_models(&page);
-        assert_eq!(models.len(), 1);
+        assert_eq!(models.len(), 2);
         assert_eq!(models[0].id, "gpt-5.1-codex");
-        assert_eq!(models[0].input_token_limit, Some(400_000));
+        // The ceiling outranks the plan's standard window, and a row
+        // that names only `context_window` keeps it as the best known.
+        assert_eq!(models[0].input_token_limit, Some(500_000));
+        assert_eq!(models[1].id, "gpt-5.6");
+        assert_eq!(models[1].input_token_limit, Some(400_000));
         assert_eq!(models[0].supports_vision, Some(true));
         assert!(models[0].supports_chat);
         assert_eq!(models[0].pricing, None);
