@@ -12,7 +12,9 @@
 //! smaller on disk than its JSON form, and readable by anything that
 //! opens images.
 
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,12 +63,23 @@ impl DirBlobs {
 
     /// Makes the directory durable, so the names written into it survive
     /// a crash. Called before the session file's rename: the commit point
-    /// must not name a blob the filesystem forgot.
+    /// must not name a blob the filesystem forgot. Platforms that refuse
+    /// a directory handle take the no-op: Windows cannot open a directory
+    /// as a file at all (it answers access denied), and there the rename
+    /// is all the durability there is.
     pub fn sync_dir(&self) -> io::Result<()> {
-        match File::open(&self.dir) {
-            Ok(dir) => dir.sync_all(),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
+        #[cfg(unix)]
+        {
+            match File::open(&self.dir) {
+                Ok(dir) => dir.sync_all(),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &self.dir;
+            Ok(())
         }
     }
 
