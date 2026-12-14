@@ -39,7 +39,7 @@ datealgo = "0.2"
 # Property-based tests: generated inputs for the SSE decoder's chunk
 # boundaries and the transcript's view invariants. Pinned exactly:
 # Hegel is beta and changes its API between releases.
-hegeltest = "=0.52.6"
+hegeltest = "=0.54.6"
 # The system-prompt template (Jinja syntax); whitespace rules fit
 # markdown templates. Builtins for the standard filters, `tojson`
 # renders a tool's JSON schema into the prompt.
