@@ -88,6 +88,13 @@ fn every_job_level_event_kind_parses() {
 /// without it cannot answer the question.
 #[cfg(unix)]
 fn shell_output(fake: &Fake, body: &str) -> Option<std::process::Output> {
+    shell_output_after(fake, "", body)
+}
+
+/// [`shell_output`] with exports layered over the base wiring, for the
+/// tests that need a shell provisioned one way and used another.
+#[cfg(unix)]
+fn shell_output_after(fake: &Fake, exports: &str, body: &str) -> Option<std::process::Output> {
     if std::process::Command::new("jq")
         .arg("--version")
         .output()
@@ -96,7 +103,7 @@ fn shell_output(fake: &Fake, body: &str) -> Option<std::process::Output> {
         return None;
     }
     let script = format!(
-        "{}\nexport PATH=\"{}:$PATH\"\nexport RHEMA_SESSION=s1\nexport TMPDIR=\"{}\"\n{body}\n",
+        "{}\nunset RHEMA_SESSION RHEMA_JOBS_SESSION\nexport PATH=\"{}:$PATH\"\nexport RHEMA_SESSION=s1\nexport TMPDIR=\"{}\"\n{exports}\n{body}\n",
         shell().line(),
         fake.dir.path().display(),
         fake.dir.path().display()
@@ -465,6 +472,53 @@ fn a_retag_moves_the_tag_the_wired_shell_reads() {
     assert_eq!(
         std::fs::read_to_string(&file).expect("the tag file"),
         "0001794000000001-00"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_tag_file_outranks_the_env_map_the_shell_was_wired_with() {
+    // A frontend that attaches another conversation cannot rebuild this
+    // shell's env map, so it rewrites the tag file instead (see
+    // `retag`). The file has to win: with the env in front, every job
+    // lands under the tag the process provisioned, the subscription
+    // watching the conversation never matches its tag, and the finish
+    // neither shows in the strip nor announces.
+    let fake = Fake::new("[]");
+    let file = fake.dir.path().join("session");
+    std::fs::write(&file, "0001794000000001-00").expect("the tag file");
+    let exports = format!("export RHEMA_JOBS_SESSION=\"{}\"", file.display());
+    let Some(out) = shell_output_after(&fake, &exports, "job run 'npm run dev'") else {
+        return;
+    };
+    assert!(out.status.success(), "{out:?}");
+    let calls = fake.calls();
+    assert!(
+        calls.contains("[0001794000000001-00]"),
+        "the file's tag did not win: {calls}"
+    );
+    assert!(
+        !calls.contains("[s1]"),
+        "the wired env tag leaked through: {calls}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_with_no_tag_file_still_reads_the_env_map() {
+    // The fallback: a placement that wrote no file (or wrote one this
+    // shell cannot read) keeps the tag it was wired with.
+    let fake = Fake::new("[]");
+    let missing = fake.dir.path().join("no-such-session");
+    let exports = format!("export RHEMA_JOBS_SESSION=\"{}\"", missing.display());
+    let Some(out) = shell_output_after(&fake, &exports, "job run 'npm run dev'") else {
+        return;
+    };
+    assert!(out.status.success(), "{out:?}");
+    let calls = fake.calls();
+    assert!(
+        calls.contains("[s1]"),
+        "the env tag is the fallback: {calls}"
     );
 }
 

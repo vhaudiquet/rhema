@@ -7,10 +7,17 @@ if [ -n "${RHEMA_JOBS_SOCKET:-}" ] && [ ! -S "$RHEMA_JOBS_SOCKET" ]; then
 fi
 local verb="${1:-help}"
 if [ $# -gt 0 ]; then shift; fi
-local session="${RHEMA_SESSION:-}"
+# The file first: a frontend that attaches another conversation cannot
+# rebuild this shell's env map, so it rewrites the tag file instead (see
+# `retag`), and the env it provisioned is only the fallback for a shell
+# that has no file to read.
+local session=""
 local session_file="${RHEMA_JOBS_SESSION:-}"
-if [ -z "$session" ] && [ -n "$session_file" ] && [ -r "$session_file" ]; then
+if [ -n "$session_file" ] && [ -r "$session_file" ]; then
   session="$(cat "$session_file" 2>/dev/null)"
+fi
+if [ -z "$session" ]; then
+  session="${RHEMA_SESSION:-}"
 fi
 session="${session%"${session##*[![:space:]]}"}"
 local stopped_file="${TMPDIR:-/tmp}/rhema-jobs-${session}-stopped"

@@ -17,10 +17,12 @@ pub const VAR_CAP_TOKEN: &str = "RHEMA_CAP_TOKEN";
 /// The kit's on-disk contract. A helper whose `__kit-version` differs
 /// is not used: the host and the init file must agree on the stub
 /// shape.
-/// The kit contract's version: the init file shape and the helper's
-/// modes. Bumped when either changes, so an installed helper from an
-/// older contract is replaced instead of silently missing a mode.
-pub const KIT_VERSION: u32 = 6;
+/// The kit contract's version: the init file's content (the macro
+/// bodies included) and the helper's modes. Bumped when either changes,
+/// so an installed helper from an older contract is replaced instead of
+/// silently missing a mode, and a placed init file is rewritten instead
+/// of keeping a macro the frontend has since fixed.
+pub const KIT_VERSION: u32 = 7;
 
 /// The generated surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
