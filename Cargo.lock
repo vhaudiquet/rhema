@@ -4378,7 +4378,7 @@ dependencies = [
  "crossterm",
  "datealgo",
  "image",
- "nix 0.29.0",
+ "nix 0.32.0",
  "openssl",
  "pulldown-cmark",
  "rand 0.10.5",

@@ -176,7 +176,7 @@ fn with_bounded_read<T>(parse: &mut dyn FnMut(&[u8]) -> Option<T>) -> Option<T> 
             Err(_) => return None,
         }
         let mut chunk = [0u8; 256];
-        let n = match read(0, &mut chunk) {
+        let n = match read(borrowed, &mut chunk) {
             Ok(n) => n,
             Err(_) => return None,
         };
