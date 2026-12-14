@@ -39,6 +39,18 @@ struct Loaded {
     entries: BTreeMap<String, String>,
 }
 
+/// A fresh classic X25519 identity, the kind every `secrets.key` on
+/// disk already holds. age 0.13 deprecates generating one in favour of
+/// its post-quantum identity, but a post-quantum recipient opens
+/// neither a classic key file nor a classic ciphertext, so switching
+/// here would orphan every store already written. The migration, when
+/// it comes, re-encrypts under the new key instead of just generating
+/// it.
+#[allow(deprecated)]
+fn fresh_identity() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
 /// The encrypted file backend. `ciphertext` is the age file, `key` is
 /// the generated identity, both written `0600`.
 #[derive(Debug)]
@@ -77,7 +89,7 @@ impl EncryptedFileSecretStore {
         tighten_file(&self.ciphertext);
         match std::fs::read(&self.ciphertext) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Loaded {
-                identity: identity.unwrap_or_else(age::x25519::Identity::generate),
+                identity: identity.unwrap_or_else(fresh_identity),
                 entries: BTreeMap::new(),
             }),
             Err(err) => Err(backend("cannot read the secret store", err)),
@@ -426,7 +438,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         store.set("ref-1", "sk-live-secret").unwrap();
-        let other = age::x25519::Identity::generate();
+        let other = fresh_identity();
         private_write_atomic(&store.key, other.to_string().expose_secret().as_bytes()).unwrap();
         assert!(!store.reachable());
         assert!(store.get("ref-1").is_err());
