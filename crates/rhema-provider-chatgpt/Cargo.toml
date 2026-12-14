@@ -26,15 +26,17 @@ tokio = { workspace = true, features = ["net", "io-util", "sync", "time"] }
 rand = "0.10"
 sha2 = "0.11"
 base64 = "0.23"
-# RS256 verification of the ID token against the issuer's JWKS
-jsonwebtoken = "9"
+# RS256 verification of the ID token against the issuer's JWKS. PEM
+# parsing stays off (the key arrives as a JWK); the aws-lc-rs backend is
+# the one this tree's TLS already builds.
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 # In-process HTTP mock for offline SSE, OAuth, and catalog tests
 wiremock = "0.6"
-# The test signs the ID token its mock issuer returns
-jsonwebtoken = "9"
+# The test signs the ID token its mock issuer returns, from a PEM key
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 
 [lints]
 workspace = true
