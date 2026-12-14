@@ -755,8 +755,10 @@ mod tests {
             key: key.clone(),
             hash_alg: None,
         };
-        let answer = tokio::runtime::Runtime::new()
-            .expect("runtime")
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let answer = runtime
             .block_on(handler.check_server_key(&server_key))
             .expect("the check answers");
         (answer, verdict.reason())

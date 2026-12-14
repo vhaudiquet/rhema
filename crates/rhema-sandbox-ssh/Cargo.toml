@@ -13,11 +13,27 @@ authors.workspace = true
 # stream pump, the textual path guard, the shell quoting
 rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.2", features = ["spawn"] }
 # The built-in ssh client: the sandbox speaks the protocol in-process,
-# no `ssh` binary assumed on the machine that runs it. The RustCrypto
-# backend stays (default-features off drops aws-lc-rs, which builds C),
-# `rsa` keeps the ssh-rsa key type; `ring` is the crypto backend, the one
-# that builds without cmake.
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+# no `ssh` binary assumed on the machine that runs it. 0.66 gates every
+# algorithm behind a feature, so the list below is the old build: the
+# aes ciphers, the dh and ecdh key exchanges, ecdsa, rsa and ed25519
+# keys, and passphrase-encrypted private keys, with `ring` as the crypto
+# backend. Defaults stay off for their aws-lc-rs backend, which builds C,
+# and their zlib compression, which no negotiator here needs.
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "key-ecdsa",
+    "key-mldsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
 # The local config resolver: the destination stays "any alias or
 # user@host the user's own ssh config resolves".
 russh-config = "0.65"
