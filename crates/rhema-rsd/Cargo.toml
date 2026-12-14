@@ -40,7 +40,7 @@ async-trait = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 # Durable dispatch state (feature `sqlite`): one row per resource key
-rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 
 [dev-dependencies]
 # The driver suites: a current-thread runtime, `#[tokio::test]`, and the
