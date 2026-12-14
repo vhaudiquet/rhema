@@ -416,11 +416,13 @@ impl App {
             Screen::Chat => {
                 let profiles = self.palette_profiles();
                 let sandboxes = self.palette_sandboxes();
+                let levels = self.thinking_levels();
                 Routed::Chat(self.chat.handle_key(
                     key,
                     &self.models,
                     &profiles,
                     &sandboxes,
+                    &levels,
                     self.icons,
                 ))
             }

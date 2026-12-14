@@ -272,9 +272,11 @@ impl ThinkingStyle {
 fn thinking_budget(thinking: ThinkingEffort) -> Option<u32> {
     match thinking {
         ThinkingEffort::Default => None,
+        ThinkingEffort::Minimal => Some(1_024),
         ThinkingEffort::Low => Some(4_096),
         ThinkingEffort::Medium => Some(16_384),
         ThinkingEffort::High => Some(32_768),
+        ThinkingEffort::Max => Some(65_536),
     }
 }
 
@@ -284,10 +286,11 @@ fn thinking_budget(thinking: ThinkingEffort) -> Option<u32> {
 fn thinking_level(thinking: ThinkingEffort, model: &str) -> Option<&'static str> {
     match thinking {
         ThinkingEffort::Default => None,
+        ThinkingEffort::Minimal => Some("MINIMAL"),
         ThinkingEffort::Low => Some("LOW"),
         ThinkingEffort::Medium if is_gemini_3_pro(model) => Some("HIGH"),
         ThinkingEffort::Medium => Some("MEDIUM"),
-        ThinkingEffort::High => Some("HIGH"),
+        ThinkingEffort::High | ThinkingEffort::Max => Some("HIGH"),
     }
 }
 
@@ -1036,6 +1039,7 @@ impl From<WireModel> for ModelCard {
             pricing: None,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 }

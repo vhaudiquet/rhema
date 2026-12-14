@@ -250,9 +250,11 @@ impl ThinkingStyle {
 fn thinking_budget(thinking: ThinkingEffort) -> Option<u32> {
     match thinking {
         ThinkingEffort::Default => None,
+        ThinkingEffort::Minimal => Some(1_024),
         ThinkingEffort::Low => Some(4_096),
         ThinkingEffort::Medium => Some(16_384),
         ThinkingEffort::High => Some(32_768),
+        ThinkingEffort::Max => Some(65_536),
     }
 }
 
@@ -260,9 +262,10 @@ fn thinking_budget(thinking: ThinkingEffort) -> Option<u32> {
 fn thinking_effort(thinking: ThinkingEffort) -> Option<&'static str> {
     match thinking {
         ThinkingEffort::Default => None,
-        ThinkingEffort::Low => Some("low"),
+        ThinkingEffort::Minimal | ThinkingEffort::Low => Some("low"),
         ThinkingEffort::Medium => Some("medium"),
         ThinkingEffort::High => Some("high"),
+        ThinkingEffort::Max => Some("max"),
     }
 }
 
@@ -684,6 +687,7 @@ impl From<WireModel> for ModelCard {
             pricing: None,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 }

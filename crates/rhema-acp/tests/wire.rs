@@ -1154,9 +1154,9 @@ async fn the_thinking_select_switches_effort() {
                 .iter()
                 .map(|option| option.value.0.as_ref())
                 .collect();
-            assert_eq!(ids, ["low", "medium", "high"]);
+            assert_eq!(ids, ["minimal", "low", "medium", "high", "max"]);
             let names: Vec<&str> = choices.iter().map(|option| option.name.as_str()).collect();
-            assert_eq!(names, ["Low", "Medium", "High"]);
+            assert_eq!(names, ["Minimal", "Low", "Medium", "High", "Max"]);
             assert!(
                 choices.iter().all(|option| option
                     .description
@@ -1308,7 +1308,7 @@ async fn slash_commands_switch_and_confirm_in_band() {
             assert!(
                 chunk_texts(&collected)
                     .last()
-                    .is_some_and(|message| message.contains("low, medium, or high"))
+                    .is_some_and(|message| message.contains("minimal, low, medium, high, or max"))
             );
 
             // Any other slash spelling is model input like any other

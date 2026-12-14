@@ -695,6 +695,7 @@ pub fn normalize_models(page: &serde_json::Value) -> Vec<ModelCard> {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             })
         })
         .collect()
@@ -959,9 +960,11 @@ fn effort_field(
 pub fn reasoning_effort_value(thinking: ThinkingEffort) -> Option<Value> {
     match thinking {
         ThinkingEffort::Default => None,
+        ThinkingEffort::Minimal => Some(Value::String("minimal".to_owned())),
         ThinkingEffort::Low => Some(Value::String("low".to_owned())),
         ThinkingEffort::Medium => Some(Value::String("medium".to_owned())),
         ThinkingEffort::High => Some(Value::String("high".to_owned())),
+        ThinkingEffort::Max => Some(Value::String("max".to_owned())),
     }
 }
 
@@ -2674,6 +2677,7 @@ mod tests {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             })
         };
         // Generic servers load embedding, reranking, and speech models

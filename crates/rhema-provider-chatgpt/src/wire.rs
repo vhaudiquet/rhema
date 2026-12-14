@@ -285,9 +285,11 @@ fn tools(req: &ModelRequest) -> Option<Vec<Value>> {
 fn reasoning(thinking: ThinkingEffort) -> Option<Reasoning> {
     let effort = match thinking {
         ThinkingEffort::Default => return None,
+        ThinkingEffort::Minimal => "minimal",
         ThinkingEffort::Low => "low",
         ThinkingEffort::Medium => "medium",
         ThinkingEffort::High => "high",
+        ThinkingEffort::Max => "max",
     };
     Some(Reasoning {
         effort,
@@ -937,6 +939,7 @@ pub fn normalize_models(page: &Value) -> Vec<ModelCard> {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             })
         })
         .collect()

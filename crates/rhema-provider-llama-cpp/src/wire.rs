@@ -78,6 +78,7 @@ impl From<LlamaModel> for ModelCard {
             pricing: None,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 }

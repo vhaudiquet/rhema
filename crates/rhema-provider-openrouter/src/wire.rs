@@ -76,9 +76,11 @@ pub const OPENROUTER: Dialect = Dialect {
 fn reasoning_effort_value(thinking: rhema_core::request::ThinkingEffort) -> Option<Value> {
     let effort = match thinking {
         rhema_core::request::ThinkingEffort::Default => return None,
+        rhema_core::request::ThinkingEffort::Minimal => "minimal",
         rhema_core::request::ThinkingEffort::Low => "low",
         rhema_core::request::ThinkingEffort::Medium => "medium",
         rhema_core::request::ThinkingEffort::High => "high",
+        rhema_core::request::ThinkingEffort::Max => "max",
     };
     Some(json!({ "effort": effort }))
 }
@@ -251,6 +253,7 @@ impl From<WireModel> for ModelCard {
             pricing,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 }

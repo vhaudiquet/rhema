@@ -12,21 +12,46 @@ pub fn filtered_commands(input: &str) -> Vec<&'static crate::commands::CommandSp
     crate::commands::candidates(input)
 }
 
-/// The command a slash input names together with the fixed words its
-/// argument completes from, when the command's argument is one:
-/// `/thinking h` names `/thinking` and its levels. None when the input
-/// names no command, or one whose argument completes from live rows
-/// (the models, the profiles, the sandboxes).
+/// The command a slash input names together with the words its
+/// argument completes from, when the command's argument takes a fixed
+/// vocabulary: `/thinking h` names `/thinking` and its levels. The
+/// levels are the session's own, read off the running model's card;
+/// the other words are the command table's. None when the input names
+/// no command, or one whose argument completes from live rows (the
+/// models, the profiles, the sandboxes).
 pub(crate) fn choice_argument(
     input: &str,
-) -> Option<(&'static str, &'static [crate::commands::Choice])> {
+    levels: &[rhema_core::request::ThinkingEffort],
+) -> Option<(&'static str, Vec<crate::commands::Choice>)> {
     let body = input.strip_prefix('/')?;
     let (name, _) = body.split_once(' ')?;
     let spec = crate::commands::COMMANDS
         .iter()
         .find(|spec| &spec.name[1..] == name)?;
     match spec.argument {
-        crate::commands::Argument::Choice(choices) => Some((spec.name, choices)),
+        crate::commands::Argument::Choice(choices) => Some((spec.name, choices.to_vec())),
+        crate::commands::Argument::Levels => {
+            // An empty list is no model knowledge: the whole scale is
+            // offered, `default` included, as the session always does.
+            let offered: Vec<rhema_core::request::ThinkingEffort> = if levels.is_empty() {
+                rhema_core::request::ThinkingEffort::NAMED
+                    .into_iter()
+                    .chain([rhema_core::request::ThinkingEffort::Default])
+                    .collect()
+            } else {
+                levels.to_vec()
+            };
+            Some((
+                spec.name,
+                offered
+                    .into_iter()
+                    .map(|level| crate::commands::Choice {
+                        name: level.as_str(),
+                        description: crate::commands::thinking_description(level),
+                    })
+                    .collect(),
+            ))
+        }
         _ => None,
     }
 }
@@ -142,6 +167,7 @@ pub fn palette_rows(
     models: &[CatalogModel],
     profiles: &[PaletteProfile],
     sandboxes: &[PaletteSandbox],
+    levels: &[rhema_core::request::ThinkingEffort],
     icons: &crate::icons::Icons,
 ) -> Vec<PaletteRow> {
     // Commands live on one line. A multi-line prompt completes only
@@ -229,7 +255,7 @@ pub fn palette_rows(
     }
     // A choice argument lists its command's fixed words, filtered by
     // the half-typed one: `/thinking h` matches `high`.
-    if let Some((command, choices)) = choice_argument(input) {
+    if let Some((command, choices)) = choice_argument(input, levels) {
         let needle = input
             .split_once(' ')
             .map(|(_, rest)| rest.trim().to_lowercase())
@@ -271,6 +297,7 @@ pub fn palette_rows_cached(
     models: &[CatalogModel],
     profiles: &[PaletteProfile],
     sandboxes: &[PaletteSandbox],
+    levels: &[rhema_core::request::ThinkingEffort],
     icons: &crate::icons::Icons,
 ) -> Vec<PaletteRow> {
     let fresh = match &chat.completion {
@@ -278,7 +305,15 @@ pub fn palette_rows_cached(
         None => false,
     };
     if !fresh {
-        let rows = palette_rows(&chat.input, chat.cursor, models, profiles, sandboxes, icons);
+        let rows = palette_rows(
+            &chat.input,
+            chat.cursor,
+            models,
+            profiles,
+            sandboxes,
+            levels,
+            icons,
+        );
         chat.completion = Some(CompletionCache {
             input: chat.input.clone(),
             cursor: chat.cursor,

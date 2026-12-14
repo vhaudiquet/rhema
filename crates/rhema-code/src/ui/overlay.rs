@@ -28,11 +28,13 @@ pub(crate) fn render_command_palette(
 ) {
     let profiles = app.palette_profiles();
     let sandboxes = app.palette_sandboxes();
+    let levels = app.thinking_levels();
     let rows = crate::screens::palette_rows_cached(
         &mut app.chat,
         &app.models,
         &profiles,
         &sandboxes,
+        &levels,
         app.icons,
     );
     if rows.is_empty() {

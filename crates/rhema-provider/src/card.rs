@@ -66,6 +66,13 @@ pub struct ModelCard {
     /// The picker hides a row more than a year old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// The reasoning levels the model advertises, quietest first: what
+    /// the live catalog publishes for it, when it publishes any. Empty
+    /// means unknown, not "none": a `/thinking` pick outside the list
+    /// is clamped to the nearest advertised level rather than refused,
+    /// so an empty list leaves the choice as made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_levels: Vec<rhema_core::request::ThinkingEffort>,
 }
 
 /// The serde default for [`ModelCard::supports_chat`]: an old payload
@@ -90,6 +97,7 @@ mod tests {
             pricing: None,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 

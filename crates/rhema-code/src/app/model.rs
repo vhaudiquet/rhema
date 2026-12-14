@@ -38,8 +38,46 @@ impl App {
             self.error = Some(err);
             return;
         }
-        self.transcript
-            .push_notice(&format!("thinking effort set to {}", effort.as_str()));
+        // The choice is stored as typed, but the request clamps it onto
+        // the model's advertised levels (`medium` sends `high` on a
+        // low/high/max model), so the notice names what actually runs.
+        // The stored level survives a switch to a model that offers it.
+        let sent = effort.nearest(&self.current_reasoning_levels());
+        let note = if sent == effort {
+            format!("thinking effort set to {}", effort.as_str())
+        } else {
+            format!(
+                "thinking effort set to {}; this model does not offer it, sending {}",
+                effort.as_str(),
+                sent.as_str()
+            )
+        };
+        self.transcript.push_notice(&note);
+    }
+
+    /// The reasoning levels `/thinking` offers this session: the
+    /// levels the running model's card advertises, when the catalog
+    /// landed one, the whole named scale otherwise, plus `default`
+    /// (send nothing) at the end. A model that advertises nothing gets
+    /// the full scale: an unknown list is not an empty one.
+    pub fn thinking_levels(&self) -> Vec<rhema_core::request::ThinkingEffort> {
+        use rhema_core::request::ThinkingEffort;
+        let advertised: Vec<ThinkingEffort> = self
+            .models
+            .iter()
+            .find(|entry| {
+                Some(entry.model.id.as_str()) == self.effective().model.as_deref()
+                    && Some(entry.provider) == self.backend.as_ref().map(Backend::config_name)
+            })
+            .map(|entry| entry.model.reasoning_levels.clone())
+            .unwrap_or_default();
+        let mut levels = if advertised.is_empty() {
+            ThinkingEffort::NAMED.to_vec()
+        } else {
+            advertised
+        };
+        levels.push(ThinkingEffort::Default);
+        levels
     }
 
     /// The add-instance dialog submitted its credential. On the
@@ -356,6 +394,7 @@ impl App {
         // vision verdict: a login that adopts another provider updates
         // the mask now, not at the next rebuild.
         self.sync_vision_verdict();
+        self.sync_thinking_verdict();
         Ok(adopted)
     }
 
@@ -612,6 +651,7 @@ impl App {
                 // model's vision too: the agent built before the fetch
                 // masks or unmasks to match it.
                 self.sync_vision_verdict();
+                self.sync_thinking_verdict();
                 // The failure lists outlive the screen: a bootstrap fetch
                 // usually lands on the chat, and the picker opened later
                 // still has to say which providers are unavailable.
@@ -1018,6 +1058,29 @@ impl App {
         }
     }
 
+    /// Rebuilds the agent when a catalog that landed after it was built
+    /// changes which level the request would carry: the stored choice
+    /// stays as typed, but `medium` on a model advertising only
+    /// low/high/max sends `high`, and the built agent still carries the
+    /// pre-catalog level. A model that advertises nothing (unknown), or
+    /// offers the level already in flight, changes nothing. A rebuild
+    /// that cannot run now (a running turn has the agent) is deferred to
+    /// the turn's end, the same queue the other mid-turn toggles use.
+    pub(crate) fn sync_thinking_verdict(&mut self) {
+        let levels = self.current_reasoning_levels();
+        let wanted = self.options.thinking.nearest(&levels);
+        let Some(agent) = &self.agent else {
+            // Nothing built to update: the next agent reads the levels.
+            return;
+        };
+        if agent.thinking() == wanted {
+            return;
+        }
+        if let Err(error) = self.rebuild_live_agent(false) {
+            self.push_notice(&error);
+        }
+    }
+
     /// Builds an agent over `session` with the current model and flags.
     /// The wire's registry handle rides beside the agent: a rebuilt
     /// agent carries a fresh registry, and the UI must read that one.
@@ -1056,6 +1119,10 @@ impl App {
             &self.jobs_tag,
         );
         agent_config.supports_vision = supports_vision;
+        // The same card clamps the reasoning effort at request time: a
+        // level the model does not advertise moves to the nearest it
+        // does, so the wire never asks for one the provider may reject.
+        agent_config.reasoning_levels = self.current_reasoning_levels();
         let mut agent = HostAgent::from_session(agent_config, session)?;
         // Pixels leave the history at the next checkpoint and live
         // beside the session file instead: a long run's memory is its

@@ -216,11 +216,13 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             }
             let profiles = app.palette_profiles();
             let sandboxes = app.palette_sandboxes();
+            let levels = app.thinking_levels();
             let palette_rows = crate::screens::palette_rows_cached(
                 &mut app.chat,
                 &app.models,
                 &profiles,
                 &sandboxes,
+                &levels,
                 app.icons,
             );
             if !palette_rows.is_empty() {

@@ -19,6 +19,11 @@ pub enum Argument {
     Optional,
     /// One of a fixed set of words; the palette completes them.
     Choice(&'static [Choice]),
+    /// One of a set the running model decides, read fresh from the
+    /// session's catalog card: the reasoning levels the model
+    /// advertises. The palette completes them; a value outside them
+    /// still runs, the provider clamps.
+    Levels,
 }
 
 /// One word an [`Argument::Choice`] argument takes: the value the
@@ -31,25 +36,20 @@ pub struct Choice {
     pub description: &'static str,
 }
 
-/// The levels `/thinking` takes, quietest first.
-const THINKING_LEVELS: &[Choice] = &[
-    Choice {
-        name: "low",
-        description: "less effort, faster answers, smaller problems",
-    },
-    Choice {
-        name: "medium",
-        description: "the default effort, adapted for most",
-    },
-    Choice {
-        name: "high",
-        description: "the most effort, slower answers, bigger problems",
-    },
-    Choice {
-        name: "default",
-        description: "the provider decides",
-    },
-];
+/// What `/thinking` says beside a level: each named level's tradeoff,
+/// the extremes included. The list is the same whatever the model
+/// advertises, only which rows show changes.
+pub fn thinking_description(effort: rhema_core::request::ThinkingEffort) -> &'static str {
+    use rhema_core::request::ThinkingEffort;
+    match effort {
+        ThinkingEffort::Default => "the provider decides",
+        ThinkingEffort::Minimal => "the least effort, the fastest answers",
+        ThinkingEffort::Low => "less effort, faster answers, smaller problems",
+        ThinkingEffort::Medium => "the default effort, adapted for most",
+        ThinkingEffort::High => "the most effort, slower answers, bigger problems",
+        ThinkingEffort::Max => "the most effort a model offers, slowest answers",
+    }
+}
 
 /// The two states `/search` and `/decide` take.
 const ON_OFF: &[Choice] = &[
@@ -106,7 +106,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/thinking",
         description: "reasoning effort (type for suggestions)",
-        argument: Argument::Choice(THINKING_LEVELS),
+        argument: Argument::Levels,
         handler: thinking,
     },
     CommandSpec {
@@ -245,7 +245,9 @@ pub fn parse(input: &str) -> Parsed {
     match COMMANDS.iter().find(|spec| &spec.name[1..] == name) {
         Some(spec) => match (spec.argument, argument) {
             (Argument::None, Some(_)) => Parsed::Unknown(input.to_owned()),
-            (Argument::Optional, argument) | (Argument::Choice(_), argument) => Parsed::Command {
+            (Argument::Optional, argument)
+            | (Argument::Choice(_), argument)
+            | (Argument::Levels, argument) => Parsed::Command {
                 spec,
                 argument: argument.map(|a| a.to_owned()).filter(|a| !a.is_empty()),
             },
@@ -456,7 +458,14 @@ fn thinking(app: &mut App, argument: Option<&str>) -> Vec<Effect> {
     use rhema_core::request::ThinkingEffort;
 
     let Some(text) = argument else {
-        app.push_notice("usage: /thinking low, medium, high, or default");
+        app.push_notice(&format!(
+            "usage: /thinking {}",
+            app.thinking_levels()
+                .iter()
+                .map(|level| level.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
         return Vec::new();
     };
     match ThinkingEffort::parse(text) {
@@ -465,9 +474,7 @@ fn thinking(app: &mut App, argument: Option<&str>) -> Vec<Effect> {
             Vec::new()
         }
         None => {
-            app.push_notice(&format!(
-                "unknown effort {text:?}; use low, medium, high, or default"
-            ));
+            app.push_notice(&format!("unknown effort {text:?}"));
             Vec::new()
         }
     }

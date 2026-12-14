@@ -376,6 +376,7 @@ fn card(id: &str, context_length: Option<u64>) -> ModelCard {
         pricing: None,
         family: None,
         release_date: None,
+        reasoning_levels: Vec::new(),
     }
 }
 

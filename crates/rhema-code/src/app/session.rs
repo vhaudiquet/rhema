@@ -1093,6 +1093,23 @@ impl App {
             .and_then(|entry| entry.model.supports_vision)
     }
 
+    /// The reasoning levels the running model advertises, from the same
+    /// catalog row [`Self::current_supports_vision`] reads. Empty means
+    /// unknown, not "no reasoning": a choice outside the list then
+    /// stands as made.
+    pub(crate) fn current_reasoning_levels(&self) -> Vec<rhema_core::request::ThinkingEffort> {
+        let effective = self.effective();
+        let Some(model) = effective.model.as_deref() else {
+            return Vec::new();
+        };
+        let active = self.backend.as_ref().map(Backend::config_name);
+        self.models
+            .iter()
+            .find(|entry| entry.model.id == model && Some(entry.provider) == active)
+            .map(|entry| entry.model.reasoning_levels.clone())
+            .unwrap_or_default()
+    }
+
     /// The background shells this session started, as the last event left
     /// them: running ones only, oldest first.
     pub(crate) fn job_entries(&self) -> Vec<crate::jobs::JobEntry> {

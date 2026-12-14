@@ -137,6 +137,7 @@ pub fn normalize_models(page: WireModelsPage) -> Vec<ModelCard> {
                 id,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             }
         })
         .collect()

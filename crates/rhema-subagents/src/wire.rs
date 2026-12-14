@@ -226,7 +226,12 @@ pub fn wire_at(global: Option<&Path>, config: &mut HostAgentConfig) -> SubagentH
             shell.clone(),
             config.model.clone(),
         )
-        .with_thinking(config.thinking)
+        // The parent's effort, already clamped onto the running
+        // model's advertised levels: a child on that same model asks
+        // for what it speaks. A child on another model has no card
+        // here to clamp against, so it inherits the parent's level as
+        // the best-known posture.
+        .with_thinking(config.reasoned_thinking())
         .with_max_jobs(jobs)
         .with_base_system(subagent_base_system(config, shell.workspace()))
         // The frontend's credential answers, when it carries any:

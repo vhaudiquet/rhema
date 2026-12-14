@@ -327,7 +327,13 @@ impl HostAgent {
             .resolver(resolver.clone())
             .system(system)
             .params(ChatParams {
-                thinking: config.thinking,
+                // The card's levels are the model's own answer, so a
+                // level outside them moves to the nearest one it speaks
+                // instead of reaching a provider that may reject it or
+                // quietly reinterpret it: `medium` on a model offering
+                // only low/high/max asks for high. Empty is unknown and
+                // leaves the choice as made.
+                thinking: config.reasoned_thinking(),
                 session_id: config.session_id.clone(),
                 ..ChatParams::new(config.model.clone())
             })
@@ -429,6 +435,14 @@ impl HostAgent {
     /// The conversation so far.
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The reasoning effort this agent's requests carry, the configured
+    /// level clamped onto the model's advertised ones. A frontend
+    /// compares it to what the running model would take now, re-reading
+    /// [`HostAgentConfig::reasoned_thinking`] after a catalog lands.
+    pub fn thinking(&self) -> rhema_core::request::ThinkingEffort {
+        self.config.reasoned_thinking()
     }
 
     /// The rendered system prompt this agent stamps into every request,
@@ -1265,6 +1279,58 @@ mod environment_stamp_tests {
             environment: Some(report.to_owned()),
             ..HostAgentConfig::new(provider, "m", std::env::temp_dir(), AllowAll)
         }
+    }
+
+    /// Records the thinking level each request carried, then ends the
+    /// turn.
+    struct EffortRecorder(Mutex<Vec<rhema_core::request::ThinkingEffort>>);
+
+    #[async_trait]
+    impl ModelProvider for EffortRecorder {
+        async fn complete(
+            &self,
+            req: ModelRequest,
+            _sink: &mut dyn EventSink,
+        ) -> Result<ModelOutput, ProviderError> {
+            self.0.lock().unwrap().push(req.params.thinking);
+            Ok(ModelOutput {
+                message: Message::text(Role::Assistant, "done"),
+                stop_reason: StopReason::EndTurn,
+                usage: Usage::default(),
+            })
+        }
+    }
+
+    /// The request carries the level the model speaks: `medium` typed at
+    /// a model advertising only low/high/max reaches the provider as
+    /// `high`, the nearest, a tie going louder, and an exact fit or an
+    /// unknown list flies unchanged.
+    #[tokio::test]
+    async fn the_request_clamps_medium_to_high_on_a_low_high_max_model() {
+        use ThinkingEffort::*;
+        use rhema_core::request::ThinkingEffort;
+        async fn seen(thinking: ThinkingEffort, levels: Vec<ThinkingEffort>) -> ThinkingEffort {
+            let recorder = Arc::new(EffortRecorder(Mutex::new(Vec::new())));
+            let mut agent = HostAgent::new(HostAgentConfig {
+                thinking,
+                reasoning_levels: levels,
+                ..HostAgentConfig::new(recorder.clone(), "m", std::env::temp_dir(), AllowAll)
+            })
+            .unwrap();
+            agent.turn("hi", &mut NoopSink).await.unwrap();
+            let seen = recorder.0.lock().unwrap();
+            seen[0]
+        }
+        let subq = || vec![Low, High, Max];
+        assert_eq!(seen(Medium, subq()).await, High);
+        assert_eq!(seen(High, subq()).await, High);
+        assert_eq!(seen(Minimal, subq()).await, Low);
+        // A tie between two named levels goes to the louder one.
+        assert_eq!(seen(Medium, vec![Low, High]).await, High);
+        // Unknown is not "none": the choice stands as made.
+        assert_eq!(seen(Medium, Vec::new()).await, Medium);
+        // Default sends nothing, clamped or not.
+        assert_eq!(seen(Default, subq()).await, Default);
     }
 
     /// A fresh conversation stamps its report at construction, before

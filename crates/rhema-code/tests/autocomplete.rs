@@ -27,13 +27,14 @@ fn model(provider: &'static str, id: &str) -> rhema::screens::CatalogModel {
             pricing: None,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         },
     }
 }
 
 fn type_text(chat: &mut ChatState, text: &str) {
     for c in text.chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &UNICODE);
+        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &[], &UNICODE);
     }
 }
 
@@ -41,7 +42,7 @@ fn type_text(chat: &mut ChatState, text: &str) {
 fn tab_on_a_command_opens_its_arguments() {
     let mut chat = ChatState::new();
     type_text(&mut chat, "/");
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &UNICODE);
+    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &[], &UNICODE);
     assert_eq!(chat.input, "/model ");
     assert_eq!(chat.cursor, "/model ".chars().count());
 }
@@ -50,7 +51,7 @@ fn tab_on_a_command_opens_its_arguments() {
 fn tab_on_a_no_argument_command_leaves_the_whole_name() {
     let mut chat = ChatState::new();
     type_text(&mut chat, "/cl");
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &UNICODE);
+    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &[], &UNICODE);
     assert_eq!(chat.input, "/clear");
     // The exact name is the whole command: no row is left to show.
     assert!(filtered_commands("/clear").is_empty());
@@ -66,9 +67,9 @@ fn a_prefix_with_siblings_keeps_its_exact_row_first() {
 fn enter_takes_the_highlighted_command_row() {
     let mut chat = ChatState::new();
     type_text(&mut chat, "/");
-    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &UNICODE);
+    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &[], &UNICODE);
     assert_eq!(chat.palette_index, 1);
-    match chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &UNICODE) {
+    match chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &[], &UNICODE) {
         ChatAction::Submit { text, .. } => assert_eq!(text, "/switch"),
         other => panic!("expected the highlighted row, got {other:?}"),
     }
@@ -82,8 +83,8 @@ fn enter_takes_the_highlighted_argument_row() {
     ];
     let mut chat = ChatState::new();
     type_text(&mut chat, "/model ");
-    chat.handle_key(key(KeyCode::Down), &models, &[], &[], &UNICODE);
-    match chat.handle_key(key(KeyCode::Enter), &models, &[], &[], &UNICODE) {
+    chat.handle_key(key(KeyCode::Down), &models, &[], &[], &[], &UNICODE);
+    match chat.handle_key(key(KeyCode::Enter), &models, &[], &[], &[], &UNICODE) {
         ChatAction::Submit { text, .. } => {
             assert_eq!(text, "/model openrouter/auto")
         }
@@ -99,7 +100,7 @@ fn enter_on_a_path_row_splices_instead_of_submitting() {
     chat.input = format!("see {}/al", dir.path().display());
     chat.cursor = chat.input.chars().count();
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &UNICODE),
+        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &[], &UNICODE),
         ChatAction::None
     );
     assert_eq!(
@@ -116,9 +117,9 @@ fn an_exact_path_leaves_no_row_and_enter_submits() {
     let mut chat = ChatState::new();
     chat.input = format!("see {}", path.display());
     chat.cursor = chat.input.chars().count();
-    assert!(palette_rows(&chat.input, chat.cursor, &[], &[], &[], &UNICODE).is_empty());
+    assert!(palette_rows(&chat.input, chat.cursor, &[], &[], &[], &[], &UNICODE).is_empty());
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &UNICODE),
+        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &[], &UNICODE),
         ChatAction::Submit {
             text: chat.input.clone(),
             images: Vec::new(),
@@ -132,8 +133,8 @@ fn a_multiline_prompt_keeps_its_arrows_for_the_cursor() {
     let mut chat = ChatState::new();
     chat.input = "./src/\nsecond ./src/".to_owned();
     chat.cursor = chat.input.chars().count();
-    assert!(!palette_rows(&chat.input, chat.cursor, &[], &[], &[], &UNICODE).is_empty());
-    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &UNICODE);
+    assert!(!palette_rows(&chat.input, chat.cursor, &[], &[], &[], &[], &UNICODE).is_empty());
+    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &[], &UNICODE);
     assert_eq!(chat.cursor, 6, "Up moved a line instead of the palette");
 }
 
@@ -141,7 +142,7 @@ fn a_multiline_prompt_keeps_its_arrows_for_the_cursor() {
 fn a_multiline_slash_input_is_prose() {
     assert!(matches!(parse("/clear\nmore"), Parsed::Prompt(_)));
     assert!(filtered_commands("/clear\nmore").is_empty());
-    assert!(palette_rows("/clear\nmore", 6, &[], &[], &[], &UNICODE).is_empty());
+    assert!(palette_rows("/clear\nmore", 6, &[], &[], &[], &[], &UNICODE).is_empty());
 }
 
 #[test]
@@ -149,6 +150,6 @@ fn tab_fills_the_fully_qualified_model_argument() {
     let models = vec![model("openrouter", "openrouter/auto")];
     let mut chat = ChatState::new();
     type_text(&mut chat, "/model openrouter/auto");
-    chat.handle_key(key(KeyCode::Tab), &models, &[], &[], &UNICODE);
+    chat.handle_key(key(KeyCode::Tab), &models, &[], &[], &[], &UNICODE);
     assert_eq!(chat.input, "/model openrouter/openrouter/auto");
 }

@@ -104,6 +104,7 @@ pub fn normalize_models(page: &serde_json::Value) -> Vec<ModelCard> {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             })
         })
         .collect()

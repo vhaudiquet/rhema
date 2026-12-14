@@ -483,6 +483,7 @@ fn model(id: &str, display: &str, chat: bool) -> ModelCard {
         pricing: None,
         family: None,
         release_date: None,
+        reasoning_levels: Vec::new(),
     }
 }
 
@@ -1453,6 +1454,7 @@ fn a_model_row_completes_under_its_instance_namespace() {
         &models,
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert!(
@@ -1780,13 +1782,35 @@ fn picker_backspace_shrinks_the_filter() {
 fn chat_input_buffers_with_cursor_editing() {
     let mut chat = ChatState::new();
     for c in "helo".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
-    chat.handle_key(key(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(key(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     // cursor sits between "hel" and "o"
     chat.handle_key(
         key(KeyCode::Char('l')),
+        &[],
         &[],
         &[],
         &[],
@@ -1799,20 +1823,43 @@ fn chat_input_buffers_with_cursor_editing() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "helo");
-    chat.handle_key(key(KeyCode::End), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::End),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     chat.handle_key(
         key(KeyCode::Char('!')),
+        &[],
         &[],
         &[],
         &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "helo!");
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(key(KeyCode::Delete), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::Delete),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.input, "elo!");
 }
 
@@ -1820,10 +1867,24 @@ fn chat_input_buffers_with_cursor_editing() {
 fn chat_enter_submits_the_input_text() {
     let mut chat = ChatState::new();
     for c in "fix it".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         submit("fix it")
     );
     // The input box is NOT cleared here: the app clears it only when
@@ -1844,15 +1905,23 @@ fn alt_enter_and_ctrl_j_add_lines_plain_enter_submits() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "x\n");
-    chat.handle_key(ctrl('j'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('j'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "x\n\n");
     assert_eq!(chat.cursor, 3);
     // Enter itself still submits the whole multi-line text.
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         submit("x\n\n")
     );
 }
@@ -1866,6 +1935,7 @@ fn alt_backspace_and_alt_delete_erase_one_word() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "git commit -m ");
@@ -1876,13 +1946,22 @@ fn alt_backspace_and_alt_delete_erase_one_word() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "git commit ");
     // At the start of the input, nothing is left to delete.
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     chat.handle_key(
         KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT),
+        &[],
         &[],
         &[],
         &[],
@@ -1890,9 +1969,17 @@ fn alt_backspace_and_alt_delete_erase_one_word() {
     );
     assert_eq!(chat.input, "git commit ");
 
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     chat.handle_key(
         KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT),
+        &[],
         &[],
         &[],
         &[],
@@ -1901,9 +1988,17 @@ fn alt_backspace_and_alt_delete_erase_one_word() {
     assert_eq!(chat.input, " commit ");
     assert_eq!(chat.cursor, 0);
     // Plain backspace stays one character.
-    chat.handle_key(key(KeyCode::End), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::End),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     chat.handle_key(
         key(KeyCode::Backspace),
+        &[],
         &[],
         &[],
         &[],
@@ -1920,31 +2015,108 @@ fn alt_left_and_alt_right_move_one_word() {
     let mut chat = ChatState::new();
     chat.insert_str("git commit -m msg");
     assert_eq!(chat.cursor, 17);
-    chat.handle_key(alt(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 14);
     // `-m` is one word: the run between the spaces.
-    chat.handle_key(alt(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 11);
-    chat.handle_key(alt(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 4);
-    chat.handle_key(alt(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 0);
     // At the start of the input, the key is inert.
-    chat.handle_key(alt(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 0);
-    chat.handle_key(alt(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 3);
-    chat.handle_key(alt(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 10);
-    chat.handle_key(alt(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 13);
-    chat.handle_key(alt(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 17);
     // At the end of the input, the key is inert too.
-    chat.handle_key(alt(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        alt(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 17);
     // Plain arrows stay one character.
-    chat.handle_key(key(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 16);
 }
 
@@ -1959,37 +2131,115 @@ fn ctrl_left_and_ctrl_right_move_one_word() {
     let mut chat = ChatState::new();
     chat.insert_str("git commit -m msg");
     assert_eq!(chat.cursor, 17);
-    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 14);
-    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 11);
-    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 4);
-    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 0);
     // At the start of the input, the key is inert.
-    chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Left),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 0);
-    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 3);
-    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 10);
-    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 13);
-    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 17);
     // At the end of the input, the key is inert too.
-    chat.handle_key(ctrl(KeyCode::Right), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        ctrl(KeyCode::Right),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 17);
     // The motion is the whole action: no submit, no notice, no paste.
     assert_eq!(
-        chat.handle_key(ctrl(KeyCode::Left), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            ctrl(KeyCode::Left),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         ChatAction::None
     );
     // Ctrl-Shift-Left (CSI 1;6D) takes the same motion: the input has
     // no selection for the shift to extend.
     chat.handle_key(
         KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+        &[],
         &[],
         &[],
         &[],
@@ -2009,16 +2259,23 @@ fn ctrl_a_and_ctrl_e_move_within_the_logical_line() {
     let mut chat = ChatState::new();
     chat.insert_str("ab\ncd");
     assert_eq!(chat.cursor, 5);
-    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('a'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 3);
-    chat.handle_key(ctrl('e'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('e'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 5);
     // Ctrl-A on the first line lands on 0, and the pair is inert at
     // the edges.
-    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('a'), &[], &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('a'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 3);
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor, 3, "Ctrl-A is Home, line-scoped");
 }
 
@@ -2029,18 +2286,18 @@ fn ctrl_b_and_ctrl_f_move_one_character() {
     }
     let mut chat = ChatState::new();
     chat.insert_str("ab\ncd");
-    chat.handle_key(ctrl('b'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('b'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 4);
-    chat.handle_key(ctrl('b'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('b'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 3, "the motion crosses the newline");
-    chat.handle_key(ctrl('f'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('f'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 4);
     for _ in 0..5 {
-        chat.handle_key(ctrl('f'), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(ctrl('f'), &[], &[], &[], &[], &crate::icons::UNICODE);
     }
     assert_eq!(chat.cursor, 5, "clamped at the end");
     for _ in 0..8 {
-        chat.handle_key(ctrl('b'), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(ctrl('b'), &[], &[], &[], &[], &crate::icons::UNICODE);
     }
     assert_eq!(chat.cursor, 0, "clamped at the start");
 }
@@ -2054,30 +2311,30 @@ fn ctrl_u_and_ctrl_k_kill_to_the_line_ends_and_ctrl_y_yanks_back() {
     chat.insert_str("alpha beta\ngamma delta");
     assert_eq!(chat.cursor, 22);
     // Ctrl-U takes the text between the line start and the cursor.
-    chat.handle_key(ctrl('u'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('u'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "alpha beta\n");
     assert_eq!(chat.cursor, 11);
     // Ctrl-Y puts it back at the cursor, cursor after it.
-    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('y'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "alpha beta\ngamma delta");
     assert_eq!(chat.cursor, 22);
     // Ctrl-K takes the line's tail and leaves the newline: a
     // multi-line prompt keeps its shape.
-    chat.handle_key(ctrl('a'), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(ctrl('k'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('a'), &[], &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('k'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "alpha beta\n");
     assert_eq!(chat.cursor, 11);
-    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('y'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "alpha beta\ngamma delta");
     // An empty kill buffer leaves Ctrl-Y inert.
     let mut fresh = ChatState::new();
-    fresh.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    fresh.handle_key(ctrl('y'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(fresh.input, "");
     // At a line edge the kill is a no-op, and the buffer keeps what
     // it held: the keys never eat text that is not there.
-    chat.handle_key(ctrl('k'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('k'), &[], &[], &[], &[], &crate::icons::UNICODE);
     let killed = chat.input.clone();
-    chat.handle_key(ctrl('k'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('k'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, killed);
     assert_eq!(chat.cursor, 22);
 }
@@ -2089,11 +2346,11 @@ fn ctrl_w_kills_the_word_and_ctrl_y_brings_it_back() {
     }
     let mut chat = ChatState::new();
     chat.insert_str("git commit -m msg");
-    chat.handle_key(ctrl('w'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('w'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "git commit -m ");
     assert_eq!(chat.cursor, 14);
     // Alt-Backspace is the same kill: one buffer, one yank.
-    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('y'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "git commit -m msg");
     assert_eq!(chat.cursor, 17);
     chat.handle_key(
@@ -2101,13 +2358,14 @@ fn ctrl_w_kills_the_word_and_ctrl_y_brings_it_back() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "git commit -m ");
-    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('y'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "git commit -m msg");
     // A second yank inserts the text again: the buffer is not consumed.
-    chat.handle_key(ctrl('y'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('y'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "git commit -m msgmsg");
     assert_eq!(chat.cursor, 20);
 }
@@ -2125,15 +2383,16 @@ fn alt_b_and_alt_f_move_by_word() {
     let mut chat = ChatState::new();
     chat.insert_str("alpha beta gamma");
     assert_eq!(chat.cursor, 16);
-    chat.handle_key(alt('b'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(alt('b'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 11);
-    chat.handle_key(alt('b'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(alt('b'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 6);
-    chat.handle_key(alt('f'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(alt('f'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor, 10);
     // Shift rides the same pair, the way M-B / M-F do.
     chat.handle_key(
         KeyEvent::new(KeyCode::Char('B'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        &[],
         &[],
         &[],
         &[],
@@ -2143,7 +2402,7 @@ fn alt_b_and_alt_f_move_by_word() {
     // Alt alone is a combo only for the pair: every other Alt character
     // stays the box's text, so alt+x types rather than jumping nowhere
     // like ctrl+x would.
-    chat.handle_key(alt('x'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(alt('x'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "alpha xbeta gamma");
     assert_eq!(chat.cursor, 7);
     // AltGr carries both modifiers and composes a character: it stays
@@ -2153,6 +2412,7 @@ fn alt_b_and_alt_f_move_by_word() {
             KeyCode::Char('b'),
             KeyModifiers::CONTROL | KeyModifiers::ALT,
         ),
+        &[],
         &[],
         &[],
         &[],
@@ -2175,24 +2435,24 @@ fn ctrl_p_and_ctrl_n_walk_the_submitted_lines() {
         chat.clear_line();
     }
     assert_eq!(chat.input, "");
-    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "second");
     assert_eq!(chat.cursor, 6, "the cursor lands at the end");
-    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "first");
     // The oldest entry is the floor.
-    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "first");
-    chat.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('n'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "second");
-    chat.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('n'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "", "past the newest: the line Ctrl-P replaced");
 
     // The draft is handed back, not a history entry.
     chat.insert_str("my draft");
-    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "second");
-    chat.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('n'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "my draft");
     assert_eq!(chat.cursor, 8);
 
@@ -2205,8 +2465,8 @@ fn ctrl_p_and_ctrl_n_walk_the_submitted_lines() {
     chipped.insert_str("before ");
     chipped.paste("one\ntwo\nthree\nfour");
     let anchored = chipped.input.clone();
-    chipped.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
-    chipped.handle_key(ctrl('n'), &[], &[], &[], &crate::icons::UNICODE);
+    chipped.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
+    chipped.handle_key(ctrl('n'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chipped.input, anchored);
     assert_eq!(chipped.chips.len(), 1);
 }
@@ -2220,7 +2480,7 @@ fn the_history_keeps_prompts_and_drops_blank_and_chipped_lines() {
     chat.insert_str("   ");
     chat.record_history();
     chat.clear_line();
-    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "", "a blank line is not a prompt");
 
     // A line with an attachment is skipped; the older plain line is
@@ -2233,7 +2493,7 @@ fn the_history_keeps_prompts_and_drops_blank_and_chipped_lines() {
     let chipped = chat.input.clone();
     chat.record_history();
     chat.clear_line();
-    chat.handle_key(ctrl('p'), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(ctrl('p'), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.input, "plain");
     assert_ne!(chat.input, chipped);
 }
@@ -2252,6 +2512,7 @@ fn alt_backspace_drops_the_chip_of_an_erased_paste() {
             &[],
             &[],
             &[],
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -2259,7 +2520,14 @@ fn alt_backspace_drops_the_chip_of_an_erased_paste() {
     assert!(chat.chips.is_empty(), "the anchor's payload goes with it");
     assert_eq!(chat.cursor, 7);
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         submit("before ")
     );
 }
@@ -2300,12 +2568,14 @@ fn altgr_composed_characters_insert_as_text() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "@");
     // Plain Ctrl combos stay inert.
     chat.handle_key(
         KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        &[],
         &[],
         &[],
         &[],
@@ -2319,16 +2589,30 @@ fn a_multi_line_input_moves_the_cursor_between_lines() {
     let mut chat = ChatState::new();
     chat.insert_str("alpha\nbeta\ngamma");
     assert_eq!(chat.cursor_line_index(), 2, "the end is the last line");
-    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor_line_index(), 1);
     assert_eq!(chat.cursor_column(), 4, "column kept");
-    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor_line_index(), 0);
     assert_eq!(chat.cursor_column(), 4, "clamped to the shorter line");
-    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.cursor_line_index(), 0, "the top stays");
-    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Down),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::Down),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor_line_index(), 2);
 }
 
@@ -2336,10 +2620,24 @@ fn a_multi_line_input_moves_the_cursor_between_lines() {
 fn home_and_end_stay_within_the_cursor_line() {
     let mut chat = ChatState::new();
     chat.insert_str("alpha\nbeta");
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor_line_index(), 1);
     assert_eq!(chat.cursor_column(), 0);
-    chat.handle_key(key(KeyCode::End), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::End),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.cursor_column(), 4);
 }
 
@@ -2360,7 +2658,14 @@ fn a_long_paste_anchors_at_the_cursor_and_submits_its_payload_in_place() {
     // span the transcript draws its chip from.
     chat.insert_str(" closely");
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         ChatAction::Submit {
             text: format!("look at {long} closely"),
             images: Vec::new(),
@@ -2391,7 +2696,14 @@ fn a_pasted_image_mints_a_chip_and_rides_submit_beside_the_text() {
     // Submit: the anchor drops out of the text and the image rides
     // beside it, an image has no inline form to embed into.
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         ChatAction::Submit {
             spans: Vec::new(),
             text: "what is this? ".into(),
@@ -2478,7 +2790,14 @@ fn interleaved_pastes_and_images_keep_each_kind_in_order() {
     // Each paste embeds at its own anchor; the image's anchor drops
     // and the block keeps its place in the image list.
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         ChatAction::Submit {
             // The image's anchor leaves only the spaces its neighbours
             // typed; each paste's payload sits in its anchor's place.
@@ -2515,6 +2834,7 @@ fn backspacing_an_image_chip_removes_it_alone() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, ChatState::MARK.to_string());
@@ -2523,6 +2843,7 @@ fn backspacing_an_image_chip_removes_it_alone() {
     // And the image chip deletes like any other.
     chat.handle_key(
         key(KeyCode::Backspace),
+        &[],
         &[],
         &[],
         &[],
@@ -2548,14 +2869,29 @@ fn backspacing_a_chip_removes_its_payload_with_it() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.chips, vec![Chip::Paste(first.to_owned())]);
     assert_eq!(chat.input, ChatState::MARK.to_string());
 
     // Deleting the remaining anchor from before it works the same.
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(key(KeyCode::Delete), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::Delete),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert!(chat.chips.is_empty());
     assert_eq!(chat.input, "");
 }
@@ -2588,6 +2924,7 @@ fn an_arriving_anchor_mark_never_mints_a_payloadless_chip() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "ab");
@@ -2598,6 +2935,7 @@ fn an_arriving_anchor_mark_never_mints_a_payloadless_chip() {
     assert_eq!(chat.input, format!("ab{}", ChatState::MARK));
     chat.handle_key(
         key(KeyCode::Backspace),
+        &[],
         &[],
         &[],
         &[],
@@ -2616,6 +2954,7 @@ fn shift_enter_adds_a_line() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "x\n");
@@ -2631,6 +2970,7 @@ fn a_shifted_letter_capitalizes_even_without_a_shifted_alternate() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "A");
@@ -2641,12 +2981,14 @@ fn a_shifted_letter_capitalizes_even_without_a_shifted_alternate() {
         &[],
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "AB");
     // Plain lowercase typing stays lowercase.
     chat.handle_key(
         key(KeyCode::Char('c')),
+        &[],
         &[],
         &[],
         &[],
@@ -2666,7 +3008,14 @@ fn paste_normalizes_carriage_returns() {
 fn chat_enter_on_an_empty_input_yields_an_empty_submit() {
     let mut chat = ChatState::new();
     assert_eq!(
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE),
+        chat.handle_key(
+            key(KeyCode::Enter),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE
+        ),
         submit("")
     );
 }
@@ -2674,8 +3023,22 @@ fn chat_enter_on_an_empty_input_yields_an_empty_submit() {
 #[test]
 fn chat_scroll_moves_with_page_keys_and_never_goes_negative() {
     let mut chat = ChatState::new();
-    chat.handle_key(key(KeyCode::PageUp), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(key(KeyCode::PageUp), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::PageUp),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::PageUp),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.scroll, 2 * ChatState::SCROLL_STEP);
     chat.scroll_by(-3);
     assert_eq!(chat.scroll, 2 * ChatState::SCROLL_STEP - 3);
@@ -2684,17 +3047,20 @@ fn chat_scroll_moves_with_page_keys_and_never_goes_negative() {
         &[],
         &[],
         &[],
-        &crate::icons::UNICODE,
-    );
-    chat.handle_key(
-        key(KeyCode::PageDown),
-        &[],
-        &[],
         &[],
         &crate::icons::UNICODE,
     );
     chat.handle_key(
         key(KeyCode::PageDown),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::PageDown),
+        &[],
         &[],
         &[],
         &[],
@@ -2702,7 +3068,14 @@ fn chat_scroll_moves_with_page_keys_and_never_goes_negative() {
     );
     assert_eq!(chat.scroll, 0);
     chat.scroll_by(5);
-    chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Enter),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.scroll, 0, "submitting follows the latest line");
 }
 
@@ -2722,14 +3095,28 @@ fn the_command_table_lists_every_slash_command() {
 fn slash_input_filters_the_command_palette() {
     let mut chat = ChatState::new();
     for c in "/".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     assert_eq!(
         crate::screens::filtered_commands("/").len(),
         crate::commands::COMMANDS.len()
     );
     for c in "cl".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     let names: Vec<&str> = crate::screens::filtered_commands("/cl")
         .iter()
@@ -2761,14 +3148,42 @@ fn a_typed_command_name_comes_first() {
 fn arrows_navigate_the_palette_and_tab_completes() {
     let mut chat = ChatState::new();
     for c in "/".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
-    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &crate::icons::UNICODE);
-    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Down),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
+    chat.handle_key(
+        key(KeyCode::Down),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.palette_index, 2);
-    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(key(KeyCode::Up), &[], &[], &[], &[], &crate::icons::UNICODE);
     assert_eq!(chat.palette_index, 1);
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     // An argument command completes with the space that opens its rows.
     assert_eq!(chat.input, "/switch ");
     assert_eq!(chat.cursor, "/switch ".chars().count());
@@ -2794,6 +3209,7 @@ fn the_model_palette_narrows_and_tab_fills_the_argument() {
             &models,
             &[],
             &[],
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -2803,6 +3219,7 @@ fn the_model_palette_narrows_and_tab_fills_the_argument() {
         &chat.input,
         chat.cursor,
         &models,
+        &[],
         &[],
         &[],
         &crate::icons::UNICODE,
@@ -2820,6 +3237,7 @@ fn the_model_palette_narrows_and_tab_fills_the_argument() {
             &models,
             &[],
             &[],
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -2827,6 +3245,7 @@ fn the_model_palette_narrows_and_tab_fills_the_argument() {
         &chat.input,
         chat.cursor,
         &models,
+        &[],
         &[],
         &[],
         &crate::icons::UNICODE,
@@ -2844,12 +3263,14 @@ fn the_model_palette_narrows_and_tab_fills_the_argument() {
         &models,
         &[],
         &[],
+        &[],
         &crate::icons::UNICODE,
     );
     let ids: Vec<String> = crate::screens::palette_rows(
         &chat.input,
         chat.cursor,
         &models,
+        &[],
         &[],
         &[],
         &crate::icons::UNICODE,
@@ -2863,7 +3284,14 @@ fn the_model_palette_narrows_and_tab_fills_the_argument() {
     assert_eq!(ids, ["openrouter/auto"], "openrouter/ stays alive");
     // Tab completes the argument to the fully-qualified name,
     // provider prefixed, the only shape `/model` accepts.
-    chat.handle_key(key(KeyCode::Tab), &models, &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &models,
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.input, "/model openrouter/openrouter/auto");
     assert_eq!(
         chat.cursor,
@@ -2884,6 +3312,7 @@ fn the_switch_palette_completes_the_same_rows_under_its_own_command() {
             &models,
             &[],
             &[],
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -2891,6 +3320,7 @@ fn the_switch_palette_completes_the_same_rows_under_its_own_command() {
         &chat.input,
         chat.cursor,
         &models,
+        &[],
         &[],
         &[],
         &crate::icons::UNICODE,
@@ -2905,7 +3335,14 @@ fn the_switch_palette_completes_the_same_rows_under_its_own_command() {
         ),
         "the model row belongs to /switch: {rows:?}"
     );
-    chat.handle_key(key(KeyCode::Tab), &models, &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &models,
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.input, "/switch google/gemini-3.8-pro");
     assert_eq!(chat.cursor, chat.input.chars().count());
 }
@@ -2914,13 +3351,21 @@ fn the_switch_palette_completes_the_same_rows_under_its_own_command() {
 fn the_thinking_palette_lists_its_levels_and_tab_fills_them() {
     let mut chat = ChatState::new();
     for c in "/thinking ".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     // The empty argument lists every level; a stem narrows it.
     let values = |chat: &ChatState| {
         crate::screens::palette_rows(
             &chat.input,
             chat.cursor,
+            &[],
             &[],
             &[],
             &[],
@@ -2933,24 +3378,51 @@ fn the_thinking_palette_lists_its_levels_and_tab_fills_them() {
         })
         .collect::<Vec<_>>()
     };
-    assert_eq!(values(&chat), ["low", "medium", "high", "default"]);
+    // Nothing advertises a narrower set here, so the whole named scale
+    // shows, `default` last.
+    assert_eq!(
+        values(&chat),
+        ["minimal", "low", "medium", "high", "max", "default"]
+    );
     for c in "hi".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     assert_eq!(values(&chat), ["high"]);
     // Tab completes the level, keeping the command prefix.
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.input, "/thinking high");
     assert_eq!(chat.cursor, "/thinking high".chars().count());
     // A stem no level answers leaves the palette empty.
     let mut chat = ChatState::new();
     for c in "/thinking zzz".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     assert!(
         crate::screens::palette_rows(
             &chat.input,
             chat.cursor,
+            &[],
             &[],
             &[],
             &[],
@@ -2962,12 +3434,20 @@ fn the_thinking_palette_lists_its_levels_and_tab_fills_them() {
     // not the levels.
     let mut chat = ChatState::new();
     for c in "/think".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
     assert!(matches!(
         crate::screens::palette_rows(
             &chat.input,
             chat.cursor,
+            &[],
             &[],
             &[],
             &[],
@@ -3000,6 +3480,7 @@ fn the_profile_palette_narrows_and_tab_fills_the_argument() {
             &[],
             &profiles,
             &[],
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -3010,6 +3491,7 @@ fn the_profile_palette_narrows_and_tab_fills_the_argument() {
             input.chars().count(),
             &[],
             &profiles,
+            &[],
             &[],
             &crate::icons::UNICODE,
         )
@@ -3030,6 +3512,7 @@ fn the_profile_palette_narrows_and_tab_fills_the_argument() {
         key(KeyCode::Tab),
         &[],
         &profiles,
+        &[],
         &[],
         &crate::icons::UNICODE,
     );
@@ -3061,6 +3544,7 @@ fn the_sandbox_palette_describes_instances_and_matches_their_text() {
             &[],
             &[],
             &sandboxes,
+            &[],
             &crate::icons::UNICODE,
         )
     };
@@ -3108,6 +3592,7 @@ fn path_names(input: &str) -> Vec<String> {
     crate::screens::palette_rows(
         input,
         input.chars().count(),
+        &[],
         &[],
         &[],
         &[],
@@ -3179,16 +3664,37 @@ fn tab_splices_the_entry_over_the_token() {
     // A file completes in place.
     chat.input = format!("see {base}/b");
     chat.cursor = chat.input.chars().count();
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.input, format!("see {base}/Beta.txt"));
     assert_eq!(chat.cursor, chat.input.chars().count());
     // A directory gains its separator; the next Tab lists inside it.
     chat.input = format!("see {base}/su");
     chat.cursor = chat.input.chars().count();
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(chat.input, format!("see {base}/sub/"));
     assert_eq!(chat.cursor, chat.input.chars().count());
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(
         chat.input,
         format!("see {base}/sub/"),
@@ -3204,9 +3710,23 @@ fn completing_a_path_leaves_other_attachments_alone() {
     chat.paste("p\np\np\np");
     assert_eq!(chat.chips.len(), 1);
     for c in format!(" see {base}/b").chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
-    chat.handle_key(key(KeyCode::Tab), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Tab),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     assert_eq!(
         chat.input,
         format!("{} see {base}/Beta.txt", ChatState::MARK)
@@ -3219,7 +3739,7 @@ fn slash_commands_and_arguments_outrank_path_completion() {
     let dir = path_fixture();
     let base = dir.path().display().to_string();
     // "/" lists commands, never root's entries.
-    let rows = crate::screens::palette_rows("/", 1, &[], &[], &[], &crate::icons::UNICODE);
+    let rows = crate::screens::palette_rows("/", 1, &[], &[], &[], &[], &crate::icons::UNICODE);
     assert!(rows.iter().all(|row| matches!(row, PaletteRow::Command(_))));
     // A `/model` argument with no catalog match falls through to
     // path completion.
@@ -3227,6 +3747,7 @@ fn slash_commands_and_arguments_outrank_path_completion() {
     let rows = crate::screens::palette_rows(
         &input,
         input.chars().count(),
+        &[],
         &[],
         &[],
         &[],
@@ -3239,11 +3760,26 @@ fn slash_commands_and_arguments_outrank_path_completion() {
 fn editing_the_input_resets_the_palette_selection() {
     let mut chat = ChatState::new();
     for c in "/".chars() {
-        chat.handle_key(key(KeyCode::Char(c)), &[], &[], &[], &crate::icons::UNICODE);
+        chat.handle_key(
+            key(KeyCode::Char(c)),
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::icons::UNICODE,
+        );
     }
-    chat.handle_key(key(KeyCode::Down), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Down),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     chat.handle_key(
         key(KeyCode::Backspace),
+        &[],
         &[],
         &[],
         &[],
@@ -3258,6 +3794,7 @@ fn chat_ctrl_combos_are_left_to_the_app() {
     assert_eq!(
         chat.handle_key(
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+            &[],
             &[],
             &[],
             &[],
@@ -4671,12 +5208,24 @@ fn a_paste_before_an_existing_chip_lands_in_its_own_slot() {
     chat.paste(first);
 
     // Put the caret before the first chip and paste again.
-    chat.handle_key(key(KeyCode::Home), &[], &[], &[], &crate::icons::UNICODE);
+    chat.handle_key(
+        key(KeyCode::Home),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    );
     chat.paste(second);
 
-    let ChatAction::Submit { text, spans, .. } =
-        chat.handle_key(key(KeyCode::Enter), &[], &[], &[], &crate::icons::UNICODE)
-    else {
+    let ChatAction::Submit { text, spans, .. } = chat.handle_key(
+        key(KeyCode::Enter),
+        &[],
+        &[],
+        &[],
+        &[],
+        &crate::icons::UNICODE,
+    ) else {
         panic!("the input submits");
     };
     assert_eq!(

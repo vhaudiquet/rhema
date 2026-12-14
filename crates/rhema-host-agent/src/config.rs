@@ -134,7 +134,22 @@ pub struct HostAgentConfig {
     pub session_id: Option<String>,
     /// How much reasoning the model should do; providers without a knob
     /// ignore it, and [`ThinkingEffort::Default`] sends nothing.
+    ///
+    /// The model's advertised levels clamp it at build time: a level the
+    /// card does not offer moves to the nearest one it does, a tie going
+    /// to the louder level, so `medium` on a model publishing only
+    /// `low`/`high`/`max` asks for `high` rather than a level the
+    /// provider may reject or silently reinterpret. An empty list is
+    /// unknown, not "none", and leaves the choice as made.
+    ///
+    /// [`reasoning_levels`](Self::reasoning_levels) is the list.
     pub thinking: ThinkingEffort,
+    /// The reasoning levels the running model advertises, from its
+    /// catalog card. Empty means unknown: the effort flies as chosen.
+    /// [`thinking`](Self::thinking) is clamped onto this list when the
+    /// agent is built, in the frontend and in every subagent's inner
+    /// requests alike.
+    pub reasoning_levels: Vec<ThinkingEffort>,
     /// The shell resolver the agent's tools run on. `None` builds one
     /// over `workspace`, the default. A frontend that shares its shell
     /// with an extension (the subagents extension reads the turn's
@@ -275,6 +290,7 @@ impl std::fmt::Debug for HostAgentConfig {
             .field("skills", &self.skills.is_some())
             .field("max_turn_steps", &self.max_turn_steps)
             .field("thinking", &self.thinking)
+            .field("reasoning_levels", &self.reasoning_levels)
             .field("tools", &self.tools.is_some())
             .field("extra_resolver", &self.extra_resolver.is_some())
             .field("transcript", &self.transcript.is_some())
@@ -295,6 +311,15 @@ impl HostAgentConfig {
     /// loop, not to ration the model. `--max-steps` is the tighter leash
     /// for unattended turns on expensive models.
     pub const DEFAULT_MAX_TURN_STEPS: NonZeroU32 = NonZeroU32::new(2048).unwrap();
+
+    /// The effort the next request should actually carry:
+    /// [`thinking`](Self::thinking) clamped onto the model's advertised
+    /// [`reasoning_levels`](Self::reasoning_levels), a tie going to the
+    /// louder level. Empty levels mean unknown, so the choice stands as
+    /// made; `Default` sends nothing and is never clamped.
+    pub fn reasoned_thinking(&self) -> ThinkingEffort {
+        self.thinking.nearest(&self.reasoning_levels)
+    }
 
     /// Config running `provider` on `model`, rooted at `workspace`,
     /// gating side effects through `approval`; defaults elsewhere.
@@ -323,6 +348,7 @@ impl HostAgentConfig {
             max_turn_steps: Self::DEFAULT_MAX_TURN_STEPS,
             session_id: None,
             thinking: ThinkingEffort::Default,
+            reasoning_levels: Vec::new(),
             tools: None,
             extra_resolver: None,
             transcript: Some(rhema_transcript::TranscriptSettings::default()),

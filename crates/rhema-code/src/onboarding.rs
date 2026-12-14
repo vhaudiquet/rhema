@@ -639,6 +639,7 @@ mod tests {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             },
         }]);
         screen.chosen_model = Some("gemini-x".into());
@@ -745,6 +746,7 @@ mod tests {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             },
         }]);
         screen.go(OnboardingStep::Model);
@@ -798,6 +800,7 @@ mod tests {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             },
         }]);
         assert_eq!(screen.row_count(), 1);

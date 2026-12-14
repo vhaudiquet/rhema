@@ -95,14 +95,16 @@ pub(crate) fn window_title(app: &App) -> String {
 }
 
 /// The thinking badge's letter: the glyph reads with one letter beside
-/// it, L for low through H for high.
+/// it, L for low through H for high. The scale's two extremes ride the
+/// same letters as their nearest neighbor (`minimal` as `L`, `max` as
+/// `H`), the badge being a glance, not the full name.
 pub(crate) fn effort_letter(effort: rhema_core::request::ThinkingEffort) -> &'static str {
     use rhema_core::request::ThinkingEffort;
     match effort {
         ThinkingEffort::Default => "",
-        ThinkingEffort::Low => "L",
+        ThinkingEffort::Minimal | ThinkingEffort::Low => "L",
         ThinkingEffort::Medium => "M",
-        ThinkingEffort::High => "H",
+        ThinkingEffort::High | ThinkingEffort::Max => "H",
     }
 }
 

@@ -173,6 +173,7 @@ impl From<WireModel> for ModelCard {
             pricing,
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 }

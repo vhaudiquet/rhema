@@ -7,22 +7,12 @@ use super::*;
 /// The reasoning effort a switch value names. `Default` parses
 /// nowhere: over ACP it is not exposed, so a client cannot set it.
 pub(crate) fn effort_of(value: &str) -> Option<ThinkingEffort> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "low" => Some(ThinkingEffort::Low),
-        "medium" => Some(ThinkingEffort::Medium),
-        "high" => Some(ThinkingEffort::High),
-        _ => None,
-    }
+    ThinkingEffort::parse(value).filter(|effort| *effort != ThinkingEffort::Default)
 }
 
 /// A reasoning effort's value id, on the wire and in commands.
 pub(crate) fn effort_id(effort: ThinkingEffort) -> &'static str {
-    match effort {
-        ThinkingEffort::Default => "default",
-        ThinkingEffort::Low => "low",
-        ThinkingEffort::Medium => "medium",
-        ThinkingEffort::High => "high",
-    }
+    effort.as_str()
 }
 
 /// A reasoning effort's display name, capitalized where the wire id
@@ -30,9 +20,11 @@ pub(crate) fn effort_id(effort: ThinkingEffort) -> &'static str {
 pub(crate) fn effort_name(effort: ThinkingEffort) -> &'static str {
     match effort {
         ThinkingEffort::Default => "Default",
+        ThinkingEffort::Minimal => "Minimal",
         ThinkingEffort::Low => "Low",
         ThinkingEffort::Medium => "Medium",
         ThinkingEffort::High => "High",
+        ThinkingEffort::Max => "Max",
     }
 }
 

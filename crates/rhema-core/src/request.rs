@@ -33,11 +33,20 @@ impl ToolSpec {
 
 /// How much reasoning the model should do, mapped by each provider onto
 /// its own request parameter, OpenAI-compatible `reasoning_effort`,
-/// OpenRouter's `reasoning.effort`, Anthropic's thinking budget, Gemini's
-/// thinking budget. [`ThinkingEffort::Default`] sends nothing: the
-/// server's own default stands, which keeps strict endpoints happy and
-/// leaves always-thinking models as they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// OpenRouter's `reasoning.effort`, Anthropic's thinking budget or
+/// adaptive effort, Gemini's thinking budget or level. [`ThinkingEffort::Default`]
+/// sends nothing: the server's own default stands, which keeps strict
+/// endpoints happy and leaves always-thinking models as they are.
+///
+/// The named levels are one ordered scale, quietest first, stretched to
+/// the widest vocabulary the providers publish: `minimal`, a level
+/// OpenAI and Gemini flash-lite models take, and `max`, the top of
+/// Anthropic's and Mistral's effort lists. A provider that has no exact
+/// level clamps to the nearest one it does have, so the scale can name
+/// more than any single model accepts without a request failing.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingEffort {
     /// The provider decides; rhema sends no effort parameter. An explicit
@@ -45,22 +54,38 @@ pub enum ThinkingEffort {
     /// resolve an unset level to [`ThinkingEffort::Medium`] instead.
     #[default]
     Default,
+    /// The least reasoning a reasoning model offers: quick turns.
+    Minimal,
     /// Light reasoning, quick turns, cheap models.
     Low,
     /// The middle setting.
     Medium,
     /// Maximum reasoning effort.
     High,
+    /// Beyond high, for the models that publish an extra top level.
+    Max,
 }
 
 impl ThinkingEffort {
+    /// Every named level, quietest first, `Default` excluded: the order
+    /// a picker lists and a clamp walks.
+    pub const NAMED: [Self; 5] = [
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Max,
+    ];
+
     /// The level's name as the config, the flag, and the command spell it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Max => "max",
         }
     }
 
@@ -68,10 +93,43 @@ impl ThinkingEffort {
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_lowercase().as_str() {
             "default" => Some(Self::Default),
+            "minimal" => Some(Self::Minimal),
             "low" => Some(Self::Low),
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
+            "max" => Some(Self::Max),
             _ => None,
+        }
+    }
+
+    /// The nearest of `allowed` to this level, a tie going to the louder
+    /// one. `Default` stays `Default` (nothing to send), and an empty
+    /// list is no level knowledge: the choice stands as made.
+    pub fn nearest(self, allowed: &[Self]) -> Self {
+        if self == Self::Default || allowed.is_empty() || allowed.contains(&self) {
+            return self;
+        }
+        allowed
+            .iter()
+            .copied()
+            .min_by_key(|candidate| {
+                (
+                    candidate.rank().abs_diff(self.rank()),
+                    u8::MAX - candidate.rank(),
+                )
+            })
+            .unwrap_or(self)
+    }
+
+    /// The level's position on the scale, `Default` outside it.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::Minimal => 1,
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 4,
+            Self::Max => 5,
         }
     }
 }
@@ -191,6 +249,12 @@ mod tests {
         assert_eq!(ThinkingEffort::parse(" High "), Some(ThinkingEffort::High));
         assert_eq!(ThinkingEffort::parse("low"), Some(ThinkingEffort::Low));
         assert_eq!(ThinkingEffort::parse("maximal"), None);
+        assert_eq!(
+            ThinkingEffort::parse("minimal"),
+            Some(ThinkingEffort::Minimal)
+        );
+        assert_eq!(ThinkingEffort::parse("max"), Some(ThinkingEffort::Max));
+        assert_eq!(ThinkingEffort::Max.as_str(), "max");
         assert_eq!(ThinkingEffort::default(), ThinkingEffort::Default);
 
         let params = ChatParams {
@@ -203,6 +267,23 @@ mod tests {
         // A payload from before the field existed loads as Default.
         let legacy: ChatParams = serde_json::from_str(r#"{"model":"m"}"#).unwrap();
         assert_eq!(legacy.thinking, ThinkingEffort::Default);
+    }
+
+    #[test]
+    fn nearest_clamps_onto_a_models_own_levels() {
+        use ThinkingEffort::*;
+
+        let three = [Low, Medium, High];
+        assert_eq!(Minimal.nearest(&three), Low);
+        assert_eq!(Max.nearest(&three), High);
+        assert_eq!(Medium.nearest(&three), Medium);
+        // A gap lands on the closer level, a tie on the louder one.
+        assert_eq!(Medium.nearest(&[Low, High]), High);
+        assert_eq!(High.nearest(&[Low, Medium]), Medium);
+        // Default sends nothing and no knowledge leaves the choice.
+        assert_eq!(Default.nearest(&three), Default);
+        assert_eq!(Max.nearest(&[]), Max);
+        assert_eq!(ThinkingEffort::NAMED.len(), 5);
     }
 
     #[test]

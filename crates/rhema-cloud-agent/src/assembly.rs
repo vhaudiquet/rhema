@@ -184,6 +184,9 @@ impl AgentAssembly {
             session_id: None,
             max_turn_steps: self.max_turn_steps,
             thinking: self.thinking,
+            // The harness sends no card either: an unknown level list
+            // leaves the effort as chosen, the provider decides.
+            reasoning_levels: Vec::new(),
             tools: Some(shell.clone()),
             extra_resolver: Some(gate),
             // The cloud agent's commands run in the remote sandbox; a

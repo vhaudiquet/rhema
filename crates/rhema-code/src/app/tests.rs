@@ -175,6 +175,7 @@ fn model(id: &str) -> ModelCard {
         pricing: None,
         family: None,
         release_date: None,
+        reasoning_levels: Vec::new(),
     }
 }
 
@@ -233,6 +234,7 @@ fn llama_model(id: &str) -> ModelCard {
         pricing: None,
         family: None,
         release_date: None,
+        reasoning_levels: Vec::new(),
     }
 }
 
@@ -1509,6 +1511,62 @@ fn a_catalog_verdict_masks_and_unmasks_the_agent_that_predates_it() {
         result: loaded("google", vec![model("m-a")]),
     });
     assert!(!h.app.applied_vision);
+}
+
+#[test]
+fn a_typed_level_the_model_skips_clamps_and_the_catalog_keeps_it_clamped() {
+    use rhema_core::request::ThinkingEffort::*;
+
+    let mut h = harness(Some("g"), Some("m-a"), Session::default());
+    let mut savant = model("m-a");
+    savant.reasoning_levels = vec![Low, High, Max];
+    h.app.on_event(UiEvent::ModelsLoaded {
+        why: FetchWhy::Bootstrap,
+        remaining: 0,
+        result: loaded("google", vec![savant]),
+    });
+
+    // `medium` is not advertised: the choice is stored as typed, but
+    // the notice says what the request will actually carry, `high`,
+    // the nearest level the model speaks.
+    crate::commands::dispatch(&mut h.app, "/thinking medium");
+    assert_eq!(h.app.options.thinking, Medium);
+    assert_eq!(
+        h.app.agent.as_ref().map(HostAgent::thinking),
+        Some(High),
+        "the built agent carries the clamped level"
+    );
+    assert!(
+        h.app.transcript.lines().contains(&Line::Notice(
+            "thinking effort set to medium; this model does not offer it, sending high".into()
+        )),
+        "the clamp is announced"
+    );
+
+    // An advertised level runs as typed, no extra notice.
+    crate::commands::dispatch(&mut h.app, "/thinking low");
+    assert_eq!(h.app.options.thinking, Low);
+    assert_eq!(h.app.agent.as_ref().map(HostAgent::thinking), Some(Low));
+    assert!(
+        h.app
+            .transcript
+            .lines()
+            .contains(&Line::Notice("thinking effort set to low".into()))
+    );
+
+    // A narrower catalog that still offers the stored level leaves both
+    // the choice and the built agent on it: the clamp never rewrites the
+    // user's stored level, so switching back restores it.
+    crate::commands::dispatch(&mut h.app, "/thinking medium");
+    let mut narrower = model("m-a");
+    narrower.reasoning_levels = vec![Medium, High];
+    h.app.on_event(UiEvent::ModelsLoaded {
+        why: FetchWhy::Refresh,
+        remaining: 0,
+        result: loaded("google", vec![narrower]),
+    });
+    assert_eq!(h.app.options.thinking, Medium);
+    assert_eq!(h.app.agent.as_ref().map(HostAgent::thinking), Some(Medium));
 }
 
 #[test]
@@ -5186,6 +5244,7 @@ fn the_sandbox_palette_completes_the_instances() {
             &[],
             &[],
             &sandboxes,
+            &[],
             &crate::icons::UNICODE,
         )
     };
@@ -5275,6 +5334,7 @@ fn the_sandbox_palette_completes_the_instances() {
             &[],
             &[],
             &sandboxes,
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -5283,6 +5343,7 @@ fn the_sandbox_palette_completes_the_instances() {
         &[],
         &[],
         &sandboxes,
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "/sandbox dev");
@@ -5294,6 +5355,7 @@ fn the_sandbox_palette_completes_the_instances() {
             &[],
             &[],
             &sandboxes,
+            &[],
             &crate::icons::UNICODE,
         );
     }
@@ -5302,6 +5364,7 @@ fn the_sandbox_palette_completes_the_instances() {
         &[],
         &[],
         &sandboxes,
+        &[],
         &crate::icons::UNICODE,
     );
     assert_eq!(chat.input, "/sandbox bubblewrap");
@@ -5320,6 +5383,7 @@ fn the_completion_cache_answers_the_same_query_without_a_rewalk() {
         &models,
         &profiles,
         &sandboxes,
+        &[],
         h.app.icons,
     );
     assert!(!first.is_empty(), "the src dir completes");
@@ -5339,6 +5403,7 @@ fn the_completion_cache_answers_the_same_query_without_a_rewalk() {
         &models,
         &profiles,
         &sandboxes,
+        &[],
         h.app.icons,
     );
     assert!(second.is_empty(), "nothing completes under a missing dir");

@@ -325,7 +325,10 @@ fn clamped_effort(thinking: ThinkingEffort, tuning: Option<&ReasoningTuning>) ->
         Some(false) => ThinkingEffort::Default,
         Some(true) => match thinking {
             ThinkingEffort::Low => ThinkingEffort::Default,
-            ThinkingEffort::Medium | ThinkingEffort::High => ThinkingEffort::High,
+            ThinkingEffort::Medium | ThinkingEffort::High | ThinkingEffort::Max => {
+                ThinkingEffort::High
+            }
+            ThinkingEffort::Minimal => ThinkingEffort::Default,
             ThinkingEffort::Default => ThinkingEffort::Default,
         },
         None => thinking,
@@ -333,34 +336,39 @@ fn clamped_effort(thinking: ThinkingEffort, tuning: Option<&ReasoningTuning>) ->
 }
 
 /// Moves an effort to the nearest level in `allowed`. An empty set is
-/// no level knowledge: the choice stands as made.
+/// no level knowledge: the choice stands as made. `none` is the
+/// catalog's word for "no reasoning", which reads as the default (send
+/// nothing). A `low` a model cannot honor sends nothing rather than
+/// forcing reasoning it did not ask for; every other level clamps to
+/// the nearest named one, a tie going to the louder level.
 fn nearest_allowed_effort(thinking: ThinkingEffort, allowed: &[String]) -> ThinkingEffort {
     if allowed.is_empty() {
         return thinking;
     }
-    let accepts = |level: &str| allowed.iter().any(|allowed| allowed == level);
+    let levels: Vec<ThinkingEffort> = allowed
+        .iter()
+        .filter_map(|level| match level.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(ThinkingEffort::Default),
+            other => ThinkingEffort::parse(other),
+        })
+        .collect();
+    let accepts = |level: ThinkingEffort| levels.contains(&level);
     match thinking {
         ThinkingEffort::Default => ThinkingEffort::Default,
-        ThinkingEffort::Low if !accepts("low") => ThinkingEffort::Default,
-        ThinkingEffort::Medium if !accepts("medium") => {
-            if accepts("high") {
-                ThinkingEffort::High
-            } else if accepts("low") {
-                ThinkingEffort::Low
-            } else {
+        ThinkingEffort::Low if !accepts(ThinkingEffort::Low) => ThinkingEffort::Default,
+        chosen if accepts(chosen) => chosen,
+        chosen => {
+            let named: Vec<ThinkingEffort> = levels
+                .iter()
+                .copied()
+                .filter(|level| *level != ThinkingEffort::Default)
+                .collect();
+            if named.is_empty() {
                 ThinkingEffort::Default
+            } else {
+                chosen.nearest(&named)
             }
         }
-        ThinkingEffort::High if !accepts("high") => {
-            if accepts("medium") {
-                ThinkingEffort::Medium
-            } else if accepts("low") {
-                ThinkingEffort::Low
-            } else {
-                ThinkingEffort::Default
-            }
-        }
-        chosen => chosen,
     }
 }
 
@@ -576,10 +584,11 @@ mod tests {
         assert_eq!(nearest_allowed_effort(Default, &glm), Default);
         // A `medium` the model skips lands on its `high`.
         assert_eq!(nearest_allowed_effort(Medium, &glm), High);
-        // The level the model refuses moves to the next one it speaks.
+        // The level the model refuses moves to the next one it speaks,
+        // even above the scale's old top.
         assert_eq!(
             nearest_allowed_effort(High, &["max"].map(String::from)),
-            Default
+            Max
         );
 
         let jump = ["none", "high"].map(String::from);
@@ -595,6 +604,12 @@ mod tests {
         // No catalog knowledge stands as chosen.
         let unknown: Vec<String> = Vec::new();
         assert_eq!(nearest_allowed_effort(Medium, &unknown), Medium);
+
+        // The wider scale clamps onto a narrower list: `minimal` and
+        // `max` land on the closest level the model speaks.
+        let three = ["low", "medium", "high"].map(String::from);
+        assert_eq!(nearest_allowed_effort(Minimal, &three), Low);
+        assert_eq!(nearest_allowed_effort(Max, &three), High);
     }
 
     #[test]

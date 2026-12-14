@@ -199,15 +199,19 @@ async fn serve_connection(
                     };
                     let provider = backend.provider.clone();
                     let id = app.fresh_id();
+                    // The catalog lands before the agent builds: its
+                    // card for the running model is what clamps the
+                    // effort onto the levels the model advertises.
+                    let catalog = app.catalog().await;
                     let agent = HostAgent::new(app.agent_config(
                         backend.provider,
                         app.thinking(),
+                        App::reasoning_levels(&catalog, backend.kind, &backend.model),
                         &backend.model,
                         &request.cwd,
                         &id,
                     ))
                     .map_err(|err| Error::internal_error().data(err.to_string()))?;
-                    let catalog = app.catalog().await;
                     let config_options =
                         app.config_selects(backend.kind, &backend.model, app.thinking(), &catalog);
                     let (context_size, pricing) =
@@ -303,10 +307,14 @@ async fn serve_connection(
                         }
                     }
                     let provider = backend.provider.clone();
+                    // The catalog lands before the agent builds, as in
+                    // `session/new`: its card clamps the effort.
+                    let catalog = app.catalog().await;
                     let agent = HostAgent::from_session(
                         app.agent_config(
                             backend.provider,
                             app.thinking(),
+                            App::reasoning_levels(&catalog, backend.kind, &backend.model),
                             &backend.model,
                             &request.cwd,
                             &request.session_id.0,
@@ -316,7 +324,6 @@ async fn serve_connection(
                     .map_err(|err| Error::internal_error().data(err.to_string()))?;
                     replay(&cx, &request.session_id, agent.session());
                     let id = request.session_id.0.to_string();
-                    let catalog = app.catalog().await;
                     let config_options =
                         app.config_selects(backend.kind, &backend.model, app.thinking(), &catalog);
                     let (context_size, pricing) =

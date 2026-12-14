@@ -38,6 +38,10 @@ pub struct Facts {
     /// The vendor id the row canonicalizes to, when models.dev gives
     /// one (a reseller row names the first-party model).
     pub canonical_model_id: Option<String>,
+    /// The reasoning levels the row advertises, quietest first, from
+    /// its `reasoning_options` effort values. Empty when the row
+    /// publishes none: unknown, not "no reasoning".
+    pub reasoning_levels: Vec<rhema_core::request::ThinkingEffort>,
 }
 
 /// The models.dev projection: provider key to the models under it.
@@ -81,6 +85,18 @@ struct Row {
     open_weights: Option<bool>,
     #[serde(default)]
     canonical_model_id: Option<String>,
+    #[serde(default)]
+    reasoning_options: Option<Vec<ReasoningOption>>,
+}
+
+/// One entry of a row's `reasoning_options`: models.dev publishes a
+/// list of knobs, of which the `effort` one enumerates the levels.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct ReasoningOption {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    values: Option<Vec<String>>,
 }
 
 /// The per-MTok price block. models.dev also publishes `cache_write`
@@ -280,6 +296,9 @@ impl Catalog {
             if card.release_date.is_none() {
                 card.release_date = facts.release_date;
             }
+            if card.reasoning_levels.is_empty() {
+                card.reasoning_levels = facts.reasoning_levels;
+            }
         }
     }
 
@@ -339,7 +358,29 @@ impl Row {
             release_date: self.release_date.clone(),
             open_weights: self.open_weights,
             canonical_model_id: self.canonical_model_id.clone(),
+            reasoning_levels: self.reasoning_levels(),
         }
+    }
+
+    /// The advertised effort levels, ordered on the scale and deduped.
+    /// A `none` value is the model's "reason without effort", which is
+    /// the default (send nothing) rather than a named level, so it is
+    /// dropped: the picker lists named levels only.
+    fn reasoning_levels(&self) -> Vec<rhema_core::request::ThinkingEffort> {
+        use rhema_core::request::ThinkingEffort;
+        let mut levels: Vec<ThinkingEffort> = self
+            .reasoning_options
+            .iter()
+            .flatten()
+            .filter(|option| option.kind.as_deref() == Some("effort"))
+            .filter_map(|option| option.values.as_ref())
+            .flatten()
+            .filter_map(|value| ThinkingEffort::parse(value))
+            .filter(|level| *level != ThinkingEffort::Default)
+            .collect();
+        levels.sort();
+        levels.dedup();
+        levels
     }
 
     /// The card's price record. Both halves are required: a row with
@@ -378,6 +419,10 @@ mod tests {
       "openai": { "models": {
         "gpt-5.1-codex": {
           "name": "GPT-5.1 Codex",
+          "reasoning_options": [
+            { "type": "toggle" },
+            { "type": "effort", "values": ["high", "low", "none", "max", "medium"] }
+          ],
           "cost": { "input": 1.07, "output": 8.5 },
           "limit": { "context": 400000, "input": 272000, "output": 128000 },
           "modalities": { "input": ["text", "image"] }
@@ -570,6 +615,16 @@ mod tests {
         assert_eq!(models[0].display_name, "GPT-5.1 Codex");
         assert_eq!(models[0].input_token_limit, Some(272_000));
         assert_eq!(models[0].supports_vision, Some(true));
+        assert_eq!(
+            models[0].reasoning_levels,
+            [
+                rhema_core::request::ThinkingEffort::Low,
+                rhema_core::request::ThinkingEffort::Medium,
+                rhema_core::request::ThinkingEffort::High,
+                rhema_core::request::ThinkingEffort::Max,
+            ],
+            "the effort values, ordered and with `none` dropped"
+        );
         assert_eq!(models[0].pricing.unwrap().output_per_mtok, 8.5);
     }
 
@@ -594,6 +649,7 @@ mod tests {
             }),
             family: None,
             release_date: None,
+            reasoning_levels: Vec::new(),
         }
     }
 }

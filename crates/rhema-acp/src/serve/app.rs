@@ -243,6 +243,7 @@ impl App {
                             }),
                             family: None,
                             release_date: None,
+                            reasoning_levels: Vec::new(),
                         },
                     }]
                 }
@@ -270,10 +271,16 @@ impl App {
             .unwrap_or_else(|| self.effective.thinking_effort())
     }
 
+    /// The agent config one session runs on. `reasoning_levels` is the
+    /// running model's advertised list, [`Self::reasoning_levels`] over
+    /// the session's catalog: the agent clamps `thinking` onto it, so a
+    /// level the model does not speak never reaches the wire. An empty
+    /// list leaves the choice as made (unknown, not "none").
     pub(crate) fn agent_config(
         &self,
         provider: Arc<dyn ModelProvider>,
         thinking: ThinkingEffort,
+        reasoning_levels: Vec<ThinkingEffort>,
         model: &str,
         workspace: &std::path::Path,
         session_id: &str,
@@ -284,6 +291,7 @@ impl App {
                 .max_steps
                 .unwrap_or(HostAgentConfig::DEFAULT_MAX_TURN_STEPS),
             thinking,
+            reasoning_levels,
             base_system: self.base_system.clone(),
             // The prompt handler installs the session's real hook with
             // `set_approval` before each turn; until one runs, deny.
@@ -337,6 +345,19 @@ impl App {
             .map(|row| &row.card)
     }
 
+    /// The reasoning levels the model advertises, from the session's
+    /// rows: the same lookup [`Self::card_for`] makes. Empty is
+    /// unknown, not "none reasoning".
+    pub(crate) fn reasoning_levels(
+        rows: &[backend::CatalogRow],
+        kind: &str,
+        model: &str,
+    ) -> Vec<ThinkingEffort> {
+        Self::card_for(rows, kind, model)
+            .map(|card| card.reasoning_levels.clone())
+            .unwrap_or_default()
+    }
+
     /// The current model's window and prices, from the session's rows.
     pub(crate) fn card_facts(
         rows: &[backend::CatalogRow],
@@ -359,7 +380,12 @@ impl App {
         rows: &[backend::CatalogRow],
     ) -> Vec<SessionConfigOption> {
         let mut selects = self.model_select(kind, model, rows);
-        selects.push(self.thinking_select(thinking));
+        // The select shows the level the request will carry, not the raw
+        // stored one: a `medium` on a model advertising only
+        // low/high/max reads and rebuilds as `high`.
+        selects.push(
+            self.thinking_select(thinking.nearest(&Self::reasoning_levels(rows, kind, model))),
+        );
         selects
     }
 
@@ -371,6 +397,10 @@ impl App {
     pub(crate) fn thinking_select(&self, current: ThinkingEffort) -> SessionConfigOption {
         let choices = [
             (
+                ThinkingEffort::Minimal,
+                "Minimal thinking effort, the fastest answers.",
+            ),
+            (
                 ThinkingEffort::Low,
                 "Low thinking effort, faster answers, smaller problems.",
             ),
@@ -378,6 +408,10 @@ impl App {
             (
                 ThinkingEffort::High,
                 "High thinking effort, slower answers, bigger problems.",
+            ),
+            (
+                ThinkingEffort::Max,
+                "Max thinking effort, the slowest answers, the hardest problems.",
             ),
         ];
         let options: Vec<SessionConfigSelectOption> = choices
@@ -556,7 +590,14 @@ impl App {
                 .session()
                 .clone();
             let agent = HostAgent::from_session(
-                self.agent_config(provider.clone(), slot.thinking, &model, &slot.workspace, id),
+                self.agent_config(
+                    provider.clone(),
+                    slot.thinking,
+                    Self::reasoning_levels(&slot.catalog_rows, kind, &model),
+                    &model,
+                    &slot.workspace,
+                    id,
+                ),
                 session,
             )
             .map_err(|err| Error::internal_error().data(err.to_string()))?;
@@ -586,11 +627,11 @@ impl App {
     ) -> Result<(ThinkingEffort, Vec<SessionConfigOption>), Error> {
         let effort = effort_of(value).ok_or_else(|| {
             Error::invalid_params().data(format!(
-                "thinking expects low, medium, or high; got {value:?}"
+                "thinking expects minimal, low, medium, high, or max; got {value:?}"
             ))
         })?;
         // The swap runs under the lock, as a model switch does.
-        let (kind, model, rows) = {
+        let (kind, model, rows, effort) = {
             let mut sessions = self.lock();
             let slot = sessions.get_mut(id).ok_or_else(|| {
                 Error::invalid_request()
@@ -605,10 +646,17 @@ impl App {
                 })?
                 .session()
                 .clone();
+            // The model's card is the authority on what it speaks: a
+            // level outside its list moves to the nearest one it does
+            // (`medium` -> `high` on a low/high/max model), so the slot,
+            // the echoed answer, and the request all read one level.
+            let levels = Self::reasoning_levels(&slot.catalog_rows, slot.kind, &slot.model);
+            let effort = effort.nearest(&levels);
             let agent = HostAgent::from_session(
                 self.agent_config(
                     slot.provider.clone(),
                     effort,
+                    levels,
                     &slot.model,
                     &slot.workspace,
                     id,
@@ -618,7 +666,12 @@ impl App {
             .map_err(|err| Error::internal_error().data(err.to_string()))?;
             slot.thinking = effort;
             slot.agent = Some(agent);
-            (slot.kind, slot.model.clone(), slot.catalog_rows.clone())
+            (
+                slot.kind,
+                slot.model.clone(),
+                slot.catalog_rows.clone(),
+                effort,
+            )
         };
         Ok((effort, self.config_selects(kind, &model, effort, &rows)))
     }
@@ -632,7 +685,7 @@ impl App {
                 "Switch the reasoning effort this session thinks with",
             )
             .input(AvailableCommandInput::Unstructured(
-                UnstructuredCommandInput::new("low, medium, or high"),
+                UnstructuredCommandInput::new("minimal, low, medium, high, or max"),
             )),
             AvailableCommand::new("model", "Switch the model this session runs on").input(
                 AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
@@ -677,7 +730,7 @@ impl App {
             };
             return Ok(CommandAnswer {
                 message: format!(
-                    "reasoning effort is {}, pass one of low, medium, high to switch",
+                    "reasoning effort is {}, pass one of minimal, low, medium, high, max to switch",
                     effort_id(exposed(thinking))
                 ),
                 selects,

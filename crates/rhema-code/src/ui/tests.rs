@@ -45,6 +45,7 @@ fn model(id: &str) -> ModelCard {
         pricing: None,
         family: None,
         release_date: None,
+        reasoning_levels: Vec::new(),
     }
 }
 
@@ -3683,6 +3684,7 @@ mod scroll_tests {
                 pricing: None,
                 family: None,
                 release_date: None,
+                reasoning_levels: Vec::new(),
             },
         });
         app.usage = Some(Usage {
@@ -4113,6 +4115,7 @@ mod scroll_tests {
                     pricing: None,
                     family: None,
                     release_date: None,
+                    reasoning_levels: Vec::new(),
                 }]),
             }],
         });
@@ -4123,6 +4126,7 @@ mod scroll_tests {
                 &app.models,
                 &[],
                 &[],
+                &app.thinking_levels(),
                 &crate::icons::UNICODE,
             );
         }
@@ -4154,6 +4158,7 @@ mod scroll_tests {
                 &app.models,
                 &[],
                 &[],
+                &app.thinking_levels(),
                 &crate::icons::UNICODE,
             );
         }
@@ -4183,8 +4188,14 @@ mod scroll_tests {
         // the selection on /retry, and the window must have followed
         // it.
         for _ in 0..12 {
-            app.chat
-                .handle_key(key(KeyCode::Down), &[], &[], &[], &crate::icons::UNICODE);
+            app.chat.handle_key(
+                key(KeyCode::Down),
+                &[],
+                &[],
+                &[],
+                &[],
+                &crate::icons::UNICODE,
+            );
         }
         assert_eq!(app.chat.palette_index, 12);
         let backend = TestBackend::new(60, 24);
