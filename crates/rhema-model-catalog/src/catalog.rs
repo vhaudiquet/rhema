@@ -15,7 +15,8 @@ pub struct Facts {
     pub display_name: Option<String>,
     /// What the model is for.
     pub description: Option<String>,
-    /// Per-MTok price, absent for a subscription-only route.
+    /// Per-MTok price, absent where the route drops it. ChatGPT keeps
+    /// OpenAI's list price for its subscription models.
     pub pricing: Option<Pricing>,
     /// Prompt ceiling in tokens.
     pub input_token_limit: Option<u64>,
@@ -141,24 +142,26 @@ struct Policy {
     /// answers facts only: a row from another route may carry a
     /// resale price, and that is not this route's bill.
     fallback: Option<&'static str>,
-    /// Whether the route bills per token. A subscription plan does
-    /// not: its listing may still carry the vendor's list price, and
-    /// adding that to a session cost would show a bill nobody pays.
+    /// Whether the route keeps the catalog's per-token price. Metered
+    /// routes charge it; ChatGPT keeps OpenAI's list price for its
+    /// flat-fee subscription. Copilot drops it because the proxy reports
+    /// its own billed cost.
     prices: bool,
 }
 
-/// The provider table, one row per config spelling. Subscription
-/// backends keep the facts and drop the price. llama.cpp serves
-/// whatever the local server holds, which no public catalog lists, so
-/// it has no row.
+/// The provider table, one row per config spelling. ChatGPT keeps the
+/// facts and OpenAI's list price; Copilot drops the price because it
+/// reports its own cost. llama.cpp serves whatever the local server
+/// holds, which no public catalog lists, so it has no row.
 const POLICIES: &[(&str, &str, Option<&str>, bool)] = &[
     ("google", "google", None, true),
     ("anthropic", "anthropic", None, true),
     // OpenAI's own key misses the Codex ids the gateway lists.
     ("openai", "openai", Some("opencode"), true),
     // The ChatGPT subscription serves the OpenAI catalog on a flat
-    // fee, the same rows with no metered price.
-    ("chatgpt", "openai", Some("opencode"), false),
+    // fee. Keep OpenAI's list price so the picker and session meter
+    // show what the same tokens would cost on the metered API.
+    ("chatgpt", "openai", Some("opencode"), true),
     ("copilot", "github-copilot", None, false),
     ("openrouter", "openrouter", None, true),
     ("opencode", "opencode", None, true),
@@ -333,8 +336,7 @@ impl Catalog {
 }
 
 impl Row {
-    /// The row's facts, with pricing removed on a route that bills a
-    /// flat fee.
+    /// The row's facts, with pricing removed on a route that drops it.
     fn facts(&self, prices: bool) -> Facts {
         Facts {
             display_name: self.name.clone(),
@@ -566,8 +568,8 @@ mod tests {
         assert_eq!(facts.input_token_limit, Some(400_000));
         assert_eq!(facts.supports_vision, Some(true));
         assert_eq!(facts.pricing, None);
-        // The subscription route reads the same fallback and still
-        // drops the price.
+        // The ChatGPT route reads the same fallback and also gets no
+        // price, because the gateway row cannot price OpenAI's API.
         assert_eq!(
             catalog
                 .facts("chatgpt", "gpt-5.1-codex-max")
@@ -577,13 +579,20 @@ mod tests {
     }
 
     #[test]
-    fn a_subscription_route_keeps_the_facts_and_drops_the_price() {
+    fn chatgpt_keeps_the_facts_and_the_openai_api_list_price() {
         let catalog = catalog();
         let metered = catalog.facts("openai", "gpt-5.1-codex").unwrap();
         let subscription = catalog.facts("chatgpt", "gpt-5.1-codex").unwrap();
-        assert!(metered.pricing.is_some());
-        assert_eq!(subscription.pricing, None);
+        assert_eq!(subscription.pricing, metered.pricing);
         assert_eq!(subscription.input_token_limit, Some(272_000));
+        assert_eq!(subscription.supports_vision, Some(true));
+    }
+
+    #[test]
+    fn copilot_keeps_the_facts_and_drops_the_price() {
+        let subscription = catalog().facts("copilot", "claude-sonnet-4.6").unwrap();
+        assert_eq!(subscription.pricing, None);
+        assert_eq!(subscription.input_token_limit, Some(1_000_000));
         assert_eq!(subscription.supports_vision, Some(true));
     }
 

@@ -29,9 +29,11 @@ exactly that bug and no longer carries a vision column.
 
 Three rules are not negotiable:
 
-- A subscription route keeps the facts and drops the per-token price.
-  ChatGPT and Copilot bill a flat fee; showing the vendor's list price
-  as a session cost would show a bill nobody pays.
+- A subscription route keeps the facts and decides the price by its
+  meter. ChatGPT keeps OpenAI's published per-token list price: the
+  picker shows it and the session meter prices usage at those rates,
+  though the plan itself bills a flat fee. Copilot drops the price
+  because the proxy reports its own billed cost.
 - An unknown id stays unknown. Lookup tries the exact id, the
   case-insensitive id, a short explicit alias table, then a normalized
   slug. It never guesses across model families.
@@ -77,7 +79,7 @@ through untouched.
 | `google` | `google` | per token |
 | `anthropic` | `anthropic` | per token |
 | `openai` | `openai`, fallback `opencode` | per token |
-| `chatgpt` | `openai`, fallback `opencode` | none |
+| `chatgpt` | `openai`, fallback `opencode` | OpenAI list price |
 | `copilot` | `github-copilot` | none |
 | `openrouter` | `openrouter` | per token |
 | `opencode` | `opencode` | per token |

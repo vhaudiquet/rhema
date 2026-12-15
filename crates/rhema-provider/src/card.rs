@@ -53,9 +53,11 @@ pub struct ModelCard {
     /// the serde default is `true`.
     #[serde(default = "chat_by_default")]
     pub supports_chat: bool,
-    /// The adapter's per-MTok price for the model, when known: the
+    /// The per-MTok list price for the model, when known: the
     /// listing's own price when it carries one, else the adapter's
-    /// curated knowledge.
+    /// curated knowledge or the live catalog's published rate. On the
+    /// ChatGPT subscription route this is OpenAI's list price, not a
+    /// per-token charge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<crate::pricing::Pricing>,
     /// The family the live catalog groups the model under (e.g. `glm`),

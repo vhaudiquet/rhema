@@ -121,7 +121,7 @@ The flow is Sign in with ChatGPT for open-source clients: it starts a dynamic re
 
 A refresh reloads the latest stored record under an exclusive lock, exchanges the refresh token, and writes the rotated access token, refresh token, expiry, and scopes back to `secrets.age` as one record before using it. Another process refreshing the same login waits on that lock and reuses the saved replacement, so a rotating refresh token survives restarts and concurrent runs. Forgetting the login captures the refresh token, clears the local credential, and revokes the renewable session at the `revocation_endpoint` from `https://auth.openai.com/.well-known/openid-configuration`. A network failure or `5xx` retries with backoff; if the revocation is not confirmed, a notice says so and points to ChatGPT Settings to disconnect the app, while the local tokens are already gone.
 
-Turns run on the public Responses API (`https://api.openai.com/v1`), and the model picker lists the rows the API marks `visibility: list`. The bearer token authorizes the call; the adapter sends no workspace or client-attribution header.
+Turns run on the public Responses API (`https://api.openai.com/v1`), and the model picker lists the rows the API marks `visibility: list`. The bearer token authorizes the call; the adapter sends no workspace or client-attribution header. The picker shows OpenAI's published list prices, and the session meter prices usage at those rates; the subscription itself bills a flat fee.
 
 ### Mistral API
 
