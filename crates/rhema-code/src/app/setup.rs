@@ -55,9 +55,55 @@ pub struct AppSetup {
     pub onboard: bool,
 }
 
+/// The protected local entry a refreshed ChatGPT credential writes
+/// back to: the instance's `secret_ref`, beside the rest of its key.
+struct StoredChatGptCredential {
+    /// The secret store holding the entry.
+    store: Arc<dyn rhema_config::secrets::SecretStore>,
+    /// The `secret_ref` naming the profile instance's entry.
+    secret_ref: String,
+}
+
+#[async_trait::async_trait]
+impl rhema_provider_chatgpt::ChatGptCredentialStore for StoredChatGptCredential {
+    async fn load(&self) -> Result<Option<String>, String> {
+        self.store
+            .get(&self.secret_ref)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn save(&self, credential: String) -> Result<(), String> {
+        self.store
+            .set(&self.secret_ref, &credential)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn lock_refresh(&self) -> Result<Box<dyn Send>, String> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.lock_credentials())
+            .await
+            .map_err(|err| format!("the credential lock task failed: {err}"))?
+            .map_err(|err| err.to_string())
+    }
+}
+
+/// The store target for one ChatGPT instance, `None` when the
+/// credential lives outside the secret store.
+fn chatgpt_store(
+    instance: &rhema_config::ProviderInstance,
+    secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+) -> Option<Arc<dyn rhema_provider_chatgpt::ChatGptCredentialStore>> {
+    let store = secrets?;
+    let secret_ref = instance.secret_ref.as_deref()?;
+    Some(Arc::new(StoredChatGptCredential {
+        store: Arc::clone(store),
+        secret_ref: secret_ref.to_owned(),
+    }))
+}
+
 /// The model backend a session runs on: which provider, and whatever
 /// credentials or endpoints it needs.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Backend {
     /// Google Gemini, by API key.
     Google {
@@ -135,6 +181,9 @@ pub enum Backend {
     ChatGpt {
         /// The resolved credential (`env` first, stored second).
         credential: String,
+        /// The protected store receiving rotated credentials, when the
+        /// credential lives under a secret-store `secret_ref`.
+        credential_store: Option<Arc<dyn rhema_provider_chatgpt::ChatGptCredentialStore>>,
     },
     /// Mistral's hosted API, by API key: an instance may name a base
     /// URL (a dedicated deployment); `None` speaks to the public API.
@@ -226,6 +275,104 @@ impl std::fmt::Debug for Backend {
         }
     }
 }
+
+impl PartialEq for Backend {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Google { api_key: a }, Self::Google { api_key: b }) => a == b,
+            (
+                Self::LlamaCpp {
+                    url: au,
+                    api_key: ak,
+                },
+                Self::LlamaCpp {
+                    url: bu,
+                    api_key: bk,
+                },
+            ) => au == bu && ak == bk,
+            (
+                Self::OpenRouter {
+                    api_key: ak,
+                    upstream: au,
+                },
+                Self::OpenRouter {
+                    api_key: bk,
+                    upstream: bu,
+                },
+            ) => ak == bk && au == bu,
+            (Self::Anthropic { api_key: a }, Self::Anthropic { api_key: b }) => a == b,
+            (
+                Self::OpenAi {
+                    api_key: ak,
+                    base_url: ab,
+                    api: aa,
+                },
+                Self::OpenAi {
+                    api_key: bk,
+                    base_url: bb,
+                    api: ba,
+                },
+            ) => ak == bk && ab == bb && aa == ba,
+            (Self::DeepSeek { api_key: a }, Self::DeepSeek { api_key: b }) => a == b,
+            (
+                Self::Zai {
+                    api_key: ak,
+                    base_url: ab,
+                },
+                Self::Zai {
+                    api_key: bk,
+                    base_url: bb,
+                },
+            ) => ak == bk && ab == bb,
+            (
+                Self::OpenCode {
+                    api_key: ak,
+                    base_url: ab,
+                    session_id: asid,
+                },
+                Self::OpenCode {
+                    api_key: bk,
+                    base_url: bb,
+                    session_id: bsid,
+                },
+            ) => ak == bk && ab == bb && asid == bsid,
+            (Self::Copilot { api_key: a }, Self::Copilot { api_key: b }) => a == b,
+            (
+                Self::ChatGpt {
+                    credential: a,
+                    credential_store: _,
+                },
+                Self::ChatGpt {
+                    credential: b,
+                    credential_store: _,
+                },
+            ) => a == b,
+            (
+                Self::Mistral {
+                    api_key: ak,
+                    base_url: ab,
+                },
+                Self::Mistral {
+                    api_key: bk,
+                    base_url: bb,
+                },
+            )
+            | (
+                Self::MistralVibe {
+                    api_key: ak,
+                    base_url: ab,
+                },
+                Self::MistralVibe {
+                    api_key: bk,
+                    base_url: bb,
+                },
+            ) => ak == bk && ab == bb,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Backend {}
 
 impl Backend {
     /// An OpenCode backend with a fresh conversation id. Model rebuilds
@@ -322,9 +469,13 @@ impl Backend {
                 Some(session_id),
             )),
             Backend::Copilot { api_key } => build("copilot", Some(api_key), None, None, None, None),
-            Backend::ChatGpt { credential } => {
-                build("chatgpt", Some(credential), None, None, None, None)
-            }
+            Backend::ChatGpt {
+                credential,
+                credential_store,
+            } => Ok(rhema_provider_registry::build_chatgpt(
+                credential,
+                credential_store.clone(),
+            )),
             Backend::Mistral { api_key, base_url } => build(
                 "mistral",
                 Some(api_key),
@@ -363,6 +514,25 @@ impl Backend {
         }
     }
 
+    /// Attaches the secret-store entry a ChatGPT refresh writes back
+    /// to, when this backend is ChatGPT and the profile's active
+    /// instance stores its credential under a `secret_ref`.
+    pub(crate) fn with_chatgpt_store(
+        mut self,
+        profile: &rhema_config::Profile,
+        secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Self {
+        if let Self::ChatGpt {
+            credential_store, ..
+        } = &mut self
+        {
+            *credential_store = profile
+                .instance_for_provider("chatgpt")
+                .and_then(|(_, instance)| chatgpt_store(instance, secrets));
+        }
+        self
+    }
+
     /// Builds the backend a profile's settings call for; `None` when the
     /// profile names no provider (or a spelling no provider answers to,
     /// or has no usable credentials for the one it names), the login
@@ -377,6 +547,15 @@ impl Backend {
         Self::from_profile_or_help(profile, secrets).ok()
     }
 
+    /// [`Backend::from_profile`] over a shared store, preserving the
+    /// store handle on a ChatGPT backend so rotated tokens write back.
+    pub(crate) fn from_profile_with_store(
+        profile: &rhema_config::Profile,
+        secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Option<Backend> {
+        Self::from_profile_or_help_with_store(profile, secrets).ok()
+    }
+
     /// [`Backend::from_profile`] with the failure explained: the headless
     /// runner has no login screen to fall back to, so its error names the
     /// fix instead of leaving it to a screen that does not exist. The TUI
@@ -384,6 +563,24 @@ impl Backend {
     pub fn from_profile_or_help(
         profile: &rhema_config::Profile,
         secrets: Option<&dyn rhema_config::secrets::SecretStore>,
+    ) -> Result<Backend, String> {
+        Self::from_profile_or_help_inner(profile, secrets, None)
+    }
+
+    /// [`Backend::from_profile_or_help`] over a shared store.
+    pub(crate) fn from_profile_or_help_with_store(
+        profile: &rhema_config::Profile,
+        secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Result<Backend, String> {
+        let lookup = secrets.map(|store| store.as_ref() as &dyn rhema_config::secrets::SecretStore);
+        Self::from_profile_or_help_inner(profile, lookup, secrets)
+    }
+
+    /// The shared body of the `from_profile` family.
+    fn from_profile_or_help_inner(
+        profile: &rhema_config::Profile,
+        secrets: Option<&dyn rhema_config::secrets::SecretStore>,
+        persistent: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
     ) -> Result<Backend, String> {
         let active = profile
             .provider_name()
@@ -404,7 +601,10 @@ impl Backend {
                 _ => help.to_owned(),
             }
         };
-        Self::from_kind(&active, profile, secrets).ok_or_else(missing)
+        if persistent.is_none() {
+            return Self::from_kind(&active, profile, secrets).ok_or_else(missing);
+        }
+        Self::from_kind_inner(&active, profile, secrets, persistent).ok_or_else(missing)
     }
 
     /// The backend one provider kind resolves to, instance first: a
@@ -418,8 +618,28 @@ impl Backend {
         profile: &rhema_config::Profile,
         secrets: Option<&dyn rhema_config::secrets::SecretStore>,
     ) -> Option<Backend> {
+        Self::from_kind_inner(kind, profile, secrets, None)
+    }
+
+    /// [`Backend::from_kind`] over a shared store.
+    pub(crate) fn from_kind_with_store(
+        kind: &str,
+        profile: &rhema_config::Profile,
+        secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Option<Backend> {
+        let lookup = secrets.map(|store| store.as_ref() as &dyn rhema_config::secrets::SecretStore);
+        Self::from_kind_inner(kind, profile, lookup, secrets)
+    }
+
+    /// The shared body of the `from_kind` pair.
+    fn from_kind_inner(
+        kind: &str,
+        profile: &rhema_config::Profile,
+        secrets: Option<&dyn rhema_config::secrets::SecretStore>,
+        persistent: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Option<Backend> {
         if let Some((_, instance)) = profile.instance_for_provider(kind) {
-            return Self::from_instance(profile, instance, secrets);
+            return Self::from_instance(profile, instance, secrets, persistent);
         }
         Self::named(kind, profile, secrets)
     }
@@ -434,6 +654,24 @@ impl Backend {
         profile: &rhema_config::Profile,
         secrets: Option<&dyn rhema_config::secrets::SecretStore>,
     ) -> Vec<Candidate> {
+        Self::candidates_from_profile_inner(profile, secrets, None)
+    }
+
+    /// [`Backend::candidates_from_profile`] over a shared store.
+    pub(crate) fn candidates_from_profile_with_store(
+        profile: &rhema_config::Profile,
+        secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Vec<Candidate> {
+        let lookup = secrets.map(|store| store.as_ref() as &dyn rhema_config::secrets::SecretStore);
+        Self::candidates_from_profile_inner(profile, lookup, secrets)
+    }
+
+    /// The shared body of the `candidates_from_profile` pair.
+    fn candidates_from_profile_inner(
+        profile: &rhema_config::Profile,
+        secrets: Option<&dyn rhema_config::secrets::SecretStore>,
+        persistent: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Vec<Candidate> {
         let active = profile.provider_name();
         let active_entry = active
             .as_deref()
@@ -442,7 +680,7 @@ impl Backend {
         let mut candidates = Vec::new();
         if let Some(kind) = active.as_deref() {
             if let Some((name, instance)) = profile.instance_for_provider(kind) {
-                if let Some(backend) = Self::from_instance(profile, instance, secrets) {
+                if let Some(backend) = Self::from_instance(profile, instance, secrets, persistent) {
                     candidates.push(Candidate {
                         instance: Some(name.to_owned()),
                         backend,
@@ -459,7 +697,7 @@ impl Backend {
             if active_entry.as_deref() == Some(name) {
                 continue;
             }
-            if let Some(backend) = Self::from_instance(profile, instance, secrets) {
+            if let Some(backend) = Self::from_instance(profile, instance, secrets, persistent) {
                 candidates.push(Candidate {
                     instance: Some(name.to_owned()),
                     backend,
@@ -492,6 +730,7 @@ impl Backend {
         profile: &rhema_config::Profile,
         instance: &rhema_config::ProviderInstance,
         secrets: Option<&dyn rhema_config::secrets::SecretStore>,
+        persistent: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
     ) -> Option<Backend> {
         match instance.provider.as_str() {
             "llama-cpp" => Some(Backend::LlamaCpp {
@@ -537,7 +776,10 @@ impl Backend {
                 .map(|api_key| Backend::Copilot { api_key }),
             "chatgpt" => profile
                 .instance_api_key(instance, secrets)
-                .map(|credential| Backend::ChatGpt { credential }),
+                .map(|credential| Backend::ChatGpt {
+                    credential,
+                    credential_store: chatgpt_store(instance, persistent),
+                }),
             "mistral" => {
                 profile
                     .instance_api_key(instance, secrets)
@@ -615,7 +857,10 @@ impl Backend {
                 .map(|api_key| Backend::Copilot { api_key }),
             "chatgpt" => profile
                 .api_key("chatgpt", secrets)
-                .map(|credential| Backend::ChatGpt { credential }),
+                .map(|credential| Backend::ChatGpt {
+                    credential,
+                    credential_store: None,
+                }),
             "mistral" => profile
                 .api_key("mistral", secrets)
                 .map(|api_key| Backend::Mistral {
@@ -884,6 +1129,16 @@ pub enum Effect {
     /// stage is already `Flow`); updates arrive as
     /// `UiEvent::LoginUpdate`.
     StartLoginFlow,
+    /// Revoke a forgotten ChatGPT login's renewable session at the
+    /// issuer's discovered revocation endpoint. A failure arrives as a
+    /// notice naming the unconfirmed revocation and ChatGPT Settings.
+    RevokeChatGpt {
+        /// The instance name the notice names.
+        instance: String,
+        /// The credential whose refresh token is revoked; its `Debug`
+        /// redacts the tokens.
+        credential: rhema_provider_chatgpt::ChatGptCredential,
+    },
     /// Stand the sandbox picker's choice up, container, connection,
     /// seeding, through the shared assembly. Reports back as
     /// `UiEvent::SandboxAssembled`; the session keeps its current tools
@@ -1129,7 +1384,7 @@ pub(crate) fn session_agent_config(
         let profile = profile.clone();
         let secrets = secrets.clone();
         let factory: rhema_host_agent::SubagentProviders = Arc::new(move |kind: &str| {
-            Backend::from_kind(kind, &profile, Some(secrets.as_ref()))
+            Backend::from_kind_with_store(kind, &profile, Some(&secrets))
                 .map(|backend| backend.provider())
         });
         factory

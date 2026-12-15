@@ -51,15 +51,19 @@
 //!   implementation
 //! - [`login`]: the browser OAuth flow behind the credential, on the
 //!   shared `InteractiveLogin` seam
+//! - [`revoke`]: revoking a sign-in's renewable session at the issuer's
+//!   discovered revocation endpoint
 
 #![forbid(unsafe_code)]
 
 pub mod credential;
 pub mod login;
 pub mod provider;
+pub mod revoke;
 pub mod wire;
 
-pub use credential::ChatGptCredential;
+pub use credential::{ChatGptCredential, ChatGptCredentialStore};
 pub use login::{ChatGptLogin, DEFAULT_ISSUER, DEFAULT_SCOPE, DYNAMIC_CLIENT_ID};
 pub use provider::{ChatGptProvider, DEFAULT_API_BASE};
+pub use revoke::ChatGptRevocation;
 pub use wire::{ResponsesRequest, StreamAssembler, normalize_models, request_body};

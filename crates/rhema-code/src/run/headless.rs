@@ -143,7 +143,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
         .ok_or_else(|| anyhow::anyhow!(crate::app::NO_PROVIDER_HELP))?;
     // The same resolution the TUI's startup runs; a failure names the
     // fix, because headless has no login screen to fall through to.
-    let backend = Backend::from_profile_or_help(&effective, secrets.as_deref())
+    let backend = Backend::from_profile_or_help_with_store(&effective, secrets.as_ref())
         .map_err(|message| anyhow::anyhow!("{message}"))?;
     // One provider instance serves the main agent and the subagent
     // wrapper: a token-backed adapter keeps one refreshed credential,
@@ -452,7 +452,8 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
         let profile = effective.clone();
         let secrets = secrets.clone();
         Arc::new(move |kind: &str| {
-            Backend::from_kind(kind, &profile, secrets.as_deref()).map(|backend| backend.provider())
+            Backend::from_kind_with_store(kind, &profile, secrets.as_ref())
+                .map(|backend| backend.provider())
         }) as rhema_host_agent::SubagentProviders
     });
     // The prompt's optional sections, the TUI's gate read headless:

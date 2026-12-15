@@ -1319,7 +1319,9 @@ impl App {
         }
         // No candidate, no list: the page would open with nothing in it
         // and nothing saying why, and the run would drop the fetch.
-        if Backend::candidates_from_profile(&self.effective(), self.secret_store()).is_empty() {
+        if Backend::candidates_from_profile_with_store(&self.effective(), self.secrets.as_ref())
+            .is_empty()
+        {
             self.transcript
                 .push_notice("no provider on this profile; /login first");
             return Vec::new();
@@ -1362,7 +1364,8 @@ impl App {
             return Vec::new();
         }
         let no_candidate =
-            Backend::candidates_from_profile(&self.effective(), self.secret_store()).is_empty();
+            Backend::candidates_from_profile_with_store(&self.effective(), self.secrets.as_ref())
+                .is_empty();
         if let Screen::Settings(settings) = &mut self.screen
             && settings.section == SettingsSection::Models
         {

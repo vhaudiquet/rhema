@@ -301,6 +301,29 @@ pub fn spawn_sandbox_assemble(
     })
 }
 
+/// Spawns the revocation of a forgotten ChatGPT login's renewable
+/// session. A failed or unconfirmed revocation clears locally already
+/// and lands as a notice telling the user where to disconnect the app.
+pub fn spawn_chatgpt_revocation(
+    instance: String,
+    credential: rhema_provider_chatgpt::ChatGptCredential,
+    events: UnboundedSender<UiEvent>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(err) = rhema_provider_chatgpt::ChatGptRevocation::new()
+            .revoke(&credential)
+            .await
+        {
+            let _ = events.send(UiEvent::Notice {
+                text: format!(
+                    "forgot {instance}; ChatGPT remote revocation was not confirmed: {err}. \
+                     Disconnect this app in ChatGPT Settings."
+                ),
+            });
+        }
+    })
+}
+
 /// Spawns the model-list fetch for `why` on a tokio task. The fetch doubles
 /// as login validation: a wrong key or a dead server yields the provider's
 /// error text.

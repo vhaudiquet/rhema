@@ -18,8 +18,33 @@
 //! identity, which is fine because the SIWC flow authenticates with
 //! the ID token and the issued client id, not with a workspace header.
 
+use async_trait::async_trait;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+
+/// The protected local storage a refreshed credential is written back
+/// to.
+///
+/// A provider constructed with a store reloads the latest record
+/// before refreshing, holds [`Self::lock_refresh`] across the network
+/// exchange, and saves the replacement record before releasing the
+/// guard. That ordering keeps a rotating refresh token usable across
+/// providers and processes.
+#[async_trait]
+pub trait ChatGptCredentialStore: Send + Sync {
+    /// Reads the latest stored credential JSON, `None` when the entry
+    /// is absent.
+    async fn load(&self) -> Result<Option<String>, String>;
+
+    /// Replaces the stored credential JSON.
+    async fn save(&self, credential: String) -> Result<(), String>;
+
+    /// Acquires exclusive ownership of the refresh exchange. The guard
+    /// stays held until the caller drops it.
+    async fn lock_refresh(&self) -> Result<Box<dyn Send>, String> {
+        Ok(Box::new(()))
+    }
+}
 
 /// The ChatGPT sign-in credential: the OAuth tokens plus the account
 /// facts the ID token carries.

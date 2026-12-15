@@ -1031,7 +1031,9 @@ impl App {
     pub fn open_picker(&mut self) -> Vec<Effect> {
         // No candidate, no list to show: the runner would silently drop
         // the fetch and the picker would spin on Loading forever.
-        if Backend::candidates_from_profile(&self.effective(), self.secret_store()).is_empty() {
+        if Backend::candidates_from_profile_with_store(&self.effective(), self.secrets.as_ref())
+            .is_empty()
+        {
             self.transcript
                 .push_notice("no provider on this profile; /login first");
             return Vec::new();

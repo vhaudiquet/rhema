@@ -10,15 +10,17 @@
 //! header on this route. A
 //! token inside the refresh margin is refreshed before the call; a 401
 //! mid-turn refreshes once and retries, because a cached token can
-//! expire between the margin check and the request. Refreshed tokens
-//! live in memory for the process lifetime. A frontend that persists
-//! them can re-login when the stored refresh token stops working.
+//! expire between the margin check and the request. With a
+//! [`ChatGptCredentialStore`] attached, a refresh reloads the latest
+//! record under an exclusive lock, then saves the rotated access,
+//! refresh, expiry, and scopes together before using them.
 //!
 //! Timeouts follow the sibling adapters: connect capped (10s), stream
 //! reads stall-guarded at 90s, which bounds stalls and not duration, and
 //! the non-streaming calls (refresh, models list) under a 20s overall
 //! timeout. Streaming calls get no total timeout.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -31,7 +33,7 @@ use rhema_provider::{ModelCard, ModelListing, SseDecoder};
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::credential::{ChatGptCredential, TokenResponse, now_epoch};
+use crate::credential::{ChatGptCredential, ChatGptCredentialStore, TokenResponse, now_epoch};
 use crate::login::{DEFAULT_RESOURCE, DEFAULT_TOKEN_URL};
 use crate::wire::{StreamAssembler, normalize_models, request_body};
 
@@ -49,7 +51,10 @@ fn http_client() -> reqwest::Client {
 /// The ChatGPT subscription backend, driven by an OAuth access token
 /// the provider refreshes as needed.
 pub struct ChatGptProvider {
-    credential: AsyncMutex<ChatGptCredential>,
+    credential: AsyncMutex<CredentialState>,
+    /// Where rotated credentials are written back, when a frontend
+    /// keeps them in protected storage.
+    store: Option<Arc<dyn ChatGptCredentialStore>>,
     http: reqwest::Client,
     api_base: String,
     token_url: String,
@@ -58,11 +63,20 @@ pub struct ChatGptProvider {
     prompt_cache_key: String,
 }
 
+/// The live credential and whether the store still needs its latest
+/// version. A failed write leaves the record dirty, so the next token
+/// use retries the save before sending a request.
+struct CredentialState {
+    credential: ChatGptCredential,
+    dirty: bool,
+}
+
 impl std::fmt::Debug for ChatGptProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The credential authenticates; it never prints.
         f.debug_struct("ChatGptProvider")
             .field("credential", &"<redacted>")
+            .field("store", &self.store.as_ref().map(|_| "<configured>"))
             .field("http", &self.http)
             .field("api_base", &self.api_base)
             .field("token_url", &self.token_url)
@@ -76,12 +90,25 @@ impl ChatGptProvider {
     /// or a bare access token.
     pub fn new(credential: impl Into<String>) -> Self {
         Self {
-            credential: AsyncMutex::new(ChatGptCredential::parse(&credential.into())),
+            credential: AsyncMutex::new(CredentialState {
+                credential: ChatGptCredential::parse(&credential.into()),
+                dirty: false,
+            }),
+            store: None,
             http: http_client(),
             api_base: DEFAULT_API_BASE.to_owned(),
             token_url: DEFAULT_TOKEN_URL.to_owned(),
             prompt_cache_key: crate::login::random_token(),
         }
+    }
+
+    /// Writes refreshed credentials back to `store` and reloads the
+    /// latest record before each refresh. The provider takes the
+    /// store's refresh lock across the exchange, so concurrent
+    /// providers and processes serialize rotating-token refreshes.
+    pub fn with_credential_store(mut self, store: Arc<dyn ChatGptCredentialStore>) -> Self {
+        self.store = Some(store);
+        self
     }
 
     /// Answers calls at `api_base` instead of [`DEFAULT_API_BASE`]
@@ -101,20 +128,75 @@ impl ChatGptProvider {
     }
 
     /// The bearer token to use, refreshing proactively when the token
-    /// is inside the expiry margin.
+    /// is inside the expiry margin. `force` asks for a refresh after a
+    /// 401; a newer token loaded from the store satisfies it without
+    /// another exchange.
     async fn token(&self, force: bool) -> Result<String, ProviderError> {
-        let mut credential = self.credential.lock().await;
-        let expired = credential.needs_refresh(now_epoch());
-        if (force || expired) && credential.refresh_token.is_some() {
-            let refreshed = self.refresh(&credential).await?;
-            *credential = refreshed;
+        let mut state = self.credential.lock().await;
+        self.flush_pending_save(&mut state).await?;
+        let expired = state.credential.needs_refresh(now_epoch());
+        if !(force || expired) || state.credential.refresh_token.is_none() {
+            return Ok(state.credential.access_token.clone());
         }
-        Ok(credential.access_token.clone())
+        let previous_access = state.credential.access_token.clone();
+        let _guard = match &self.store {
+            Some(store) => Some(store.lock_refresh().await.map_err(store_error)?),
+            None => None,
+        };
+        if let Some(store) = &self.store {
+            let latest = store.load().await.map_err(store_error)?;
+            if let Some(raw) = latest {
+                let latest = ChatGptCredential::parse(&raw);
+                if !latest.access_token.is_empty() && latest != state.credential {
+                    state.credential = latest;
+                    state.dirty = false;
+                }
+            }
+            // Another process may have rotated the token while this
+            // provider held the old one; reuse the fresh replacement.
+            if state.credential.access_token != previous_access
+                && !state.credential.needs_refresh(now_epoch())
+            {
+                return Ok(state.credential.access_token.clone());
+            }
+        }
+        let expired = state.credential.needs_refresh(now_epoch());
+        if !force && !expired {
+            return Ok(state.credential.access_token.clone());
+        }
+        if state.credential.refresh_token.is_none() {
+            return Ok(state.credential.access_token.clone());
+        }
+        let refreshed = self.refresh(&state.credential).await?;
+        state.credential = refreshed;
+        state.dirty = true;
+        self.flush_pending_save(&mut state).await?;
+        Ok(state.credential.access_token.clone())
+    }
+
+    /// Saves the in-memory credential when a previous write failed.
+    async fn flush_pending_save(&self, state: &mut CredentialState) -> Result<(), ProviderError> {
+        if !state.dirty {
+            return Ok(());
+        }
+        if let Some(store) = &self.store {
+            store
+                .save(state.credential.to_json())
+                .await
+                .map_err(store_error)?;
+        }
+        state.dirty = false;
+        Ok(())
     }
 
     /// Whether a refresh token is available for a 401 retry.
     async fn can_refresh(&self) -> bool {
-        self.credential.lock().await.refresh_token.is_some()
+        self.credential
+            .lock()
+            .await
+            .credential
+            .refresh_token
+            .is_some()
     }
 
     /// Exchanges the refresh token for a fresh access token. Callers
@@ -437,6 +519,14 @@ fn shorten_error(message: &str) -> String {
     let mut shortened: String = message.chars().take(MAX_CHARS).collect();
     shortened.push_str("...");
     shortened
+}
+
+/// Maps a credential-store failure onto [`ProviderError`].
+fn store_error(err: String) -> ProviderError {
+    ProviderError::Api {
+        message: format!("ChatGPT credential store: {err}"),
+        status: None,
+    }
 }
 
 /// Maps a transport failure onto [`ProviderError`]; reqwest errors

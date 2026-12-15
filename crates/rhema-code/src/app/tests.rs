@@ -1253,6 +1253,7 @@ fn backend_debug_redacts_every_credential() {
 
     let backend = Backend::ChatGpt {
         credential: "oauth-json".into(),
+        credential_store: None,
     };
     let debug = format!("{backend:?}");
     assert!(!debug.contains("oauth-json"), "{debug}");
@@ -2499,6 +2500,134 @@ fn d_asks_then_y_forgets_the_highlighted_instance() {
         h.app.backend,
         Some(Backend::LlamaCpp { ref url, .. }) if url == "http://localhost:8080"
     ));
+}
+
+#[test]
+fn forgetting_a_chatgpt_login_revokes_its_renewable_session() {
+    let mut h = harness_with_secrets(None, None, Session::default());
+    let credential = rhema_provider_chatgpt::ChatGptCredential {
+        access_token: "access".into(),
+        refresh_token: Some("refresh".into()),
+        client_id: Some("oaiapp_1".into()),
+        issuer: Some("https://auth.openai.com".into()),
+        ..rhema_provider_chatgpt::ChatGptCredential::default()
+    };
+    h.app
+        .install_login(
+            "personal",
+            "ChatGPT",
+            &Backend::ChatGpt {
+                credential: credential.to_json(),
+                credential_store: None,
+            },
+            &[],
+            true,
+        )
+        .expect("the login installs");
+    assert!(
+        matches!(
+            &h.app.backend,
+            Some(Backend::ChatGpt {
+                credential_store: Some(_),
+                ..
+            })
+        ),
+        "the active backend writes refreshes back to its secret entry"
+    );
+    let stored = h.store.load().unwrap().effective(Some("personal"));
+    let secret_ref = stored.instances["ChatGPT"]
+        .secret_ref
+        .clone()
+        .expect("the credential lives in the secret store");
+    assert!(
+        h.secrets
+            .as_ref()
+            .unwrap()
+            .get(&secret_ref)
+            .unwrap()
+            .is_some()
+    );
+
+    crate::commands::dispatch(&mut h.app, "/login");
+    h.app.on_key(key(KeyCode::Char('d')));
+    let effects = h.app.on_key(key(KeyCode::Char('y')));
+    let Effect::RevokeChatGpt {
+        instance,
+        credential: revoked,
+    } = effects.first().expect("forgetting emits the revocation")
+    else {
+        panic!("expected a ChatGPT revocation effect, got {effects:?}");
+    };
+    assert_eq!(instance, "ChatGPT");
+    assert_eq!(revoked.refresh_token.as_deref(), Some("refresh"));
+    assert_eq!(
+        h.secrets.as_ref().unwrap().get(&secret_ref).unwrap(),
+        None,
+        "the local credential is cleared with the instance"
+    );
+    assert!(
+        h.store
+            .load()
+            .unwrap()
+            .effective(Some("personal"))
+            .instances
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_chatgpt_backend_writes_rotations_through_its_secret_entry() {
+    let secrets: Arc<dyn rhema_config::secrets::SecretStore> =
+        Arc::new(rhema_config::secrets::VolatileSecretStore::new());
+    let initial = rhema_provider_chatgpt::ChatGptCredential {
+        access_token: "access".into(),
+        refresh_token: Some("refresh".into()),
+        client_id: Some("oaiapp_1".into()),
+        ..rhema_provider_chatgpt::ChatGptCredential::default()
+    }
+    .to_json();
+    secrets.set("chatgpt-ref", &initial).unwrap();
+    let mut profile = rhema_config::Profile {
+        provider: Some("chatgpt".into()),
+        instance: Some("ChatGPT".into()),
+        ..rhema_config::Profile::default()
+    };
+    profile.upsert_instance(
+        "ChatGPT",
+        rhema_config::ProviderInstance {
+            provider: "chatgpt".into(),
+            api_key: None,
+            secret_ref: Some("chatgpt-ref".into()),
+            base_url: None,
+            api: None,
+            upstream: None,
+        },
+    );
+    let backend = Backend::from_profile_with_store(&profile, Some(&secrets))
+        .expect("the stored chatgpt login resolves");
+    let Backend::ChatGpt {
+        credential_store: Some(target),
+        ..
+    } = backend
+    else {
+        panic!("the backend carries the store target");
+    };
+    assert_eq!(
+        target.load().await.unwrap().as_deref(),
+        Some(initial.as_str())
+    );
+    let _guard = target.lock_refresh().await.expect("the refresh lock opens");
+    let rotated = rhema_provider_chatgpt::ChatGptCredential {
+        access_token: "fresh".into(),
+        refresh_token: Some("rotated".into()),
+        ..rhema_provider_chatgpt::ChatGptCredential::default()
+    }
+    .to_json();
+    target.save(rotated.clone()).await.unwrap();
+    assert_eq!(
+        secrets.get("chatgpt-ref").unwrap().as_deref(),
+        Some(rotated.as_str())
+    );
 }
 
 #[test]

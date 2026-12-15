@@ -243,7 +243,10 @@ impl App {
                             self.config.chatgpt_host_id = Some(host_id);
                             self.save_config();
                         }
-                        Backend::ChatGpt { credential: token }
+                        Backend::ChatGpt {
+                            credential: token,
+                            credential_store: None,
+                        }
                     }
                     _ => return Vec::new(),
                 };
@@ -311,6 +314,7 @@ impl App {
             | Backend::Copilot { api_key }
             | Backend::ChatGpt {
                 credential: api_key,
+                ..
             } => (Some(api_key.clone()), None, None, None),
         };
         let secrets = self.secrets.as_deref();
@@ -368,8 +372,11 @@ impl App {
             // too: a `/switch` pick from the previous backend goes.
             self.session_model = None;
             self.session_profile = Some(tab.to_owned());
-            self.backend = Some(backend.clone());
-            self.provider = Some(backend.provider());
+            let attached = backend
+                .clone()
+                .with_chatgpt_store(&self.config.effective(Some(tab)), self.secrets.as_ref());
+            self.backend = Some(attached.clone());
+            self.provider = Some(attached.provider());
         }
         // The other logins' catalogs stay: a fresh login must not blank
         // the picker down to one provider. The instance's own slice
@@ -918,20 +925,21 @@ impl App {
                 model: id.to_owned(),
             });
         }
-        let mut backend = match Backend::from_profile(&self.effective(), self.secret_store()) {
-            Some(backend) => backend,
-            None => {
-                // A session-only pick that cannot resolve leaves no
-                // override behind: effective() keeps the stored model,
-                // which is what the untouched agent still runs.
-                if !persist {
-                    self.session_model = None;
+        let mut backend =
+            match Backend::from_profile_with_store(&self.effective(), self.secrets.as_ref()) {
+                Some(backend) => backend,
+                None => {
+                    // A session-only pick that cannot resolve leaves no
+                    // override behind: effective() keeps the stored model,
+                    // which is what the untouched agent still runs.
+                    if !persist {
+                        self.session_model = None;
+                    }
+                    return Err(format!(
+                        "no usable credentials for {provider}; /login first"
+                    ));
                 }
-                return Err(format!(
-                    "no usable credentials for {provider}; /login first"
-                ));
-            }
-        };
+            };
         // A model pick stays one conversation: Console keeps seeing the
         // same OpenCode session id.
         if let Some(previous) = &self.backend {

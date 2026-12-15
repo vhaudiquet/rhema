@@ -34,8 +34,8 @@ mod file;
 pub use file::EncryptedFileSecretStore;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The reference frontend's old OS keyring service name: the namespace
@@ -91,6 +91,15 @@ pub trait SecretStore: Send + Sync {
     /// default serves them.
     fn reachable(&self) -> bool {
         true
+    }
+
+    /// An exclusive guard for a credential refresh that spans network
+    /// calls. Two processes refreshing the same rotating credential
+    /// must not race, so the file store locks a dedicated file and
+    /// holds the guard until the caller drops it. The default serves
+    /// stores that cannot fail or run in one process.
+    fn lock_credentials(&self) -> Result<Box<dyn Send>, SecretError> {
+        Ok(Box::new(()))
     }
 }
 
@@ -211,7 +220,12 @@ fn keyring_import_allowed(force: Option<&str>, remote: bool) -> bool {
 
 /// The in-process store: a plain map, for tests and nothing else.
 #[derive(Debug, Default)]
-pub struct VolatileSecretStore(Mutex<BTreeMap<String, String>>);
+pub struct VolatileSecretStore {
+    /// The stored values.
+    entries: Mutex<BTreeMap<String, String>>,
+    /// The credential refresh lock, held through an async refresh.
+    refresh: Arc<Exclusive>,
+}
 
 impl VolatileSecretStore {
     /// An empty store.
@@ -222,11 +236,16 @@ impl VolatileSecretStore {
 
 impl SecretStore for VolatileSecretStore {
     fn get(&self, id: &str) -> Result<Option<String>, SecretError> {
-        Ok(self.0.lock().expect("volatile store").get(id).cloned())
+        Ok(self
+            .entries
+            .lock()
+            .expect("volatile store")
+            .get(id)
+            .cloned())
     }
 
     fn set(&self, id: &str, value: &str) -> Result<(), SecretError> {
-        self.0
+        self.entries
             .lock()
             .expect("volatile store")
             .insert(id.to_owned(), value.to_owned());
@@ -234,7 +253,48 @@ impl SecretStore for VolatileSecretStore {
     }
 
     fn delete(&self, id: &str) -> Result<bool, SecretError> {
-        Ok(self.0.lock().expect("volatile store").remove(id).is_some())
+        Ok(self
+            .entries
+            .lock()
+            .expect("volatile store")
+            .remove(id)
+            .is_some())
+    }
+
+    fn lock_credentials(&self) -> Result<Box<dyn Send>, SecretError> {
+        Ok(self.refresh.lock())
+    }
+}
+
+/// A process-local exclusive lock whose guard is `Send` and can be
+/// held across awaits.
+#[derive(Debug, Default)]
+struct Exclusive {
+    /// Whether the lock is held.
+    held: Mutex<bool>,
+    /// Wakes waiters when the guard drops.
+    released: std::sync::Condvar,
+}
+
+impl Exclusive {
+    /// Waits until the lock is free and returns its guard.
+    fn lock(self: &Arc<Self>) -> Box<dyn Send> {
+        let mut held = self.held.lock().expect("volatile refresh lock");
+        while *held {
+            held = self.released.wait(held).expect("volatile refresh lock");
+        }
+        *held = true;
+        Box::new(ExclusiveGuard(Arc::clone(self)))
+    }
+}
+
+/// Releases [`Exclusive`] when dropped.
+struct ExclusiveGuard(Arc<Exclusive>);
+
+impl Drop for ExclusiveGuard {
+    fn drop(&mut self) {
+        *self.0.held.lock().expect("volatile refresh lock") = false;
+        self.0.released.notify_one();
     }
 }
 

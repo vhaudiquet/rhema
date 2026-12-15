@@ -272,7 +272,8 @@ impl App {
             Some(agent) => agent.session().clone(),
             None => self.session.clone(),
         };
-        let Some(mut backend) = Backend::from_profile(&effective, self.secret_store()) else {
+        let Some(mut backend) = Backend::from_profile_with_store(&effective, self.secrets.as_ref())
+        else {
             // Never recorded: startup re-validates usability, so the
             // memory naming a keyless profile would only fall through.
             // The agent drops with the provider: a turn here would run
@@ -483,7 +484,7 @@ impl App {
         self.session_model = None;
         let effective = self.config.effective(Some(name));
         self.options.thinking = effective.thinking_effort();
-        self.backend = Backend::from_profile(&effective, self.secret_store());
+        self.backend = Backend::from_profile_with_store(&effective, self.secrets.as_ref());
         self.provider = self.backend.as_ref().map(Backend::provider);
         self.agent = None;
         self.models.clear();
@@ -797,7 +798,8 @@ impl App {
         }
         let effective = self.config.effective(Some(&tab));
         self.options.thinking = effective.thinking_effort();
-        let Some(mut backend) = Backend::from_profile(&effective, self.secret_store()) else {
+        let Some(mut backend) = Backend::from_profile_with_store(&effective, self.secrets.as_ref())
+        else {
             self.error = Some(format!(
                 "no usable credentials for {}, /login first",
                 instance.provider
@@ -860,6 +862,20 @@ impl App {
         }) else {
             return Vec::new();
         };
+        // Forgetting a ChatGPT login also revokes its renewable session.
+        // Read the credential while the entry still exists; a bare
+        // access token has no renewable session to revoke.
+        let chatgpt_credential = {
+            let secrets = self.secret_store();
+            self.config.profiles.get(&tab).and_then(|profile| {
+                let instance = profile.instances.get(&name)?;
+                (instance.provider == "chatgpt")
+                    .then(|| profile.stored_instance_key(instance, secrets))
+                    .flatten()
+                    .map(|raw| rhema_provider_chatgpt::ChatGptCredential::parse(&raw))
+                    .filter(|credential| credential.refresh_token.is_some())
+            })
+        };
         // The secret-store entry goes with the instance: a removed login
         // must not leave its key in the chain. Best effort, a store
         // that refuses leaves the entry; it holds no live reference.
@@ -887,17 +903,21 @@ impl App {
                 ));
             }
         }
+        let revoke_effect = chatgpt_credential.map(|credential| Effect::RevokeChatGpt {
+            instance: name.clone(),
+            credential,
+        });
         if !self.save_config() {
-            return Vec::new();
+            return revoke_effect.into_iter().collect();
         }
-        let mut effects = Vec::new();
+        let mut effects: Vec<Effect> = revoke_effect.into_iter().collect();
         if self.session_profile.as_deref() == Some(tab.as_str()) {
             // Removing a login may move the session off the provider a
             // `/switch` pick named; the stored model is the profile's
             // again, whatever remains.
             self.session_model = None;
             let effective = self.config.effective(Some(&tab));
-            match Backend::from_profile(&effective, self.secret_store()) {
+            match Backend::from_profile_with_store(&effective, self.secrets.as_ref()) {
                 Some(mut backend) => {
                     if let Some(previous) = &self.backend {
                         backend.keep_session(previous);

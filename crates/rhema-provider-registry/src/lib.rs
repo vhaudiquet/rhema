@@ -25,7 +25,7 @@ use std::sync::Arc;
 use rhema_core::ModelProvider;
 use rhema_provider::ModelListing;
 use rhema_provider_anthropic::AnthropicProvider;
-use rhema_provider_chatgpt::ChatGptProvider;
+use rhema_provider_chatgpt::{ChatGptCredentialStore, ChatGptProvider};
 use rhema_provider_copilot::CopilotProvider;
 use rhema_provider_google::GoogleProvider;
 use rhema_provider_llama_cpp::LlamaCppProvider;
@@ -222,6 +222,21 @@ pub fn build(
         _ => return Err(BuildError::Unknown(name.to_owned())),
     };
     Ok(with_facts(name, built))
+}
+
+/// Builds the ChatGPT adapters with protected credential storage
+/// attached, so refreshed rotating tokens are written back. The caller
+/// passes the store the instance's `secret_ref` names; a credential
+/// kept outside the store has no store to receive its rotations.
+pub fn build_chatgpt(
+    api_key: &str,
+    credential_store: Option<Arc<dyn ChatGptCredentialStore>>,
+) -> Built {
+    let mut provider = ChatGptProvider::new(api_key);
+    if let Some(store) = credential_store {
+        provider = provider.with_credential_store(store);
+    }
+    with_facts("chatgpt", assembled(provider))
 }
 
 /// Installs the model-facts decorator over the adapter's listing:

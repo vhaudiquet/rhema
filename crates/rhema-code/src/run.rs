@@ -43,8 +43,8 @@ use crate::sessions;
 use crate::status::{self, Status, Tracker, first_line};
 use crate::store::{ConfigStore, DiskStore};
 use crate::turn::{
-    spawn_clipboard_grab, spawn_model_fetch, spawn_session_listing, spawn_session_resume,
-    spawn_turn, spawn_update_check, spawn_update_install, spawn_usage_fetch,
+    spawn_chatgpt_revocation, spawn_clipboard_grab, spawn_model_fetch, spawn_session_listing,
+    spawn_session_resume, spawn_turn, spawn_update_check, spawn_update_install, spawn_usage_fetch,
 };
 use crate::{events::UiEvent, ui};
 
@@ -360,8 +360,8 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
     // configured (or a spelling no provider answers to) leaves the
     // backend unresolved: the login screen opens, nothing defaults.
     let backend =
-        ProviderChoice::from_stored(effective.provider_name().as_deref()).and_then(
-            |provider_choice| match provider_choice {
+        ProviderChoice::from_stored(effective.provider_name().as_deref())
+            .and_then(|provider_choice| match provider_choice {
                 ProviderChoice::Google => effective
                     .api_key("google", Some(&*secrets))
                     .map(|api_key| Backend::Google { api_key }),
@@ -421,9 +421,14 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                 ProviderChoice::Copilot => effective
                     .api_key("copilot", Some(&*secrets))
                     .map(|api_key| Backend::Copilot { api_key }),
-                ProviderChoice::ChatGpt => effective
-                    .api_key("chatgpt", Some(&*secrets))
-                    .map(|credential| Backend::ChatGpt { credential }),
+                ProviderChoice::ChatGpt => {
+                    effective
+                        .api_key("chatgpt", Some(&*secrets))
+                        .map(|credential| Backend::ChatGpt {
+                            credential,
+                            credential_store: None,
+                        })
+                }
                 ProviderChoice::Mistral => {
                     effective
                         .api_key("mistral", Some(&*secrets))
@@ -442,8 +447,8 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                             .instance_for_provider("mistral-vibe")
                             .and_then(|(_, instance)| effective.instance_url(instance)),
                     }),
-            },
-        );
+            })
+            .map(|backend| backend.with_chatgpt_store(&effective, Some(&secrets)));
     // A resume named by `--resume` is a path the user typed: a missing
     // file is a mistake worth reporting. A resume named by the terminal
     // comes from `--resume-or-new`, and its file may be gone by design
@@ -1219,7 +1224,10 @@ fn dispatch(
                         backend: backend.clone(),
                     }]
                 }
-                _ => Backend::candidates_from_profile(&app.effective(), app.secret_store()),
+                _ => Backend::candidates_from_profile_with_store(
+                    &app.effective(),
+                    app.secrets.as_ref(),
+                ),
             };
             if backends.is_empty() {
                 return;
@@ -1320,6 +1328,12 @@ fn dispatch(
             // channel; the strip names the interruption until the next
             // tool call takes over.
             status.note_prompt(&text);
+        }
+        Effect::RevokeChatGpt {
+            instance,
+            credential,
+        } => {
+            spawn_chatgpt_revocation(instance, credential, tx.clone());
         }
         Effect::StartLoginFlow => {
             let provider = match &app.screen {

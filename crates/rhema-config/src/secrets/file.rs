@@ -278,6 +278,19 @@ impl EncryptedFileSecretStore {
             .unwrap_or("secrets.age");
         self.ciphertext.with_file_name(format!(".{name}.lock"))
     }
+
+    /// The refresh lock is separate from the write lock: a refresh
+    /// holds it across the network exchange, then writes the rotated
+    /// credential through the ordinary store lock.
+    fn refresh_lock_path(&self) -> PathBuf {
+        let name = self
+            .ciphertext
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("secrets.age");
+        self.ciphertext
+            .with_file_name(format!(".{name}.refresh.lock"))
+    }
 }
 
 impl SecretStore for EncryptedFileSecretStore {
@@ -308,6 +321,28 @@ impl SecretStore for EncryptedFileSecretStore {
         }
         self.persist(&loaded)?;
         Ok(true)
+    }
+
+    fn lock_credentials(&self) -> Result<Box<dyn Send>, SecretError> {
+        let path = self.refresh_lock_path();
+        if let Some(parent) = path.parent() {
+            private_dir(parent)
+                .map_err(|err| backend("cannot create the config directory", err))?;
+        }
+        let file = match private_create(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .map_err(|err| backend("cannot open the credential refresh lock", err))?
+            }
+            Err(err) => return Err(backend("cannot create the credential refresh lock", err)),
+        };
+        file.lock()
+            .map_err(|err| backend("cannot lock the credential refresh", err))?;
+        Ok(Box::new(file))
     }
 
     fn reachable(&self) -> bool {
@@ -400,6 +435,27 @@ mod tests {
             second.get("ref-1").unwrap().as_deref(),
             Some("sk-live-secret")
         );
+    }
+
+    #[test]
+    fn the_credential_refresh_lock_is_exclusive_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(store(&dir));
+        let held = store.lock_credentials().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let contender = std::sync::Arc::clone(&store);
+        let handle = std::thread::spawn(move || {
+            let _guard = contender.lock_credentials().unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "a second holder waits while the first holds the lock"
+        );
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("dropping the guard releases the next holder");
+        handle.join().unwrap();
     }
 
     #[test]
