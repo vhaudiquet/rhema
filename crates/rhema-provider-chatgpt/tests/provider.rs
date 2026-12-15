@@ -78,12 +78,13 @@ async fn a_turn_streams_through_the_sse_decoder_with_the_bearer() {
         .mount(&server)
         .await;
 
-    let request = rhema_core::ModelRequest {
+    let mut request = rhema_core::ModelRequest {
         system: Some("be terse".into()),
         messages: vec![Message::text(Role::User, "say hello")],
         tools: vec![],
         params: ChatParams::new("gpt-5.1-codex"),
     };
+    request.params.session_id = Some("20261120120000-00".into());
     let mut sink = Collector(vec![]);
     let output = provider(&server.uri(), credential("access", None, 4_102_444_800))
         .complete(request, &mut sink)
@@ -104,16 +105,53 @@ async fn a_turn_streams_through_the_sse_decoder_with_the_bearer() {
     );
     server.verify().await;
 
-    // The conversation's prompt-cache key rides the body, stable for
-    // the provider's lifetime.
+    // The conversation's own id rides as the prompt-cache key, so a
+    // resumed conversation keeps the same cache routing.
     let requests = server.received_requests().await.expect("requests recorded");
     assert_eq!(requests.len(), 1);
     let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
-    assert!(
-        body["prompt_cache_key"]
-            .as_str()
-            .is_some_and(|key| !key.is_empty()),
-        "{body}"
+    assert_eq!(body["prompt_cache_key"], "20261120120000-00", "{body}");
+}
+
+#[tokio::test]
+async fn modern_models_send_developer_instructions_and_cache_controls() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse_body()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let request = rhema_core::ModelRequest {
+        system: Some("be terse".into()),
+        messages: vec![Message::text(Role::User, "say hello")],
+        tools: vec![],
+        params: ChatParams::new("gpt-6.3-astra"),
+    };
+    let mut sink = Collector(vec![]);
+    provider(&server.uri(), credential("access", None, 4_102_444_800))
+        .complete(request, &mut sink)
+        .await
+        .expect("the stream completes");
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert!(body.get("instructions").is_none(), "{body}");
+    assert!(body.get("prompt_cache_key").is_none(), "{body}");
+    assert_eq!(
+        body["prompt_cache_options"],
+        serde_json::json!({"mode": "implicit"})
+    );
+    assert_eq!(body["input"][0]["role"], "developer");
+    assert_eq!(
+        body["input"][0]["content"][0]["prompt_cache_breakpoint"],
+        serde_json::json!({"mode": "explicit"})
     );
 }
 

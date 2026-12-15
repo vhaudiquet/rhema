@@ -6,11 +6,19 @@
 //! (`https://api.openai.com/v1/responses`) under Sign in with ChatGPT.
 //! Mapping constraints:
 //!
-//! - The system prompt is the request's `instructions` string:
-//!   `ModelRequest::normalized` folds `ModelRequest::system` and every
-//!   `Role::System` message into one string, which lands there joined by
-//!   a blank line. The Responses input array has no system role this
-//!   adapter needs to spell separately.
+//! - The system prompt is a `developer` message at the start of
+//!   `input`: `ModelRequest::normalized` folds `ModelRequest::system`
+//!   and every `Role::System` message into one string, which lands
+//!   there joined by a blank line. Top-level `instructions` is not
+//!   sent: on GPT-6.2 and later the backend appends it after `input`
+//!   and bills it uncached on every request, while a developer message
+//!   sits inside the cacheable prefix.
+//! - From GPT-5.6 onward the request asks for implicit prompt caching
+//!   (`prompt_cache_options.mode = "implicit"`) and marks the
+//!   developer message's `input_text` block with an explicit
+//!   `prompt_cache_breakpoint`, so the reusable instructions (and the
+//!   tools before them) are written to the cache. Earlier models get
+//!   neither field.
 //! - `ChatParams::top_p`, `ChatParams::stop`, and
 //!   `ChatParams::max_tokens` have no field this flow accepts and are
 //!   ignored: SIWC rejects `max_output_tokens`, `temperature`, `top_p`,
@@ -86,10 +94,10 @@ use serde_json::{Value, json};
 
 /// Builds the Responses API body for one turn.
 pub fn request_body(req: &ModelRequest) -> ResponsesRequest {
+    let cache_controls = supports_prompt_cache_controls(&req.params.model);
     ResponsesRequest {
         model: req.params.model.clone(),
-        instructions: instructions(req),
-        input: input_items(req),
+        input: input_items(req, cache_controls),
         tools: tools(req),
         tool_choice: "auto",
         parallel_tool_calls: true,
@@ -101,7 +109,22 @@ pub fn request_body(req: &ModelRequest) -> ResponsesRequest {
         // server, so a conversation's prefix stays warm. Absent, the
         // backend routes on its own prompt identity.
         prompt_cache_key: req.params.session_id.clone(),
+        prompt_cache_options: cache_controls.then_some(PromptCacheOptions { mode: "implicit" }),
     }
+}
+
+/// Whether the model accepts the GPT-5.6-and-later prompt cache
+/// controls. Parses the leading `gpt-<major>.<minor>` version; other
+/// model families stay on the implicit defaults.
+fn supports_prompt_cache_controls(model: &str) -> bool {
+    let Some(rest) = model.strip_prefix("gpt-") else {
+        return false;
+    };
+    let version = rest.split('-').next().unwrap_or(rest);
+    let mut parts = version.split('.');
+    let major: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    major > 5 || (major == 5 && minor >= 6)
 }
 
 /// The request the ChatGPT backend answers.
@@ -109,10 +132,8 @@ pub fn request_body(req: &ModelRequest) -> ResponsesRequest {
 pub struct ResponsesRequest {
     /// Model slug.
     pub model: String,
-    /// The system prompt, when there is one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
-    /// Conversation items in order.
+    /// Conversation items in order, starting with the developer
+    /// message when there is a system prompt.
     pub input: Vec<Value>,
     /// Function tools, when the turn offers any.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,6 +153,17 @@ pub struct ResponsesRequest {
     /// caller has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// Prompt cache mode, sent on GPT-5.6 and later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_options: Option<PromptCacheOptions>,
+}
+
+/// The Responses `prompt_cache_options` object.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptCacheOptions {
+    /// `implicit` keeps the backend's implicit breakpoint and also
+    /// honors the explicit one on the developer message.
+    pub mode: &'static str,
 }
 
 /// The Responses `reasoning` object.
@@ -144,7 +176,7 @@ pub struct Reasoning {
 }
 
 /// The system prompt, folded from the request and every system message.
-fn instructions(req: &ModelRequest) -> Option<String> {
+fn system_prompt(req: &ModelRequest) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(system) = req.system.as_deref().filter(|text| !text.trim().is_empty()) {
         parts.push(system.to_owned());
@@ -162,12 +194,24 @@ fn instructions(req: &ModelRequest) -> Option<String> {
     (!joined.trim().is_empty()).then_some(joined)
 }
 
-/// The conversation's input items, in order.
-fn input_items(req: &ModelRequest) -> Vec<Value> {
+/// The conversation's input items, in order, led by the developer
+/// message carrying the system prompt.
+fn input_items(req: &ModelRequest, cache_controls: bool) -> Vec<Value> {
     let mut items = Vec::new();
+    if let Some(text) = system_prompt(req) {
+        let mut block = json!({"type": "input_text", "text": text});
+        if cache_controls {
+            block["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
+        }
+        items.push(json!({
+            "type": "message",
+            "role": "developer",
+            "content": [block],
+        }));
+    }
     for message in &req.messages {
         match message.role {
-            // Folded into `instructions`.
+            // Folded into the developer message.
             Role::System => {}
             Role::User => {
                 let parts = user_parts(message);
@@ -978,22 +1022,32 @@ mod tests {
     }
 
     #[test]
-    fn the_system_prompt_and_user_turn_map_to_instructions_and_items() {
+    fn the_system_prompt_is_a_developer_message_before_the_user_turn() {
         let body = request_body(&request());
-        assert_eq!(body.instructions.as_deref(), Some("be terse"));
         assert_eq!(body.model, "gpt-5.1-codex");
         assert_eq!(
             body.input,
-            vec![json!({
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": "say hello"}],
-            })]
+            vec![
+                json!({
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": "be terse"}],
+                }),
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "say hello"}],
+                }),
+            ]
         );
         assert!(body.tools.is_none());
         assert!(body.reasoning.is_none());
         // No conversation key named, nothing sent.
         assert!(body.prompt_cache_key.is_none());
+        // Earlier models get no GPT-5.6 cache control fields.
+        assert!(body.prompt_cache_options.is_none());
+        let wire = serde_json::to_value(&body).unwrap();
+        assert!(wire.get("instructions").is_none(), "{wire}");
     }
 
     #[test]
@@ -1005,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn system_messages_fold_into_instructions() {
+    fn system_messages_fold_into_the_developer_message() {
         let mut req = request();
         req.messages = vec![
             Message::text(Role::System, "rule one"),
@@ -1014,12 +1068,56 @@ mod tests {
         ];
         let req = req.normalized();
         let body = request_body(&req);
+        assert_eq!(body.input[0]["role"], "developer");
         assert_eq!(
-            body.instructions.as_deref(),
-            Some("be terse\n\nrule one\n\nrule two")
+            body.input[0]["content"][0]["text"],
+            "be terse\n\nrule one\n\nrule two"
         );
-        // Only the user turn remains in input.
-        assert_eq!(body.input.len(), 1);
+        // Only the user turn follows the developer message.
+        assert_eq!(body.input.len(), 2);
+        assert_eq!(body.input[1]["role"], "user");
+    }
+
+    #[test]
+    fn modern_models_mark_the_developer_message_as_a_cache_breakpoint() {
+        let mut req = request();
+        req.params.model = "gpt-6.3-astra".into();
+        let body = request_body(&req);
+        assert_eq!(
+            body.prompt_cache_options
+                .as_ref()
+                .map(|options| options.mode),
+            Some("implicit")
+        );
+        assert_eq!(
+            body.input[0],
+            json!({
+                "type": "message",
+                "role": "developer",
+                "content": [{
+                    "type": "input_text",
+                    "text": "be terse",
+                    "prompt_cache_breakpoint": {"mode": "explicit"},
+                }],
+            })
+        );
+        let wire = serde_json::to_value(&body).unwrap();
+        assert_eq!(wire["prompt_cache_options"], json!({"mode": "implicit"}));
+        assert_eq!(
+            wire["input"][0]["content"][0]["prompt_cache_breakpoint"],
+            json!({"mode": "explicit"})
+        );
+        assert!(wire.get("instructions").is_none(), "{wire}");
+    }
+
+    #[test]
+    fn prompt_cache_controls_start_at_gpt_5_6() {
+        assert!(!supports_prompt_cache_controls("gpt-5.1-codex"));
+        assert!(!supports_prompt_cache_controls("gpt-5.5"));
+        assert!(supports_prompt_cache_controls("gpt-5.6"));
+        assert!(supports_prompt_cache_controls("gpt-6"));
+        assert!(supports_prompt_cache_controls("gpt-6.3-astra"));
+        assert!(!supports_prompt_cache_controls("o3"));
     }
 
     #[test]
@@ -1047,14 +1145,15 @@ mod tests {
             },
         ];
         let body = request_body(&req);
+        assert_eq!(body.input[0]["role"], "developer");
         assert_eq!(
-            body.input[0]["content"][1],
+            body.input[1]["content"][1],
             json!({"type": "input_image", "image_url": "data:image/png;base64,aGk="})
         );
-        assert_eq!(body.input[1]["type"], "function_call_output");
-        assert_eq!(body.input[1]["call_id"], "call_1");
-        assert_eq!(body.input[1]["output"][0]["type"], "input_text");
-        assert_eq!(body.input[1]["output"][1]["type"], "input_image");
+        assert_eq!(body.input[2]["type"], "function_call_output");
+        assert_eq!(body.input[2]["call_id"], "call_1");
+        assert_eq!(body.input[2]["output"][0]["type"], "input_text");
+        assert_eq!(body.input[2]["output"][1]["type"], "input_image");
     }
 
     #[test]
@@ -1074,11 +1173,12 @@ mod tests {
             ],
         }];
         let body = request_body(&req);
-        assert_eq!(body.input[0]["content"][0]["type"], "output_text");
-        assert_eq!(body.input[1]["type"], "function_call");
-        assert_eq!(body.input[1]["call_id"], "call_9");
-        assert_eq!(body.input[1]["name"], "bash");
-        assert_eq!(body.input[1]["arguments"], r#"{"cmd":"ls"}"#);
+        assert_eq!(body.input[0]["role"], "developer");
+        assert_eq!(body.input[1]["content"][0]["type"], "output_text");
+        assert_eq!(body.input[2]["type"], "function_call");
+        assert_eq!(body.input[2]["call_id"], "call_9");
+        assert_eq!(body.input[2]["name"], "bash");
+        assert_eq!(body.input[2]["arguments"], r#"{"cmd":"ls"}"#);
     }
 
     #[test]

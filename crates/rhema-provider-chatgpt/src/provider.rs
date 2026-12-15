@@ -58,9 +58,6 @@ pub struct ChatGptProvider {
     http: reqwest::Client,
     api_base: String,
     token_url: String,
-    /// Stable for the provider's lifetime: one conversation's turns
-    /// share a prompt cache.
-    prompt_cache_key: String,
 }
 
 /// The live credential and whether the store still needs its latest
@@ -80,7 +77,6 @@ impl std::fmt::Debug for ChatGptProvider {
             .field("http", &self.http)
             .field("api_base", &self.api_base)
             .field("token_url", &self.token_url)
-            .field("prompt_cache_key", &self.prompt_cache_key)
             .finish()
     }
 }
@@ -98,7 +94,6 @@ impl ChatGptProvider {
             http: http_client(),
             api_base: DEFAULT_API_BASE.to_owned(),
             token_url: DEFAULT_TOKEN_URL.to_owned(),
-            prompt_cache_key: crate::login::random_token(),
         }
     }
 
@@ -405,8 +400,7 @@ impl ModelProvider for ChatGptProvider {
         sink: &mut dyn EventSink,
     ) -> Result<ModelOutput, ProviderError> {
         let req = req.normalized();
-        let mut body = request_body(&req);
-        body.prompt_cache_key = Some(self.prompt_cache_key.clone());
+        let body = request_body(&req);
         let access = self.token(false).await?;
         let mut response = self.post(&access, &body).await?;
 
