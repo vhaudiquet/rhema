@@ -737,55 +737,32 @@ fn settings_esc_backs_out_and_ctrl_combos_stay_with_the_app() {
     );
 }
 
-/// A Subagents page with the built-in and one workspace definition.
+/// A Subagents page: the cap row and the default-model row.
 fn subagents_screen() -> SettingsScreen {
     let mut settings = settings_screen();
     settings.section = SettingsSection::Subagents;
-    settings.subagents = vec![
-        SubagentRow {
-            enabled: true,
-            name: "general-purpose".into(),
-            description: "the built-in delegation".into(),
-            model: None,
-            max_steps: None,
-            source: SubagentSource::Builtin,
-            path: None,
-        },
-        SubagentRow {
-            enabled: true,
-            name: "reviewer".into(),
-            description: "reviews diffs".into(),
-            model: Some("zai/glm".into()),
-            max_steps: Some(12),
-            source: SubagentSource::Workspace,
-            path: Some(PathBuf::from("/w/.rhema/subagents/reviewer/SUBAGENT.md")),
-        },
-    ];
     settings
 }
 
 #[test]
-fn settings_subagent_rows_move_and_enter_edits() {
+fn settings_subagent_rows_move_and_enter_opens_the_model_picker() {
     let mut settings = subagents_screen();
-    // The cap row leads: row zero, two definitions after it.
+    // The cap row leads: row zero, the default-model row follows.
     assert!(settings.on_subagent_cap());
-    settings.handle_key(key(KeyCode::Down));
-    assert_eq!(settings.row, 1);
-    settings.handle_key(key(KeyCode::Down));
-    assert_eq!(settings.row, 2);
-    settings.handle_key(key(KeyCode::Down));
-    assert_eq!(settings.row, 0, "down wraps past the last row");
-    // Enter and `e` both edit the selected definition, never the cap.
-    settings.handle_key(key(KeyCode::Down));
+    assert!(!settings.on_subagent_model());
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
-        SettingsAction::EditSubagent
+        SettingsAction::None
     );
     settings.handle_key(key(KeyCode::Down));
+    assert_eq!(settings.row, 1);
+    assert!(settings.on_subagent_model());
     assert_eq!(
-        settings.handle_key(key(KeyCode::Char('e'))),
-        SettingsAction::EditSubagent
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::OpenSubagentModelPicker
     );
+    settings.handle_key(key(KeyCode::Down));
+    assert_eq!(settings.row, 0, "down wraps past the last row");
 }
 
 #[test]
@@ -815,7 +792,7 @@ fn the_cap_row_takes_the_arrows_and_the_digits() {
     // A configured value is the one the row draws.
     settings.subagent_jobs = Some(11);
     assert_eq!(settings.subagent_jobs(), 11);
-    // Off the cap row the keys are free: a definition row has no cap.
+    // Off the cap row the keys are free.
     settings.handle_key(key(KeyCode::Down));
     assert_eq!(
         settings.handle_key(key(KeyCode::Char('+'))),
@@ -825,62 +802,38 @@ fn the_cap_row_takes_the_arrows_and_the_digits() {
         settings.handle_key(key(KeyCode::Char('7'))),
         SettingsAction::None
     );
-    // The cap row never offers the editor.
-    settings.row = 0;
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Enter)),
-        SettingsAction::None
-    );
 }
 
 #[test]
-fn settings_subagent_rows_move_and_space_toggles_while_enter_edits() {
+fn the_default_model_picker_routes_choose_and_esc() {
     let mut settings = subagents_screen();
-    // Space flips the row's state into an action; enter stays the edit,
-    // and `e` with it, the toggle never steals the editor's keys. The
-    // cap row leads and answers space with nothing.
+    settings.subagent_model_picking = true;
+    settings.model_picker = ModelPicker::new(catalog(
+        "google",
+        vec![model("gemini-3.8-flash", "Gemini 3.8 Flash", true)],
+    ))
+    .with_none_label("Same as the session model");
+    // The leading none row.
     assert_eq!(
-        settings.handle_key(key(KeyCode::Char(' '))),
-        SettingsAction::None
-    );
-    settings.handle_key(key(KeyCode::Down));
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Char(' '))),
-        SettingsAction::ToggleSubagent
+        settings
+            .model_picker
+            .selected_row()
+            .map(|row| row.is_none()),
+        Some(true)
     );
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
-        SettingsAction::EditSubagent
-    );
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Char('e'))),
-        SettingsAction::EditSubagent
-    );
-    // The toggle only arms on a subagent row: the MCP page's space arm
-    // is another section's, and the empty page has nothing to act on.
-    let mut settings = settings_screen();
-    settings.section = SettingsSection::Subagents;
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Char(' '))),
-        SettingsAction::None
-    );
-}
-
-#[test]
-fn the_empty_subagents_page_has_nothing_to_act_on() {
-    let mut settings = settings_screen();
-    settings.section = SettingsSection::Subagents;
-    assert_eq!(settings.selected_subagent(), None);
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Enter)),
-        SettingsAction::None
-    );
-    assert_eq!(
-        settings.handle_key(key(KeyCode::Char('e'))),
-        SettingsAction::None
+        SettingsAction::ChooseSubagentModelSame
     );
     settings.handle_key(key(KeyCode::Down));
-    assert_eq!(settings.row, 0, "the arrows have nothing to move through");
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Enter)),
+        SettingsAction::ChooseSubagentModel
+    );
+    assert_eq!(
+        settings.handle_key(key(KeyCode::Esc)),
+        SettingsAction::CloseSubagentModelPicker
+    );
 }
 
 #[test]

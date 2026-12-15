@@ -113,7 +113,10 @@ fn render_rows(
         .zip(picker.catalog().iter().map(|entry| &entry.model))
         .collect();
     let titled = !cards.is_empty();
-    let columns = Columns::of(&cards, current, icons, text_width);
+    let mut columns = Columns::of(&cards, current, icons, text_width);
+    if let Some(label) = &picker.none_label {
+        columns.model = columns.model.max(label.width());
+    }
     // A titled header sits over the catalog rows, aligned with them: a
     // number with no name reads as noise. A row of air under it keeps
     // the titles from reading as the first row's. A pinned row alone has
@@ -400,6 +403,10 @@ fn row_line(
     icons: &crate::icons::Icons,
     theme: &Theme,
 ) -> Line<'static> {
+    if let PickerRow::None(label) = row {
+        let line = Line::from(Span::raw(label.to_owned()).bold());
+        return truncate_line(line, columns.model + columns.fixed());
+    }
     let namespace = row.namespace();
     let Some(model) = row.card() else {
         // The profile's own model, offered when the catalog names none.

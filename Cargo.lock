@@ -5046,7 +5046,6 @@ dependencies = [
  "rhema-submissions",
  "rhema-transcript",
  "serde",
- "serde-saphyr",
  "serde_json",
  "tempfile",
  "tokio",

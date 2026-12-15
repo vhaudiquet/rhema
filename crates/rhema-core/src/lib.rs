@@ -65,4 +65,4 @@ pub use tool::{
     ToolStatus,
 };
 pub use vision::{ImageMask, mask_images};
-pub use workspace::{rhema_dir, runs_dir, subagents_dir};
+pub use workspace::{rhema_dir, runs_dir};

@@ -10,13 +10,6 @@ fn arm(registry: &Registry, id: &str) {
     registry.arm_restart(
         id,
         JobRerun {
-            def: crate::def::SubagentDef {
-                name: "scout".into(),
-                description: "explores".into(),
-                model: None,
-                max_steps: None,
-                body: "Explore.".into(),
-            },
             prompt: "go".into(),
             parent_run: "turn-1".into(),
             model: None,
@@ -41,13 +34,6 @@ fn arm_child(registry: &Registry, id: &str, child: &str) {
     registry.arm_restart(
         id,
         JobRerun {
-            def: crate::def::SubagentDef {
-                name: "scout".into(),
-                description: "explores".into(),
-                model: None,
-                max_steps: None,
-                body: "Explore.".into(),
-            },
             prompt: "go".into(),
             parent_run: "turn-1".into(),
             model: None,

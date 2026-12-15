@@ -1221,6 +1221,44 @@ fn a_cross_provider_backend_keeps_the_stored_route() {
 }
 
 #[test]
+fn subagent_providers_resolve_normalized_instance_names() {
+    let mut profile = keyed_profile("anthropic", "k-a");
+    profile.upsert_instance(
+        "OpenCode Go",
+        rhema_config::ProviderInstance {
+            provider: "opencode".into(),
+            api_key: Some("k-o".into()),
+            secret_ref: None,
+            base_url: Some("https://opencode.ai/zen/go/v1".into()),
+            api: None,
+            upstream: None,
+        },
+    );
+    let providers = crate::app::subagent_providers(&profile, None);
+    assert!(
+        providers.namespaces().contains(&"opencode-go".to_owned()),
+        "the instance namespace is taught: {:?}",
+        providers.namespaces()
+    );
+    assert!(
+        providers.resolve("opencode-go").is_some(),
+        "the normalized instance name resolves to its backend"
+    );
+    assert!(providers.resolve("opencode-go-backup").is_none());
+    // The instance's stored route travels with the resolved backend.
+    let backend =
+        Backend::from_instance_named_with_store("OpenCode Go", &profile, None).expect("instance");
+    assert!(
+        matches!(
+            backend,
+            Backend::OpenCode { ref base_url, .. }
+                if base_url.as_deref() == Some("https://opencode.ai/zen/go/v1")
+        ),
+        "the default subagent model rides the instance route"
+    );
+}
+
+#[test]
 fn an_openrouter_profile_keeps_its_stored_upstream_routing() {
     let mut profile = keyed_profile("openrouter", "k-or");
     let routing = rhema_config::UpstreamRouting {
@@ -6120,199 +6158,89 @@ fn ctrl_p_no_longer_opens_the_models_page() {
 }
 
 #[test]
-fn slash_subagents_opens_the_definitions_page() {
+fn slash_subagents_opens_the_subagents_page() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     crate::commands::dispatch(&mut h.app, "/subagents");
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
     };
     assert_eq!(settings.section, SettingsSection::Subagents);
-    // The catalog is never empty: the built-in is always a row, with
-    // no file to open until the first edit copies it out.
-    let builtin = settings
-        .subagents
-        .iter()
-        .find(|row| row.name == "general-purpose")
-        .expect("the built-in row");
-    assert_eq!(builtin.source, SubagentSource::Builtin);
-    assert_eq!(builtin.path, None);
-    assert!(
-        !settings.subagents_workspace_dir.is_empty(),
-        "the page names the workspace directory"
-    );
+    assert!(settings.on_subagent_cap());
+    assert_eq!(settings.stored.subagent_model, None);
 }
 
 #[test]
-fn subagent_enter_on_a_definition_emits_the_edit_effect() {
-    let workspace = tempfile::tempdir().unwrap();
-    let folder = workspace
-        .path()
-        .join(".rhema")
-        .join("subagents")
-        .join("reviewer");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join("SUBAGENT.md"),
-        "---\ndescription: reviews diffs\n---\n\nReview the diff.\n",
-    )
-    .unwrap();
+fn the_subagents_page_chooses_the_default_model_and_persists_it() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.options.workspace = workspace.path().to_path_buf();
+    // A catalog row on an instance whose name normalizes to the
+    // model picker's namespace.
+    h.app.models = vec![crate::screens::CatalogModel {
+        provider: "opencode",
+        instance: Some("OpenCode Go".into()),
+        model: ModelCard {
+            id: "deepseek-v4.1-flash".into(),
+            display_name: "DeepSeek".into(),
+            description: String::new(),
+            input_token_limit: None,
+            output_token_limit: None,
+            supports_vision: None,
+            supports_chat: true,
+            pricing: None,
+            family: None,
+            release_date: None,
+            reasoning_levels: Vec::new(),
+        },
+    }];
     crate::commands::dispatch(&mut h.app, "/subagents");
-    // The rows sort by name: the built-in first, the definition
-    // second, and the cap row above both. The path is discovery's own,
-    // the canonicalized workspace, since the opener canonicalizes.
-    let file = std::fs::canonicalize(workspace.path())
-        .unwrap()
-        .join(".rhema")
-        .join("subagents")
-        .join("reviewer")
-        .join("SUBAGENT.md");
-    // Past the cap row, then past the built-in.
+    // Down to the default-model row and enter: the picker opens with
+    // the none row first, then the catalog.
     h.app.on_key(key(KeyCode::Down));
-    h.app.on_key(key(KeyCode::Down));
-    assert_eq!(
-        h.app.on_key(key(KeyCode::Enter)),
-        vec![Effect::EditSubagent(file)]
-    );
-}
-
-#[test]
-fn a_refresh_after_the_editor_picks_up_what_it_changed() {
-    let workspace = tempfile::tempdir().unwrap();
-    let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app.options.workspace = workspace.path().to_path_buf();
-    crate::commands::dispatch(&mut h.app, "/subagents");
-    // The edit happens in $EDITOR, behind the app's back...
-    let folder = workspace
-        .path()
-        .join(".rhema")
-        .join("subagents")
-        .join("reviewer");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join("SUBAGENT.md"),
-        "---\ndescription: reviews diffs\n---\n\nReview the diff.\n",
-    )
-    .unwrap();
-    // ...and the runner asks for the rows back once the TUI
-    // re-enters.
-    h.app.refresh_subagents();
+    h.app.on_key(key(KeyCode::Enter));
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
     };
-    let reviewer = settings
-        .subagents
-        .iter()
-        .find(|row| row.name == "reviewer")
-        .expect("the definition written behind the app's back");
-    assert_eq!(reviewer.source, SubagentSource::Workspace);
-    assert!(reviewer.path.is_some(), "the row names the file to edit");
-}
-
-#[test]
-fn subagent_rows_carry_the_provenance_discovery_shadows_by() {
-    let global = tempfile::tempdir().unwrap();
-    let workspace = tempfile::tempdir().unwrap();
-    let global_folder = global.path().join("reviewer");
-    std::fs::create_dir_all(&global_folder).unwrap();
-    std::fs::write(
-        global_folder.join("SUBAGENT.md"),
-        "---\ndescription: global trigger\n---\n\nBody.\n",
-    )
-    .unwrap();
-    let workspace_folder = workspace
-        .path()
-        .join(".rhema")
-        .join("subagents")
-        .join("reviewer");
-    std::fs::create_dir_all(&workspace_folder).unwrap();
-    std::fs::write(
-        workspace_folder.join("SUBAGENT.md"),
-        "---\ndescription: workspace trigger\n---\n\nBody.\n",
-    )
-    .unwrap();
-
-    let disabled = Default::default();
-    let rows = subagent_rows(Some(global.path()), workspace.path(), &disabled);
-    let reviewer = rows
-        .iter()
-        .find(|row| row.name == "reviewer")
-        .expect("the shadowed definition");
+    assert!(settings.subagent_model_picking);
     assert_eq!(
-        reviewer.source,
-        SubagentSource::Workspace,
-        "the workspace shadows the global one"
+        settings.model_picker.selected_row().map(|r| r.is_none()),
+        Some(true)
     );
-    assert_eq!(reviewer.description, "workspace trigger");
+    // Down past "Same as the session model" picks the model.
+    h.app.on_key(key(KeyCode::Down));
+    h.app.on_key(key(KeyCode::Enter));
     assert_eq!(
-        reviewer.path.as_deref(),
-        Some(workspace_folder.join("SUBAGENT.md").as_path())
+        h.app
+            .config
+            .effective(Some("personal"))
+            .subagent_model
+            .as_deref(),
+        Some("opencode-go/deepseek-v4.1-flash")
+    );
+    assert_eq!(
+        h.store
+            .load()
+            .unwrap()
+            .effective(Some("personal"))
+            .subagent_model
+            .as_deref(),
+        Some("opencode-go/deepseek-v4.1-flash")
+    );
+    let Screen::Settings(settings) = &h.app.screen else {
+        panic!("expected the settings screen");
+    };
+    assert!(!settings.subagent_model_picking);
+    assert_eq!(
+        settings.stored.subagent_model.as_deref(),
+        Some("opencode-go/deepseek-v4.1-flash")
     );
 
-    // Without the workspace file the same name reads as global.
-    std::fs::remove_dir_all(&workspace_folder).unwrap();
-    let rows = subagent_rows(Some(global.path()), workspace.path(), &Default::default());
-    let reviewer = rows.iter().find(|row| row.name == "reviewer").unwrap();
-    assert_eq!(reviewer.source, SubagentSource::Global);
+    // Reopening and choosing the leading row clears it back to the
+    // session's model.
+    h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Enter));
     assert_eq!(
-        reviewer.path.as_deref(),
-        Some(global_folder.join("SUBAGENT.md").as_path())
+        h.app.config.effective(Some("personal")).subagent_model,
+        None
     );
-}
-
-#[test]
-fn subagent_rows_carry_the_disabled_set_as_the_enabled_flag() {
-    let global = tempfile::tempdir().unwrap();
-    let workspace = tempfile::tempdir().unwrap();
-    let folder = global.path().join("reviewer");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join("SUBAGENT.md"),
-        "---\ndescription: reviews diffs\n---\n\nBody.\n",
-    )
-    .unwrap();
-
-    // The disabled set inverts into the flag: off rows still list.
-    let disabled = std::collections::BTreeSet::from(["reviewer".to_owned()]);
-    let rows = subagent_rows(Some(global.path()), workspace.path(), &disabled);
-    assert_eq!(rows.len(), 2, "the built-in and the off reviewer");
-    let reviewer = rows.iter().find(|row| row.name == "reviewer").unwrap();
-    assert!(!reviewer.enabled);
-    let builtin = rows
-        .iter()
-        .find(|row| row.name == "general-purpose")
-        .expect("the built-in lists beside the disabled row");
-    assert!(builtin.enabled);
-
-    // An empty set enables everything.
-    let rows = subagent_rows(Some(global.path()), workspace.path(), &Default::default());
-    assert!(rows.iter().all(|row| row.enabled));
-}
-
-#[test]
-fn shadowing_the_builtin_writes_a_discoverable_definition() {
-    let global = tempfile::tempdir().unwrap();
-    let file = shadow_builtin(global.path(), "general-purpose").unwrap();
-    assert_eq!(
-        file,
-        global.path().join("general-purpose").join("SUBAGENT.md")
-    );
-    // What the copy wrote is a definition discovery accepts, the
-    // shadow replaces the built-in wholesale, description and body.
-    let workspace = tempfile::tempdir().unwrap();
-    let defs = rhema_subagents::discover(Some(global.path()), workspace.path());
-    assert_eq!(defs.len(), 1, "the shadow leaves nothing of the built-in");
-    assert_eq!(defs[0].description, rhema_subagents::builtin().description);
-    assert_eq!(defs[0].body, rhema_subagents::builtin().body);
-    // An existing file is left alone: it is a shadow already.
-    std::fs::write(&file, "---\ndescription: mine\n---\n\nMine.\n").unwrap();
-    assert_eq!(
-        shadow_builtin(global.path(), "general-purpose").unwrap(),
-        file
-    );
-    let defs = rhema_subagents::discover(Some(global.path()), workspace.path());
-    assert_eq!(defs[0].description, "mine");
 }
 
 #[test]
@@ -7351,46 +7279,6 @@ fn the_wizard_s_colors_step_previews_and_the_settings_skills_page_toggles() {
 }
 
 #[test]
-fn the_subagents_page_toggles_through_space_and_persists_it() {
-    let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    h.app
-        .open_settings_at(crate::screens::SettingsSection::Subagents);
-    if let Screen::Settings(settings) = &mut h.app.screen {
-        settings.subagents = vec![crate::screens::SubagentRow {
-            enabled: true,
-            name: "reviewer".into(),
-            description: "reviews diffs".into(),
-            model: None,
-            max_steps: None,
-            source: crate::screens::SubagentSource::Workspace,
-            path: Some("/w/.rhema/subagents/reviewer/SUBAGENT.md".into()),
-        }];
-    }
-    // Space (not enter, that opens $EDITOR) flips the row into the
-    // disabled set and persists it. The cap row leads, so the cursor
-    // steps past it first.
-    h.app.on_key(key(KeyCode::Down));
-    h.app.on_key(key(KeyCode::Char(' ')));
-    assert!(
-        h.app.config.disabled_subagents.contains("reviewer"),
-        "the toggle lands in the disabled set"
-    );
-    assert_eq!(
-        h.store.load().unwrap().disabled_subagents,
-        h.app.config.disabled_subagents
-    );
-    if let Screen::Settings(settings) = &h.app.screen {
-        assert!(!settings.subagents[0].enabled, "the row follows");
-    }
-    // Space again turns it back on.
-    h.app.on_key(key(KeyCode::Char(' ')));
-    assert!(!h.app.config.disabled_subagents.contains("reviewer"));
-    if let Screen::Settings(settings) = &h.app.screen {
-        assert!(settings.subagents[0].enabled, "the row follows back");
-    }
-}
-
-#[test]
 fn the_subagents_page_moves_the_cap_and_persists_it() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     h.app
@@ -8217,7 +8105,7 @@ fn the_status_tracker_follows_the_turn_lifecycle() {
 #[tokio::test]
 async fn a_background_subagent_job_pins_its_live_line() {
     use rhema_core::{EventSink, ProviderError};
-    use rhema_subagents::{SubagentDef, SubagentTools};
+    use rhema_subagents::SubagentTools;
 
     /// Never answers: a job parked in its model stream.
     struct Hanging;
@@ -8254,7 +8142,7 @@ async fn a_background_subagent_job_pins_its_live_line() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "scout", "prompt": "look"}),
+            args: serde_json::json!({"prompt": "look"}),
             ..ToolCall::default()
         }
     }
@@ -8270,14 +8158,7 @@ async fn a_background_subagent_job_pins_its_live_line() {
 
     fn scout_tools(provider: Arc<dyn ModelProvider>) -> Arc<SubagentTools> {
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = SubagentDef {
-            name: "scout".into(),
-            description: "looks around".into(),
-            model: None,
-            max_steps: None,
-            body: "Look.".into(),
-        };
-        Arc::new(SubagentTools::new(provider, vec![def], shell, "m"))
+        Arc::new(SubagentTools::new(provider, shell, "m"))
     }
 
     fn frame_text(app: &mut App) -> String {
@@ -8321,7 +8202,7 @@ async fn a_background_subagent_job_pins_its_live_line() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let text = frame_text(&mut harness.app);
-    assert!(text.contains("scout (job-1)"), "{text}");
+    assert!(text.contains("general-purpose (job-1)"), "{text}");
     assert!(text.contains("thinking"), "{text}");
 
     // Finished: the line leaves the strip at once; the finish
@@ -8346,10 +8227,13 @@ async fn a_background_subagent_job_pins_its_live_line() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     };
-    assert_eq!(finished[0].line, "Subagent scout (job-1) has finished.");
+    assert_eq!(
+        finished[0].line,
+        "Subagent general-purpose (job-1) has finished."
+    );
     let text = frame_text(&mut harness.app);
     assert!(
-        !text.contains("scout (job-1)"),
+        !text.contains("general-purpose (job-1)"),
         "a finished job is not pinned: {text}"
     );
     assert!(harness.app.subagent_jobs().is_empty());
@@ -8363,7 +8247,7 @@ async fn a_background_subagent_job_pins_its_live_line() {
     )
     .await;
     let text = frame_text(&mut harness.app);
-    assert!(!text.contains("scout (job-1)"), "{text}");
+    assert!(!text.contains("general-purpose (job-1)"), "{text}");
 }
 
 /// A job finishing with no turn running runs its notification as
@@ -8375,7 +8259,7 @@ async fn a_background_subagent_job_pins_its_live_line() {
 #[tokio::test]
 async fn an_idle_session_runs_a_finished_jobs_notification_as_the_next_prompt() {
     use rhema_core::{EventSink, ProviderError};
-    use rhema_subagents::{SubagentDef, SubagentTools};
+    use rhema_subagents::SubagentTools;
 
     /// Answers one report and ends.
     struct Report;
@@ -8398,14 +8282,7 @@ async fn an_idle_session_runs_a_finished_jobs_notification_as_the_next_prompt() 
     let mut h = harness(Some("key"), Some("m"), Session::default());
     let tools = {
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = SubagentDef {
-            name: "scout".into(),
-            description: "looks around".into(),
-            model: None,
-            max_steps: None,
-            body: "Look.".into(),
-        };
-        Arc::new(SubagentTools::new(Arc::new(Report), vec![def], shell, "m"))
+        Arc::new(SubagentTools::new(Arc::new(Report), shell, "m"))
     };
     h.app.subagents = Some(tools.handle());
     let _ = rhema_core::ToolResolver::resolve(
@@ -8413,7 +8290,7 @@ async fn an_idle_session_runs_a_finished_jobs_notification_as_the_next_prompt() 
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "scout", "prompt": "look"}),
+            args: serde_json::json!({"prompt": "look"}),
             ..ToolCall::default()
         },
         &rhema_core::ToolContext::default(),
@@ -8449,7 +8326,7 @@ async fn an_idle_session_runs_a_finished_jobs_notification_as_the_next_prompt() 
     else {
         panic!("the idle tick starts a turn, got {:?}", effects[0]);
     };
-    assert_eq!(prompt, "Subagent scout (job-1) has finished.");
+    assert_eq!(prompt, "Subagent general-purpose (job-1) has finished.");
     assert!(images.is_empty());
     let last = h.app.transcript.lines().last();
     assert!(
@@ -8472,7 +8349,7 @@ async fn an_idle_session_runs_a_finished_jobs_notification_as_the_next_prompt() 
 #[tokio::test]
 async fn a_running_turn_shows_the_finish_card_and_leaves_steering_to_the_driver() {
     use rhema_core::{EventSink, ProviderError};
-    use rhema_subagents::{SubagentDef, SubagentTools};
+    use rhema_subagents::SubagentTools;
 
     /// Answers one report and ends.
     struct Report;
@@ -8495,14 +8372,7 @@ async fn a_running_turn_shows_the_finish_card_and_leaves_steering_to_the_driver(
     let mut h = harness(Some("key"), Some("m"), Session::default());
     let tools = {
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = SubagentDef {
-            name: "reviewer".into(),
-            description: "reviews".into(),
-            model: None,
-            max_steps: None,
-            body: "Review.".into(),
-        };
-        Arc::new(SubagentTools::new(Arc::new(Report), vec![def], shell, "m"))
+        Arc::new(SubagentTools::new(Arc::new(Report), shell, "m"))
     };
     h.app.subagents = Some(tools.handle());
     let _ = rhema_core::ToolResolver::resolve(
@@ -8510,7 +8380,7 @@ async fn a_running_turn_shows_the_finish_card_and_leaves_steering_to_the_driver(
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "reviewer", "prompt": "review"}),
+            args: serde_json::json!({"prompt": "review"}),
             ..ToolCall::default()
         },
         &rhema_core::ToolContext::default(),
@@ -8544,14 +8414,14 @@ async fn a_running_turn_shows_the_finish_card_and_leaves_steering_to_the_driver(
     let last = h.app.transcript.lines().last();
     assert!(
         matches!(last, Some(Line::Notification(text))
-                if text == "Subagent reviewer (job-1) has finished."),
+                if text == "Subagent general-purpose (job-1) has finished."),
         "the finish lands as its card, got {last:?}"
     );
     // The driver still steers: the announcement line is pending.
     let steering = h.app.subagents.as_ref().unwrap().steering();
     assert_eq!(
         steering.drain(),
-        vec!["Subagent reviewer (job-1) has finished.".to_owned()]
+        vec!["Subagent general-purpose (job-1) has finished.".to_owned()]
     );
 }
 
@@ -8681,7 +8551,7 @@ fn a_finish_missed_by_the_steering_delivers_its_prompt_without_a_second_card() {
 #[tokio::test]
 async fn both_feeds_join_into_one_idle_prompt_with_subagents_first() {
     use rhema_core::ProviderError;
-    use rhema_subagents::{SubagentDef, SubagentTools};
+    use rhema_subagents::SubagentTools;
 
     /// Answers one report and ends.
     struct Report;
@@ -8704,14 +8574,7 @@ async fn both_feeds_join_into_one_idle_prompt_with_subagents_first() {
     let mut h = harness(Some("key"), Some("m"), Session::default());
     let tools = {
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = SubagentDef {
-            name: "reviewer".into(),
-            description: "reviews".into(),
-            model: None,
-            max_steps: None,
-            body: "Review.".into(),
-        };
-        Arc::new(SubagentTools::new(Arc::new(Report), vec![def], shell, "m"))
+        Arc::new(SubagentTools::new(Arc::new(Report), shell, "m"))
     };
     h.app.subagents = Some(tools.handle());
     let job_line = "Background job abc (\"npm run dev\") has finished (exit 0).".to_owned();
@@ -8728,7 +8591,7 @@ async fn both_feeds_join_into_one_idle_prompt_with_subagents_first() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "reviewer", "prompt": "review"}),
+            args: serde_json::json!({"prompt": "review"}),
             ..ToolCall::default()
         },
         &rhema_core::ToolContext::default(),
@@ -8756,7 +8619,7 @@ async fn both_feeds_join_into_one_idle_prompt_with_subagents_first() {
     let Effect::StartTurn { text: prompt, .. } = &effects[0] else {
         panic!("the idle tick starts a turn, got {:?}", effects[0]);
     };
-    let expected = "Subagent reviewer (job-1) has finished.\n".to_owned() + &job_line;
+    let expected = "Subagent general-purpose (job-1) has finished.\n".to_owned() + &job_line;
     assert_eq!(prompt.as_str(), expected);
 }
 
@@ -8800,7 +8663,7 @@ fn a_failed_turn_offers_retry_and_retry_fires_it() {
 #[tokio::test]
 async fn retry_restarts_transient_failed_subagents() {
     use rhema_core::{EventSink, ProviderError};
-    use rhema_subagents::{SubagentDef, SubagentTools};
+    use rhema_subagents::SubagentTools;
 
     /// Fails the first call with a dead link, then answers.
     struct Flaky(std::sync::atomic::AtomicBool);
@@ -8828,15 +8691,8 @@ async fn retry_restarts_transient_failed_subagents() {
 
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-    let def = SubagentDef {
-        name: "scout".into(),
-        description: "looks around".into(),
-        model: None,
-        max_steps: None,
-        body: "Look.".into(),
-    };
     let tools = Arc::new(
-        SubagentTools::new(Arc::new(Flaky(true.into())), vec![def], shell, "m")
+        SubagentTools::new(Arc::new(Flaky(true.into())), shell, "m")
             .with_retry_ladders(vec![], vec![]),
     );
     h.app.subagents = Some(tools.handle());
@@ -8845,7 +8701,7 @@ async fn retry_restarts_transient_failed_subagents() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "scout", "prompt": "look"}),
+            args: serde_json::json!({"prompt": "look"}),
             ..ToolCall::default()
         },
         &rhema_core::ToolContext::default(),
@@ -8874,7 +8730,7 @@ async fn retry_restarts_transient_failed_subagents() {
     assert!(effects.is_empty(), "{effects:?}");
     assert!(
         h.app.transcript.lines().contains(&Line::Notice(
-            "restarted 1 subagent after network failures: scout (job-1)".into()
+            "restarted 1 subagent after network failures: general-purpose (job-1)".into()
         )),
         "{:?}",
         h.app.transcript.lines().last()
@@ -8893,7 +8749,10 @@ async fn retry_restarts_transient_failed_subagents() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     };
-    assert_eq!(events[0].line, "Subagent scout (job-1) has finished.");
+    assert_eq!(
+        events[0].line,
+        "Subagent general-purpose (job-1) has finished."
+    );
 
     // Spent: a second dispatch is the plain no-offer answer.
     let effects = crate::commands::dispatch(&mut h.app, "/retry");
@@ -10319,16 +10178,8 @@ async fn a_delivered_subagent_finish_settles_before_the_save() {
     let parent = SessionId::new(h.app.jobs_tag.clone()).unwrap();
     let tools = {
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = rhema_subagents::SubagentDef {
-            name: "scout".into(),
-            description: "looks around".into(),
-            model: None,
-            max_steps: None,
-            body: "Look.".into(),
-        };
         Arc::new(rhema_subagents::SubagentTools::new(
             Arc::new(Report),
-            vec![def],
             shell,
             "m",
         ))
@@ -10340,7 +10191,7 @@ async fn a_delivered_subagent_finish_settles_before_the_save() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "scout", "prompt": "look"}),
+            args: serde_json::json!({"prompt": "look"}),
             ..ToolCall::default()
         },
         &rhema_core::ToolContext::default(),
@@ -10362,8 +10213,8 @@ async fn a_delivered_subagent_finish_settles_before_the_save() {
         events.as_slice(),
         [rhema_subagents::JobFinished {
             id: "job-1".into(),
-            name: "scout".into(),
-            line: "Subagent scout (job-1) has finished.".into(),
+            name: "general-purpose".into(),
+            line: "Subagent general-purpose (job-1) has finished.".into(),
         }],
         "the finish events carry the Scout's line"
     );
@@ -10378,7 +10229,7 @@ async fn a_delivered_subagent_finish_settles_before_the_save() {
     let lines = h.app.subagents.as_ref().unwrap().take_notifications();
     assert_eq!(
         lines,
-        vec!["Subagent scout (job-1) has finished.".to_owned()]
+        vec!["Subagent general-purpose (job-1) has finished.".to_owned()]
     );
 
     // The delivered finish settles on the next drain, the one the exit
@@ -10468,16 +10319,8 @@ async fn a_subagents_spend_lands_in_the_session_cost() {
     let parent = SessionId::new(h.app.jobs_tag.clone()).unwrap();
     let tools = {
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = rhema_subagents::SubagentDef {
-            name: "scout".into(),
-            description: "looks around".into(),
-            model: None,
-            max_steps: None,
-            body: "Look.".into(),
-        };
         Arc::new(rhema_subagents::SubagentTools::new(
             Arc::new(Metered),
-            vec![def],
             shell,
             "m",
         ))
@@ -10489,7 +10332,7 @@ async fn a_subagents_spend_lands_in_the_session_cost() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "scout", "prompt": "look"}),
+            args: serde_json::json!({"prompt": "look"}),
             ..ToolCall::default()
         },
         &rhema_core::ToolContext::default(),

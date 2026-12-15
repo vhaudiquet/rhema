@@ -542,20 +542,21 @@ alongside (`id` to fetch or continue, `model` to move the run, see the
 crate spec §4, *Where a run rides*):
 
 ```
-subagent(name, prompt)   → starts; the result carries the job id at once
+subagent(prompt)         → starts; the result carries the job id at once
 subagent(id)             → fetches the report of a started job
 subagent(id, prompt)     → continues a job that has stopped
 ```
 
-Same tool rather than three: one spec keeps the prompt's tool
-list and the request's tools array from drifting, `replay_safety` is
-per name so every shape shares one honest `Unsafe` (a fetch or a
-follow-up must not launder the start's classification), and the
-description already carries the catalog, so it carries the protocol
-too, calls start in the background, a notification names the job when
-it finishes, the report exists only in the fetch. Ids are the
-registry's, `job-<n>` per agent. `name`+`prompt` and `id` are
-exclusive; both present, or neither, is an in-band error.
+Same tool rather than three: one spec keeps the prompt's tool list and
+the request's tools array from drifting, and `replay_safety` is per
+name so every shape shares one honest `Unsafe` (a fetch or a follow-up
+must not launder the start's classification). The description carries
+the protocol: calls start in the background, a notification names the
+job when it finishes, and the report exists only in the fetch. Ids are
+the registry's, `job-<n>` per agent. There is one generic subagent with
+one embedded `SUBAGENT.md` prompt and no discovered definitions; the
+caller supplies the role and instructions in `prompt`. An empty prompt
+or no prompt and no id is an in-band error.
 
 **Follow-up.** A job that has stopped, whether it finished, failed, or
 ran out of its step budget, can be sent a new instruction:
@@ -585,8 +586,8 @@ survives. The failure's fetch result names that path.
 **Steering, the notification.** A User-role message the driver
 appends, one line per finished job:
 
-    Subagent scout (job-3) has finished.
-    Subagent reviewer (job-4) has finished with an error: hit its step budget of 256.
+    Subagent general-purpose (job-3) has finished.
+    Subagent general-purpose (job-4) has finished with an error: hit its step budget of 256.
 
 Chosen over the alternatives: a synthetic Tool-role result would need
 a call id the model never emitted, and providers pair results to
@@ -702,9 +703,9 @@ because no wait inside the job clears it. The job's line reads
 `provider at capacity, retrying in 15s`, never a spinner over a run
 that is not running and never a bare `queued` the user cannot read.
 
-**Restart.** A start arms its job with the spawn ingredients, the
-definition, the prompt, the parent run id, the approval hook, and a
-transient failure keeps them; `/retry` restarts every
+**Restart.** A start arms its job with the spawn ingredients: the
+prompt, the parent run id, the approval hook, and a transient failure
+keeps them; `/retry` restarts every
 transient-failed job in place, under its own id: the record returns
 to queued with a fresh clock and cancel flag, the pending failure
 announcements retire with the state they described (a model that read
@@ -746,9 +747,9 @@ aborted and their reports are lost, the registry is in-memory, and
 
 **Concurrency.** The registry runs at most 4 jobs at once, or the
 count the config's `subagent_jobs` names, a knob the wire reads out of
-the settings beside `disabled_subagents` and the settings Subagents
-page leads with: one row, "Maximum parallel subagents", `-` and `+` to
-step it and a digit to name it, within 1 and 32. A start beyond the
+the settings and the settings Subagents page leads with: one row,
+"Maximum parallel subagents", `-` and `+` to step it and a digit to
+name it, within 1 and 32. A start beyond the
 cap queues, the id is still minted and returned at once, and the job
 begins when a slot frees. Queue, not reject: a rejection would make a
 delegation fail on machine load the model cannot observe. A live edit
@@ -789,17 +790,18 @@ line lands in the transcript as a muted notice, not a user bubble.
 An idle session's prompt path reads as a user line instead: it is
 the turn input the model received.
 
-**Off switch.** The config's `disabled_subagents` set is the third
-persisted off switch, the `skills_disabled` and `disabled_mcp_servers`
-twins: the settings Subagents page flips it with space (enter stays
-the edit), and discovery filters it before the catalog builds,
-`wire_at` and `extra_specs` alike, so the prompt preview and the turns
-agree. The built-in answers to its folder name like any definition,
-and a set holding every discovered name leaves no catalog, which drops
-the `subagent` tool whole and leaves the config unwired. Off rows
-still list in the UI, dimmed, the skills page's rendering; the running
-agent rebuilds on a toggle carrying the conversation over, so the very
-next turn sees the change.
+**Default model.** The Subagents page's second row picks the default
+subagent model per profile. The leading choice is "Same as the session
+model", stored as unset. A picked model is stored as
+`<namespace>/<model>`, where the namespace is the same normalized
+instance name the model picker uses (`opencode-go/deepseek-v4.1-flash`,
+not a bare provider kind when an instance exists). Resolution order is
+the call's `model` argument, then the configured default, then the
+session's model. The frontend builds a `SubagentProviders` factory from
+the profile's instances and provider kinds, and the tool spec teaches
+the available namespaces. A namespace with no usable credentials fails
+the call with the namespace named, never a silent ride on the session's
+provider.
 
 **Resume and replay.** Jobs are in-memory, so a crash mid-turn with
 jobs running loses them. The committed history shows the start calls

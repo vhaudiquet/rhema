@@ -363,7 +363,9 @@ impl OnboardingScreen {
     /// filters, arrows move, enter picks, esc walks back to the login.
     fn handle_model_key(&mut self, key: KeyEvent) -> OnboardingAction {
         match self.picker.handle_key(key) {
-            ModelPickerAction::None | ModelPickerAction::Retry => OnboardingAction::None,
+            ModelPickerAction::None | ModelPickerAction::Retry | ModelPickerAction::ChooseNone => {
+                OnboardingAction::None
+            }
             ModelPickerAction::Choose {
                 provider,
                 instance,
@@ -391,7 +393,7 @@ impl OnboardingScreen {
                 current.instance.clone(),
                 current.id.clone(),
             )),
-            crate::screens::PickerRow::Catalog(_) => None,
+            crate::screens::PickerRow::None(_) | crate::screens::PickerRow::Catalog(_) => None,
         }
     }
 

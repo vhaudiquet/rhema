@@ -14,7 +14,7 @@ use rhema_core::{
     Role, StopReason, ToolCall, Usage,
 };
 use rhema_host_agent::{HostAgent, HostAgentConfig};
-use rhema_subagents::{SubagentDef, SubagentTools};
+use rhema_subagents::SubagentTools;
 
 /// Serves the parent agent and the background job off one provider,
 /// distinguished by system prompt: the parent (whose system names the
@@ -92,10 +92,7 @@ async fn a_job_finishing_mid_turn_is_announced_at_the_next_step_boundary() {
         // Round 0: start a scout. Round 1: a short sleep, the job (an
         // instant report) finishes under it. Round 2: end the turn.
         parent_replies: vec![
-            tool_use(
-                "c1",
-                serde_json::json!({"name": "scout", "prompt": "look around"}),
-            ),
+            tool_use("c1", serde_json::json!({"prompt": "look around"})),
             ModelOutput {
                 message: Message {
                     annotations: Default::default(),
@@ -115,17 +112,9 @@ async fn a_job_finishing_mid_turn_is_announced_at_the_next_step_boundary() {
         job_report: "scout report",
         parent_served: AtomicUsize::new(0),
     });
-    let scout = SubagentDef {
-        name: "scout".into(),
-        description: "looks around".into(),
-        model: None,
-        max_steps: None,
-        body: "You are the scout. Look.".into(),
-    };
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     let tools = Arc::new(SubagentTools::new(
         provider.clone(),
-        vec![scout],
         shell.clone(),
         "parent-model",
     ));
@@ -154,7 +143,7 @@ async fn a_job_finishing_mid_turn_is_announced_at_the_next_step_boundary() {
             && message
                 .content
                 .iter()
-                .any(|content| matches!(content, Content::Text(text) if text.contains("Subagent scout (job-1) has finished.")))
+                .any(|content| matches!(content, Content::Text(text) if text.contains("Subagent general-purpose (job-1) has finished.")))
     };
     assert_eq!(
         history.iter().filter(|m| is_notification(m)).count(),
@@ -188,10 +177,7 @@ async fn a_wired_agent_starts_notifies_and_fetches_by_job_id() {
         // notification's landing is asserted on the session, not here.
         // Round 2: fetch by id. Round 3: end.
         parent_replies: vec![
-            tool_use(
-                "c1",
-                serde_json::json!({"name": "scout", "prompt": "look around"}),
-            ),
+            tool_use("c1", serde_json::json!({"prompt": "look around"})),
             end_turn("started it"),
             tool_use("c2", serde_json::json!({"id": "job-1"})),
             end_turn("done"),
@@ -199,16 +185,9 @@ async fn a_wired_agent_starts_notifies_and_fetches_by_job_id() {
         job_report: "scout report",
         parent_served: AtomicUsize::new(0),
     });
-    let scout = SubagentDef {
-        name: "scout".into(),
-        description: "looks around".into(),
-        model: None,
-        max_steps: None,
-        body: "You are the scout. Look.".into(),
-    };
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     let tools = Arc::new(
-        SubagentTools::new(provider.clone(), vec![scout], shell.clone(), "parent-model")
+        SubagentTools::new(provider.clone(), shell.clone(), "parent-model")
             .with_thinking(rhema_core::request::ThinkingEffort::Default),
     );
     // The wire's shape: the tool resolver and the steering read the one
@@ -260,7 +239,10 @@ async fn a_wired_agent_starts_notifies_and_fetches_by_job_id() {
         assert!(Instant::now() < deadline, "the job never finished");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    assert_eq!(finished[0].line, "Subagent scout (job-1) has finished.");
+    assert_eq!(
+        finished[0].line,
+        "Subagent general-purpose (job-1) has finished."
+    );
 
     // Turn 2: the notification precedes the input; the fetch returns
     // the cached report.
@@ -271,7 +253,7 @@ async fn a_wired_agent_starts_notifies_and_fetches_by_job_id() {
             && message
                 .content
                 .iter()
-                .any(|content| matches!(content, Content::Text(text) if text.contains("Subagent scout (job-1) has finished.")))
+                .any(|content| matches!(content, Content::Text(text) if text.contains("Subagent general-purpose (job-1) has finished.")))
     };
     assert_eq!(
         history.iter().filter(|m| is_notification(m)).count(),

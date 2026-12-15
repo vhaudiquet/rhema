@@ -206,16 +206,10 @@ pub(crate) fn system_show_at_with_mcp(
 ) -> anyhow::Result<String> {
     let workspace = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let home = rhema_config::Home::discover().ok();
-    // The preview shows what turns send: a disabled subagent is not in
-    // the catalog, so it is not in the preview either.
-    let disabled_subagents = Config::load()
-        .ok()
-        .map(|c| c.disabled_subagents.clone())
-        .unwrap_or_default();
     // No provider factory here: the system utilities touch no
     // credentials, so the preview's spec names no cross-provider
     // reach even when the session would list some.
-    let mut extra = rhema_subagents::extra_specs(&workspace, &disabled_subagents, &[]);
+    let mut extra = rhema_subagents::extra_specs(&[]);
     // The transcript is on by default, so the default preview names
     // zoom, exactly as the agent's prompt does.
     extra.push(rhema_transcript::Zoom::spec());

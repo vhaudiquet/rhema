@@ -180,7 +180,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
         thinking,
         base_system: base_system.clone(),
         disabled_skills: config.skills_disabled.clone(),
-        disabled_subagents: config.disabled_subagents.clone(),
+        subagent_model: effective.subagent_model.clone(),
         subagent_jobs: config.subagent_jobs,
         // Approval is intentionally `AllowAll`: commands run inside the
         // sandbox, and the sandbox is the isolation boundary.
@@ -193,9 +193,9 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     };
     // Where bash runs: the sandbox choice engages only off `local`, and
     // before the subagent wire below, their inner shell inherits the
-    // executor installed here (ShellTools::executor()), while their
-    // definition discovery stays host-side, so the sandbox-side
-    // workspace string lands on the config after the wire.
+    // executor installed here (ShellTools::executor()), so the
+    // sandbox-side workspace string lands on the config after the
+    // wire.
     let choice = crate::sandbox::resolve_choice(&effective);
     let sandboxed = match choice {
         crate::args::SandboxChoice::Local => None,
@@ -445,21 +445,12 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     }
     agent_config.shell_env.extend(mcp.env.clone());
     agent_config.mcp = mcp.prompt.clone();
-    // Subagents ride in as one tool: the built-in general-purpose
-    // definition plus whatever the workspace defines.
-    // The handle rides to the UI in the wire-up piece; the registry
-    // is live either way. The provider factory is the same per-kind
-    // answer the TUI carries: one backend per logged-in kind, instance
-    // first, so a cross-provider `model` argument reaches the stored
-    // proxy or local endpoint headless too.
-    agent_config.subagent_providers = Some({
-        let profile = effective.clone();
-        let secrets = secrets.clone();
-        Arc::new(move |kind: &str| {
-            Backend::from_kind_with_store(kind, &profile, secrets.as_ref())
-                .map(|backend| backend.provider())
-        }) as rhema_host_agent::SubagentProviders
-    });
+    // Subagents ride in as one generic tool. The provider factory is
+    // the same instance-first answer the TUI carries, so a configured
+    // default or a call's `model` argument reaches the stored proxy or
+    // local endpoint headless too.
+    agent_config.subagent_providers =
+        Some(crate::app::subagent_providers(&effective, secrets.as_ref()));
     // The prompt's optional sections, the TUI's gate read headless:
     // machine facts for a local session, the sandbox's notice for a
     // mounted one. Before the subagent wire, so the subagents stamp

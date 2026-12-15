@@ -160,23 +160,16 @@ MCP servers live in the sandbox, not the host profile. The settings page edits `
 
 ### Subagents
 
-Drop a folder holding a `SUBAGENT.md` into `.rhema/subagents/` in your workspace (or `~/.config/rhema/subagents/` for every workspace; project shadows global), and the agent gains one `subagent` tool. The frontmatter `description` is the trigger the agent sees, the body is the subagent's own system prompt, and `model` / `max_steps` are optional:
+The agent always has one generic `subagent` tool. The model calls it with custom instructions in `prompt`, and the subagent runs as a fresh agent in the same workspace with its own conversation and the one generic `SUBAGENT.md` system prompt. There are no per-subagent definition files, names, or frontmatter.
 
-```markdown
----
-description: Reviews a diff for correctness. Use for a second opinion before committing.
-model: anthropic/claude-haiku
-max_steps: 128
----
+The Subagents page of `/settings` sets:
 
-You are a code reviewer. ...
-```
-
-The agent always has one subagent with nothing defined: `general-purpose`, a fresh agent for one self-contained task, on the parent's model and step budget. A definition folder named `general-purpose` shadows it, project over global, like any other name.
+- Maximum parallel subagents, from 1 to 32. Starts past the cap queue and begin when a slot frees.
+- Default subagent model. Pick "Same as the session model" or a catalog model. A chosen model is stored per profile as `<namespace>/<model>` using the same instance namespace as the model picker (`opencode-go/deepseek-v4.1-flash`), and a call can still override it with its `model` argument.
 
 When the agent delegates, the subagent runs its own conversation with the same workspace tools in the same workspace, its report lands in the conversation as the tool's result, and the status strip pins one live line for it while it works. Inner commands ask for approval exactly like the main agent's do, and the subagent's requests are bounded by the same transcript the main session uses. A long call folds its old history into the compaction block instead of re-sending a growing prompt. A subagent never spawns further subagents.
 
-While a subagent works, the status strip pins a live line under the spinner, the robot badge, the subagent's name, its phase (`thinking`, `running`, `writing output`), the context its current model call carries against its model's window, the cost of everything its calls have spent so far, and its age. Its transcript row reads as delegation too: the robot badge, then the subagent and the task's first line. With the Nerd Font icon flavor the badge is the robot glyph; the plain flavor marks it with `@`.
+While a subagent works, the status strip pins a live line under the spinner, the robot badge, the job label and id, its phase (`thinking`, `running`, `writing output`), the context its current model call carries against its model's window, the cost of everything its calls have spent so far, and its age. Its transcript row reads as delegation too: the robot badge, then the task's first line. With the Nerd Font icon flavor the badge is the robot glyph; the plain flavor marks it with `@`.
 
 ### Decision models
 

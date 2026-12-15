@@ -57,7 +57,7 @@ pub use providers::{
 };
 pub use settings::{
     InstanceRow, SettingsAction, SettingsScreen, SettingsSection, SkillRow, SkillSource,
-    SubagentRow, SubagentSource, UpdateCheck, UpdateInstall, UpdatePage,
+    UpdateCheck, UpdateInstall, UpdatePage,
 };
 pub use websearch::{
     AddWebSearchDialog, WEBSEARCH_KINDS, WebSearchDialogAction, WebSearchDialogStage, WebSearchRow,

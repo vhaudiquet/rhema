@@ -177,7 +177,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/subagents",
-        description: "configure the subagent definitions",
+        description: "configure subagent limits and default model",
         argument: Argument::None,
         handler: subagents,
     },

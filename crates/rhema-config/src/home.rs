@@ -5,8 +5,8 @@ use crate::error::ConfigError;
 use std::path::{Path, PathBuf};
 
 /// The directory conventions a session reads: where the settings
-/// file, the user-wide skills, the subagent definitions, and the base
-/// system prompt live, plus the user home, because the `.agents`
+/// file, the user-wide skills, and the base system prompt live, plus
+/// the user home, because the `.agents`
 /// skills-sharing convention lives there and nowhere else. The state
 /// and cache roots ride along: runtime artifacts (a daemon's sqlite,
 /// saved sessions) belong to the same family and the same bases.
@@ -64,8 +64,8 @@ impl Home {
     }
 
     /// A relocated config base under the discovered home: the seam
-    /// for a frontend from outside the family. Skills, subagents, and
-    /// the base prompt follow the config base; its state and cache
+    /// for a frontend from outside the family. Skills and the base
+    /// prompt follow the config base; its state and cache
     /// take the frontend's own name under their bases, the config
     /// base's final component, leading dot stripped (`~/.godcode`
     /// keeps godcode out of `rhema/`), and the `.agents` convention
@@ -164,13 +164,6 @@ impl Home {
     /// rhema skill of the same name always wins.
     pub fn agents_skills(&self) -> PathBuf {
         self.home.join(".agents").join("skills")
-    }
-
-    /// The user-wide subagent definitions directory
-    /// (`<config>/subagents`); a workspace can add more under its own
-    /// `.rhema/subagents`.
-    pub fn subagents(&self) -> PathBuf {
-        self.config.join("subagents")
     }
 
     /// The editable base system prompt (`<config>/SYSTEM.md`). A

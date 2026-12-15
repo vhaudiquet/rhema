@@ -9,10 +9,6 @@ fn home_points_every_convention_at_its_root() {
     );
     assert_eq!(home.skills(), PathBuf::from("/home/u/.godcode/skills"));
     assert_eq!(
-        home.subagents(),
-        PathBuf::from("/home/u/.godcode/subagents")
-    );
-    assert_eq!(
         home.system_prompt(),
         PathBuf::from("/home/u/.godcode/SYSTEM.md")
     );

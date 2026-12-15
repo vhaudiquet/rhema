@@ -22,7 +22,7 @@ use crate::onboarding::{OnboardingAction, OnboardingScreen};
 use crate::screens::{
     AddInstanceDialog, ChatAction, ChatState, ModelPickerAction, ModelPickerStatus, PickerScreen,
     ProfileAction, ProfileScreen, SettingsAction, SettingsScreen, SettingsSection, SkillRow,
-    SkillSource, SubagentRow, SubagentSource,
+    SkillSource,
 };
 use crate::store::ConfigStore;
 use crate::transcript::Transcript;
@@ -41,12 +41,9 @@ pub use setup::{
 };
 pub(crate) use setup::{
     NO_PROVIDER_HELP, context_tokens, decision_shell, jobs_shell, kit_for_shell, search_shell,
-    startup_profile, startup_sandbox, vision_shell,
+    startup_profile, startup_sandbox, subagent_providers, vision_shell,
 };
-use setup::{
-    estimate_history_tokens, profile_sandbox, session_agent_config, shadow_builtin, skill_rows,
-    subagent_rows,
-};
+use setup::{estimate_history_tokens, profile_sandbox, session_agent_config, skill_rows};
 
 /// A `/switch` pick: the provider, instance, and model this session
 /// runs without the profile storing them.
@@ -667,7 +664,6 @@ impl App {
                         effective.model.clone(),
                         provider.clone(),
                         &setup.config.skills_disabled,
-                        &setup.config.disabled_subagents,
                         setup.config.subagent_jobs,
                         &effective,
                         setup

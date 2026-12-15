@@ -100,6 +100,9 @@ pub enum ModelPickerAction {
         /// The model's id.
         id: String,
     },
+    /// The special "none" row was chosen: clear the setting the
+    /// picker edits (the subagent default model's "same as session").
+    ChooseNone,
     /// Leave the picker: back to the chat, or back to the page that
     /// embedded it. The host decides.
     Back,
@@ -111,6 +114,9 @@ pub enum ModelPickerAction {
 /// first when the catalog is empty, then the filtered catalog.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PickerRow<'a> {
+    /// The special "none" row a host asks for (the subagent default
+    /// model's "Same as the session model").
+    None(&'a str),
     /// The model the profile already runs.
     Current(&'a CurrentModel),
     /// A catalog entry.
@@ -121,6 +127,7 @@ impl<'a> PickerRow<'a> {
     /// The provider's config name.
     pub fn provider(&self) -> &'a str {
         match self {
+            PickerRow::None(_) => "",
             PickerRow::Current(current) => &current.provider,
             PickerRow::Catalog(entry) => entry.provider,
         }
@@ -130,6 +137,7 @@ impl<'a> PickerRow<'a> {
     /// normalized name, else the provider's kind.
     pub fn namespace(&self) -> String {
         match self {
+            PickerRow::None(_) => String::new(),
             PickerRow::Current(current) => {
                 model_namespace(current.instance.as_deref(), &current.provider)
             }
@@ -140,6 +148,7 @@ impl<'a> PickerRow<'a> {
     /// The instance the row came from, when one is named.
     pub fn instance(&self) -> Option<&'a str> {
         match self {
+            PickerRow::None(_) => None,
             PickerRow::Current(current) => current.instance.as_deref(),
             PickerRow::Catalog(entry) => entry.instance.as_deref(),
         }
@@ -148,6 +157,7 @@ impl<'a> PickerRow<'a> {
     /// The model id.
     pub fn id(&self) -> &'a str {
         match self {
+            PickerRow::None(_) => "",
             PickerRow::Current(current) => &current.id,
             PickerRow::Catalog(entry) => &entry.model.id,
         }
@@ -157,9 +167,14 @@ impl<'a> PickerRow<'a> {
     /// none, so the renderer draws it without price or context.
     pub fn card(&self) -> Option<&'a ModelCard> {
         match self {
-            PickerRow::Current(_) => None,
+            PickerRow::None(_) | PickerRow::Current(_) => None,
             PickerRow::Catalog(entry) => Some(&entry.model),
         }
+    }
+
+    /// Whether this is the special none row.
+    pub fn is_none(&self) -> bool {
+        matches!(self, PickerRow::None(_))
     }
 }
 
@@ -190,6 +205,9 @@ pub struct ModelPicker {
     /// succeeded; the footer names them so a missing catalog is never
     /// silent.
     pub failed: Vec<&'static str>,
+    /// An optional leading "none" row, named by its label ("Same as
+    /// the session model"). `None` lists only models.
+    pub none_label: Option<String>,
     /// The filter text; printable keys extend it without any prefix.
     pub filter: String,
     /// Index into [`Self::rows`] of the highlighted row.
@@ -213,6 +231,7 @@ impl ModelPicker {
             today: today(),
             show_all: false,
             current: None,
+            none_label: None,
             unavailable: Vec::new(),
             failed: Vec::new(),
             filter: String::new(),
@@ -272,6 +291,13 @@ impl ModelPicker {
     /// offers until a catalog lands.
     pub fn with_current(mut self, current: Option<CurrentModel>) -> Self {
         self.current = current;
+        self
+    }
+
+    /// The same picker with a leading none row carrying `label`; a
+    /// matching filter narrows it like any other row.
+    pub fn with_none_label(mut self, label: impl Into<String>) -> Self {
+        self.none_label = Some(label.into());
         self
     }
 
@@ -344,6 +370,12 @@ impl ModelPicker {
     /// filtered catalog.
     pub fn rows(&self) -> Vec<PickerRow<'_>> {
         let mut rows = Vec::new();
+        if let Some(label) = &self.none_label {
+            let needle = self.filter.to_lowercase();
+            if needle.is_empty() || label.to_lowercase().contains(&needle) {
+                rows.push(PickerRow::None(label));
+            }
+        }
         if self.filter.is_empty()
             && self.models.is_empty()
             && let Some(current) = &self.current
@@ -454,6 +486,7 @@ impl ModelPicker {
             return ModelPickerAction::None;
         }
         match self.rows().get(self.selected) {
+            Some(PickerRow::None(_)) => ModelPickerAction::ChooseNone,
             Some(row) => ModelPickerAction::Choose {
                 provider: row.provider().to_owned(),
                 instance: row.instance().map(str::to_owned),

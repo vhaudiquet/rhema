@@ -10,7 +10,7 @@
 //! hands the agent a [`ShellSandbox`] executor instead, the tool's
 //! spec, caps, and error shaping are unchanged wherever commands run.
 //! Everything else stays host-side: profiles, sessions, config reads,
-//! subagent definition discovery, the skills' discovery itself.
+//! the skills' discovery itself.
 //!
 //! A non-local choice is also a shared instance: the assembly runs
 //! under the instance's cross-process lock ([`InstanceLock`]),
@@ -1074,7 +1074,7 @@ impl Sandboxed {
     /// Puts the assembled tool set and the seeded skill list on a
     /// host-agent config. Runs BEFORE the subagent wire: their inner
     /// shell inherits the executor installed here
-    /// (`ShellTools::executor()`), while their definition discovery
+    /// (`ShellTools::executor()`), while the skills discovery
     /// stays host-side.
     pub fn apply_tools(&self, config: &mut HostAgentConfig) {
         config.tools = Some(self.tools.clone());

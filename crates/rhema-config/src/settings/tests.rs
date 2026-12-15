@@ -59,27 +59,52 @@ fn disabled_skills_round_trip_and_default_to_quiet() {
 }
 
 #[test]
-fn disabled_subagents_round_trip_and_default_to_quiet() {
-    // No subagent is off by default.
-    assert!(Settings::default().disabled_subagents.is_empty());
+fn legacy_disabled_subagents_still_load_and_drop_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "profiles: {}\ndisabled_subagents: [scout, reviewer]\n",
+    )
+    .unwrap();
+    let loaded = Settings::load_from(&path).unwrap();
+    assert_eq!(
+        loaded.ignored_disabled_subagents,
+        serde_json::json!(["scout", "reviewer"])
+    );
+    Settings::save_to(&path, &loaded).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !raw.contains("disabled_subagents"),
+        "the ignored field never serializes: {raw}"
+    );
+}
+
+#[test]
+fn subagent_model_round_trips_in_the_profile_and_defaults_to_session() {
+    assert_eq!(Profile::default().subagent_model, None);
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
+    let profile = Profile {
+        subagent_model: Some("opencode-go/deepseek-v4.1-flash".into()),
+        ..Profile::default()
+    };
     let settings = Settings {
-        disabled_subagents: BTreeSet::from(["scout".to_owned(), "reviewer".to_owned()]),
+        profiles: BTreeMap::from([("personal".to_owned(), profile)]),
         ..Settings::default()
     };
     Settings::save_to(&path, &settings).unwrap();
     let loaded = Settings::load_from(&path).unwrap();
     assert_eq!(
-        loaded.disabled_subagents,
-        BTreeSet::from(["scout".to_owned(), "reviewer".to_owned()])
+        loaded.profiles["personal"].subagent_model.as_deref(),
+        Some("opencode-go/deepseek-v4.1-flash")
     );
-    // A file written before the field existed keeps reading as the
-    // quiet state.
+    // A file written before the field existed reads as the session's
+    // model.
     std::fs::write(&path, "profiles: {}\n").unwrap();
     let old = Settings::load_from(&path).unwrap();
-    assert!(old.disabled_subagents.is_empty());
+    assert_eq!(old.effective(Some("personal")).subagent_model, None);
 }
 
 #[test]
@@ -110,6 +135,7 @@ fn config_round_trips_through_disk_as_yaml() {
         profiles: BTreeMap::from([(
             "personal".to_owned(),
             Profile {
+                subagent_model: None,
                 ignored_mcp_servers: serde_json::Value::Null,
                 sandbox_instances: BTreeMap::new(),
                 websearch_enabled: None,
@@ -173,7 +199,7 @@ fn config_round_trips_through_disk_as_yaml() {
         )]),
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
-        disabled_subagents: BTreeSet::new(),
+        ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
     };
     Settings::save_to(&path, &config).unwrap();
@@ -297,7 +323,7 @@ fn profiles_are_isolated_from_each_other() {
         ]),
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
-        disabled_subagents: BTreeSet::new(),
+        ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
     };
     let work = config.effective(Some("work"));
@@ -379,7 +405,7 @@ fn migration_moves_literals_into_the_store_and_round_trips() {
         ]),
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
-        disabled_subagents: BTreeSet::new(),
+        ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
     };
     let store = VolatileSecretStore::new();

@@ -25,8 +25,6 @@ use rhema_submissions::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::def::SubagentDef;
-
 /// The kind tag of a subagent.
 pub const NAME: &str = "subagent";
 
@@ -41,7 +39,7 @@ pub const DESCRIPTOR_KEY: &str = "subagent";
 pub struct Payload {
     /// The child session the work lives in.
     pub child: SessionId,
-    /// Which definition it runs.
+    /// The job label, kept for compatibility with older child records.
     pub def: String,
     /// What the parent asked.
     pub prompt: String,
@@ -54,7 +52,7 @@ pub struct Payload {
 /// model call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Descriptor {
-    /// The definition the child runs.
+    /// The job label, kept for compatibility with older child records.
     pub def: String,
     /// What the parent asked.
     pub prompt: String,
@@ -333,11 +331,6 @@ fn verdict(child: &Session) -> Recovery {
 /// A kind tag for registration, validated once.
 pub fn kind() -> KindName {
     KindName::new(NAME).expect("the built-in tag is a valid kind name")
-}
-
-/// The definition a child's descriptor names, from `defs`.
-pub fn definition<'a>(defs: &'a [SubagentDef], name: &str) -> Option<&'a SubagentDef> {
-    defs.iter().find(|def| def.name == name)
 }
 
 #[cfg(test)]

@@ -264,13 +264,13 @@ pub(crate) fn render_settings(
         text_width,
         about_logo.map(|rect| rect.height),
     );
-    // The Models page's rows are the shared picker's, drawn under the
+    // A page whose rows are the shared picker's draws it under the
     // page's heading: one cursor, the page's, over one list.
-    let models_page = settings.section == SettingsSection::Models;
+    let picker_page = settings.picking_model();
     // The page scrolls to its selected row: a short terminal keeps the
     // selection in view rather than clipping it.
     let viewport = content_area.height.saturating_sub(1);
-    let scroll = if models_page {
+    let scroll = if picker_page {
         0
     } else {
         row_hits
@@ -339,7 +339,7 @@ pub(crate) fn render_settings(
             piece.slot = index as u16 + 1;
         }
     }
-    if models_page && content_area.height > top + 2 {
+    if picker_page && content_area.height > top + 2 {
         // Under the header the page builder laid out. The list sits on
         // the page's own text column, so its cursor lands where every
         // other page's row cursor lands, under the title, and its
@@ -373,7 +373,7 @@ pub(crate) fn render_settings(
             hits.push((rect, SettingsHit::PageRow(index)));
         }
     }
-    let footer = if models_page {
+    let footer = if picker_page {
         // The page's keys follow the list's state: filter and pick once
         // the catalog settles, pick only while rows land, nothing but
         // the escape when there is no list at all.
@@ -968,7 +968,11 @@ fn section_state(settings: &crate::screens::SettingsScreen) -> Option<String> {
         SettingsSection::Profiles => settings.profile.clone(),
         SettingsSection::Sandbox => settings.sandbox_active.stored_name().to_owned(),
         SettingsSection::Skills => counted(settings.skills.len(), "skill"),
-        SettingsSection::Subagents => counted(settings.subagents.len(), "definition"),
+        SettingsSection::Subagents => settings
+            .stored
+            .subagent_model
+            .clone()
+            .unwrap_or_else(|| "session model".to_owned()),
         SettingsSection::Mcp => counted(settings.mcp.len(), "server"),
         SettingsSection::WebSearch => on_off(settings.websearch_enabled),
         SettingsSection::Decision => on_off(settings.decision_enabled),
@@ -999,7 +1003,7 @@ fn counted(count: usize, noun: &str) -> String {
 /// the page: a key is advertised only where it does something. The
 /// `selected_*` helpers answer `None` on the add rows, so each page's
 /// add row gets the hint that opens its dialog.
-fn page_footer(settings: &crate::screens::SettingsScreen, width: usize) -> String {
+fn page_footer(settings: &crate::screens::SettingsScreen, _width: usize) -> String {
     match settings.section {
         SettingsSection::Models => String::new(),
         SettingsSection::Providers => {
@@ -1023,13 +1027,8 @@ fn page_footer(settings: &crate::screens::SettingsScreen, width: usize) -> Strin
         SettingsSection::Subagents => {
             if settings.on_subagent_cap() {
                 "-/+ or 1-9 set the cap".to_owned()
-            } else if let Some(row) = settings.selected_subagent() {
-                let mut hints = "enter/e edits · space toggles".to_owned();
-                let note = "; the built-in is copied to the global dir first";
-                if row.path.is_none() && width >= hints.chars().count() + note.chars().count() + 2 {
-                    hints.push_str(note);
-                }
-                hints
+            } else if settings.on_subagent_model() {
+                "enter chooses the default model".to_owned()
             } else {
                 String::new()
             }
@@ -1111,6 +1110,9 @@ pub(crate) fn settings_page(
     let (mut lines, footer, row_hits) = match settings.section {
         // The picker draws this page's rows under the heading.
         SettingsSection::Models => (lines, Vec::new(), Vec::new()),
+        SettingsSection::Subagents if settings.subagent_model_picking => {
+            (lines, Vec::new(), Vec::new())
+        }
         SettingsSection::Providers => {
             let provider_value = match settings.stored.provider_name() {
                 None => Span::raw("None".to_owned()).fg(theme.warn),
@@ -1473,10 +1475,9 @@ pub(crate) fn settings_page(
             (lines, footer(&hints), row_hits)
         }
         SettingsSection::Subagents => {
-            // The cap leads, the page's one setting: the definitions
-            // under it are a catalog. An unset row draws the number it
-            // runs at, the framework's default, with `default` after
-            // it; a set row draws the stored width and no tag.
+            // The cap leads, the default model follows. An unset cap
+            // draws the number it runs at, the framework's default,
+            // with `default` after it; a set cap draws the stored width.
             let cap_selected = settings.row == 0;
             let mut cap_line = Line::from(vec![
                 super::chrome::marker(cap_selected, theme),
@@ -1490,88 +1491,37 @@ pub(crate) fn settings_page(
             }
             let cap_hit = lines.len();
             lines.push(settings_row(cap_line, cap_selected, theme));
-            lines.push(Line::default());
-            lines.extend(settings_field(
-                "Global",
+
+            let model_selected = settings.row == 1;
+            let model_line = Line::from(vec![
+                super::chrome::marker(model_selected, theme),
+                Span::raw("Default subagent model").fg(theme.text),
+                Span::raw("  ").fg(theme.text3),
                 Span::raw(
                     settings
-                        .subagents_global_dir
+                        .stored
+                        .subagent_model
                         .clone()
-                        .unwrap_or_else(|| "None".into()),
+                        .unwrap_or_else(|| "Same as the session model".to_owned()),
                 )
                 .fg(theme.text),
-                theme,
-                width,
-            ));
-            lines.extend(settings_field(
-                "Workspace",
-                Span::raw(settings.subagents_workspace_dir.clone()).fg(theme.text),
-                theme,
-                width,
-            ));
+            ]);
+            let model_hit = lines.len();
+            lines.push(settings_row(model_line, model_selected, theme));
             lines.push(Line::default());
-            if settings.subagents.is_empty() {
-                lines.extend(settings_hint("No subagents discovered", theme, width));
-            }
-            let mut row_hits = vec![(cap_hit, SettingsHit::PageRow(0))];
-            for (index, subagent) in settings.subagents.iter().enumerate() {
-                // The cap row is row zero; a definition's interactive
-                // row is its position past it.
-                let selected = index + 1 == settings.row;
-                // The hit rect lands on the name line; the detail lines
-                // under it are description, not a second target.
-                row_hits.push((lines.len(), SettingsHit::PageRow(index + 1)));
-                let line = Line::from(vec![
-                    super::chrome::marker(selected, theme),
-                    Span::raw(subagent.name.clone()).fg(if subagent.enabled {
-                        theme.text
-                    } else {
-                        theme.text3
-                    }),
-                    Span::raw(format!(" · {}", subagent.source.label())).fg(theme.text3),
-                    Span::raw("  ").fg(theme.text3),
-                    row_state(
-                        if subagent.enabled {
-                            RowState::On
-                        } else {
-                            RowState::Off
-                        },
-                        theme,
-                    ),
-                ]);
-                lines.push(settings_row(line, selected, theme));
-                // The description, at most two rows: prose, indented
-                // like the name, an ellipsis when it does not fit. Only
-                // the selected row spells itself out.
-                if !selected {
-                    continue;
-                }
-                lines.extend(crate::ui::wrap_clamped(
-                    &subagent.description,
-                    width,
-                    4,
-                    2,
-                    Style::default().fg(theme.text3),
-                ));
-                // Overrides only: a definition that changes nothing
-                // renders no meta line, the session's model and the
-                // default step budget are the norm, and a number that
-                // looks configured when it is a default reads wrong.
-                let mut meta = Vec::new();
-                if let Some(model) = &subagent.model {
-                    meta.push(model.clone());
-                }
-                if let Some(steps) = subagent.max_steps {
-                    meta.push(format!("{steps} steps max"));
-                }
-                if !meta.is_empty() {
-                    lines.extend(wrap_line(
-                        &Line::from(Span::raw(format!("    {}", meta.join(" · "))).fg(theme.text3)),
-                        width,
-                    ));
-                }
-            }
-            (lines, footer(&hints), row_hits)
+            lines.extend(settings_hint(
+                "Subagents run one generic prompt; the model supplies the task.",
+                theme,
+                width,
+            ));
+            (
+                lines,
+                footer(&hints),
+                vec![
+                    (cap_hit, SettingsHit::PageRow(0)),
+                    (model_hit, SettingsHit::PageRow(1)),
+                ],
+            )
         }
         SettingsSection::Mcp => {
             if settings.mcp.is_empty() {

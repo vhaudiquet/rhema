@@ -171,11 +171,9 @@ impl AgentAssembly {
             // the whole list, nothing filtered here.
             disabled_skills: Default::default(),
             mcp: None,
-            // No subagent wire runs here (nothing discovers off a
-            // filesystem), so nothing to hold back either, and no
-            // provider factory to resolve a cross-provider `model`
-            // against.
-            disabled_subagents: std::collections::BTreeSet::new(),
+            // No subagent wire runs here, and no provider factory to
+            // resolve a cross-provider `model` against.
+            subagent_model: None,
             subagent_jobs: None,
             subagent_providers: None,
             // No conversation key yet: the assembly is the durable

@@ -21,8 +21,7 @@ pub enum SettingsSection {
     Appearance,
     /// The discovered skills.
     Skills,
-    /// The cap on parallel jobs, then the discovered subagent
-    /// definitions, editable in `$EDITOR`.
+    /// The cap on parallel jobs and the default subagent model.
     Subagents,
     /// The session's MCP servers: list, add, mute, remove.
     Mcp,
@@ -189,13 +188,17 @@ pub enum SettingsAction {
     ToggleScrollbar,
     /// Put every Appearance choice back to its startup default.
     ResetAppearance,
-    /// Enter or `e` on a subagent row: open the definition in `$EDITOR`.
-    /// The built-in has no file, the app copies it into the global
-    /// directory first, where it shadows the built-in from then on.
-    EditSubagent,
-    /// Space on a subagent row: flip the definition's on/off state
-    /// (enter stays the edit, the skills page's toggle's twin).
-    ToggleSubagent,
+    /// Enter on the Subagents page's default-model row: open the model
+    /// picker.
+    OpenSubagentModelPicker,
+    /// A model was chosen in the default-model picker: it becomes the
+    /// profile's default subagent model.
+    ChooseSubagentModel,
+    /// The "Same as the session model" row was chosen: clear the
+    /// profile's default subagent model.
+    ChooseSubagentModelSame,
+    /// Esc left the default-model picker without a pick.
+    CloseSubagentModelPicker,
     /// `-` on the Subagents page's cap row: one fewer job at once.
     SubagentJobsDown,
     /// `+` (or `=`) on the cap row: one more job at once.
@@ -399,53 +402,6 @@ impl SkillSource {
     }
 }
 
-/// Where a subagent definition lives. The same discovery rules as the
-/// skills': the global directory, the workspace, project shadowing
-/// global, and one definition that is not on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubagentSource {
-    /// The built-in `general-purpose`, present without any file.
-    Builtin,
-    /// A folder under the config directory.
-    Global,
-    /// A folder under the workspace's `.rhema/subagents`.
-    Workspace,
-}
-
-impl SubagentSource {
-    /// The tag the page draws after the name.
-    pub fn label(self) -> &'static str {
-        match self {
-            SubagentSource::Builtin => "built-in",
-            SubagentSource::Global => "global",
-            SubagentSource::Workspace => "workspace",
-        }
-    }
-}
-
-/// One discovered subagent row of the Subagents page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentRow {
-    /// Whether the definition reaches the subagent wire's catalog,
-    /// the config's `disabled_subagents` set, inverted. Off rows still
-    /// list, dimmed; only discovery filters them.
-    pub enabled: bool,
-    /// The definition's folder name.
-    pub name: String,
-    /// The frontmatter description the parent triggers on.
-    pub description: String,
-    /// The model the subagent's requests carry; `None` inherits the
-    /// parent's.
-    pub model: Option<String>,
-    /// The step budget; `None` uses the discovery default.
-    pub max_steps: Option<u32>,
-    /// Where the definition lives.
-    pub source: SubagentSource,
-    /// The `SUBAGENT.md` to edit; `None` only for the built-in, whose
-    /// first edit copies it into the global directory.
-    pub path: Option<PathBuf>,
-}
-
 /// The settings screen: a sidebar of sections on the left, the selected
 /// section's page on the right, and, over the Providers page, the
 /// pop-in dialog that adds a login. The Providers page is live (its
@@ -554,13 +510,8 @@ pub struct SettingsScreen {
     /// `None` means the settings name none and the framework's default
     /// stands, which the row draws as its value plus a `default` tag.
     pub subagent_jobs: Option<usize>,
-    /// The discovered subagent definitions, built-in and discovered
-    /// merged.
-    pub subagents: Vec<SubagentRow>,
-    /// The global subagents directory, when one resolves.
-    pub subagents_global_dir: Option<String>,
-    /// The workspace's own subagents directory.
-    pub subagents_workspace_dir: String,
+    /// Whether the Subagents page's model picker is open over the page.
+    pub subagent_model_picking: bool,
     // The Usage page's snapshot.
     /// The active backend's subscription allowance, tagged with the
     /// backend's config name.
@@ -655,9 +606,7 @@ impl SettingsScreen {
             skills_global_dir: None,
             skills_workspace_dir: String::new(),
             subagent_jobs: None,
-            subagents: Vec::new(),
-            subagents_global_dir: None,
-            subagents_workspace_dir: String::new(),
+            subagent_model_picking: false,
             allowance: None,
             last_turn: None,
             transcript: None,
@@ -682,6 +631,8 @@ impl SettingsScreen {
             SettingsSection::ALL[0]
         };
         self.row = 0;
+        self.subagent_model_picking = false;
+        self.model_picker.none_label = None;
         self.seed_model_cursor();
     }
 
@@ -749,9 +700,9 @@ impl SettingsScreen {
     }
 
     /// Puts the page's cursor on row `index`, whatever the page lists:
-    /// the Models rows are the picker's.
+    /// a page whose rows are the picker's selects inside the picker.
     pub fn select_row(&mut self, index: usize) {
-        if self.section == SettingsSection::Models {
+        if self.picking_model() {
             self.model_picker.selected = index;
         } else {
             self.row = index;
@@ -971,19 +922,23 @@ impl SettingsScreen {
     }
 
     /// Whether the row under the cursor is the Subagents page's cap
-    /// row, the page's only row that is not a definition.
+    /// row.
     pub fn on_subagent_cap(&self) -> bool {
         self.section == SettingsSection::Subagents && self.dialog.is_none() && self.row == 0
     }
 
-    /// The highlighted subagent row; `None` anywhere but the Subagents
-    /// page, with the dialog up, or on the cap row.
-    pub fn selected_subagent(&self) -> Option<&SubagentRow> {
-        if self.section != SettingsSection::Subagents || self.dialog.is_some() {
-            return None;
-        }
-        // Row zero is the cap, not a definition.
-        self.subagents.get(self.row.checked_sub(1)?)
+    /// Whether the row under the cursor is the Subagents page's
+    /// default-model row.
+    pub fn on_subagent_model(&self) -> bool {
+        self.section == SettingsSection::Subagents && self.dialog.is_none() && self.row == 1
+    }
+
+    /// Whether the shared model picker is the page's active list: the
+    /// Models page always, the Subagents page while its default-model
+    /// picker is open.
+    pub fn picking_model(&self) -> bool {
+        self.section == SettingsSection::Models
+            || (self.section == SettingsSection::Subagents && self.subagent_model_picking)
     }
 
     /// The highlighted skills row; `None` anywhere but the Skills page,
@@ -1051,8 +1006,8 @@ impl SettingsScreen {
             SettingsSection::Sandbox => self.sandbox_rows().len(),
             SettingsSection::Appearance => 7,
             SettingsSection::Skills => self.skills.len(),
-            // The cap row leads; the definitions follow it.
-            SettingsSection::Subagents => self.subagents.len() + 1,
+            // The cap row leads, the default-model row follows.
+            SettingsSection::Subagents => 2,
             SettingsSection::Mcp => self.mcp.len() + 1,
             // The switch row leads; the web search and decision rows
             // already carry their add row; the MCP rows do not, hence
@@ -1077,6 +1032,13 @@ impl SettingsScreen {
 
     /// What Enter (or a click) does on the page's selected row.
     pub fn enter_action(&self) -> SettingsAction {
+        if self.section == SettingsSection::Subagents && self.subagent_model_picking {
+            return match self.model_picker.selected_row() {
+                Some(row) if row.is_none() => SettingsAction::ChooseSubagentModelSame,
+                Some(_) => SettingsAction::ChooseSubagentModel,
+                None => SettingsAction::None,
+            };
+        }
         match self.section {
             SettingsSection::Providers => match self.selected_instance() {
                 Some(_) => SettingsAction::ActivateInstance,
@@ -1095,12 +1057,10 @@ impl SettingsScreen {
                 5 => SettingsAction::ToggleScrollbar,
                 _ => SettingsAction::ResetAppearance,
             },
-            SettingsSection::Subagents => match self.selected_subagent() {
-                Some(_) => SettingsAction::EditSubagent,
-                // The cap row has no second verb: `-`, `+`, and the
-                // digits carry it.
-                None => SettingsAction::None,
-            },
+            SettingsSection::Subagents if self.row == 1 => SettingsAction::OpenSubagentModelPicker,
+            // The cap row has no Enter verb: `-`, `+`, and the digits
+            // carry it.
+            SettingsSection::Subagents => SettingsAction::None,
             SettingsSection::Sandbox => {
                 if self.selected_sandbox_instance().is_some() {
                     SettingsAction::SelectSandboxInstance
@@ -1329,29 +1289,32 @@ impl SettingsScreen {
                 _ => SettingsAction::None,
             };
         }
-        // The Models page's picker answers Ctrl-A with its show-all
-        // toggle; every other control key stays dead here.
+        // A page whose list is the shared picker answers Ctrl-A with
+        // its show-all toggle; every other control key stays dead here.
         if key.modifiers.contains(KeyModifiers::CONTROL)
-            && !(self.section == SettingsSection::Models
-                && matches!(key.code, KeyCode::Char('a' | 'A')))
+            && !(self.picking_model() && matches!(key.code, KeyCode::Char('a' | 'A')))
         {
             return SettingsAction::None;
         }
-        // The Models page's rows are the shared picker's: it takes every
+        // A page whose rows are the shared picker's: it takes every
         // key, so typing filters, the vertical arrows walk the catalog,
         // and the page has one cursor rather than two. The sidebar keys
         // stay the page's, or the page would be a trap.
-        if self.section == SettingsSection::Models
+        if self.picking_model()
             && !matches!(
                 key.code,
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
             )
         {
+            let subagent = self.section == SettingsSection::Subagents;
             return match self.model_picker.handle_key(key) {
                 ModelPickerAction::None => SettingsAction::None,
+                ModelPickerAction::Back if subagent => SettingsAction::CloseSubagentModelPicker,
                 ModelPickerAction::Back => SettingsAction::Back,
                 ModelPickerAction::Retry => SettingsAction::RetryModels,
+                ModelPickerAction::Choose { .. } if subagent => SettingsAction::ChooseSubagentModel,
                 ModelPickerAction::Choose { .. } => SettingsAction::ChooseModel,
+                ModelPickerAction::ChooseNone => SettingsAction::ChooseSubagentModelSame,
             };
         }
         match key.code {
@@ -1400,9 +1363,6 @@ impl SettingsScreen {
             KeyCode::Char('c') if self.selected_profile().is_some() => {
                 SettingsAction::CycleProfileColor
             }
-            KeyCode::Char('e') if self.selected_subagent().is_some() => {
-                SettingsAction::EditSubagent
-            }
             KeyCode::Char('-') if self.on_subagent_cap() => SettingsAction::SubagentJobsDown,
             KeyCode::Char('+' | '=') if self.on_subagent_cap() => SettingsAction::SubagentJobsUp,
             KeyCode::Char(digit @ '1'..='9') if self.on_subagent_cap() => {
@@ -1410,9 +1370,6 @@ impl SettingsScreen {
             }
             KeyCode::Char(' ' | 't') if self.selected_skill().is_some() => {
                 SettingsAction::ToggleSkill
-            }
-            KeyCode::Char(' ') if self.selected_subagent().is_some() => {
-                SettingsAction::ToggleSubagent
             }
             KeyCode::Char(' ') if self.selected_mcp_server().is_some() => {
                 SettingsAction::ToggleMcpServer

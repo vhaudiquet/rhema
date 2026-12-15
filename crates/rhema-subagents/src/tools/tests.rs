@@ -18,27 +18,10 @@ fn a_within_limit_report_passes_through() {
 }
 
 #[test]
-fn the_spec_carries_the_catalog_and_the_protocol() {
-    let defs = vec![
-        SubagentDef {
-            name: "reviewer".into(),
-            description: "reviews diffs".into(),
-            model: None,
-            max_steps: None,
-            body: "Review.".into(),
-        },
-        SubagentDef {
-            name: "scout".into(),
-            description: "explores the tree".into(),
-            model: None,
-            max_steps: None,
-            body: "Explore.".into(),
-        },
-    ];
-    let spec = SubagentTools::spec(&defs, &[]);
+fn the_spec_carries_the_protocol() {
+    let namespaces: Vec<String> = Vec::new();
+    let spec = SubagentTools::spec(&namespaces);
     assert_eq!(spec.name, "subagent");
-    assert!(spec.description.contains("reviewer: reviews diffs"));
-    assert!(spec.description.contains("scout: explores the tree"));
     // The protocol: start, notification, fetch, cache.
     assert!(
         spec.description.contains("background"),
@@ -48,17 +31,13 @@ fn the_spec_carries_the_catalog_and_the_protocol() {
     assert!(spec.description.contains("notification"));
     assert!(spec.description.contains("job id"));
     assert!(spec.description.contains("never a re-run"));
-    // The schema carries the optional id beside name and prompt.
+    // The schema carries the optional id beside prompt and model; no
+    // per-subagent name survives.
     let properties = spec.parameters["properties"].as_object().unwrap();
-    assert!(properties.contains_key("name"));
     assert!(properties.contains_key("prompt"));
     assert!(properties.contains_key("id"));
-    // The catalog also rides the schema as an enum, so a provider
-    // that validates enums refuses a typo before the call.
-    assert_eq!(
-        spec.parameters["properties"]["name"]["enum"],
-        json!(["reviewer", "scout"])
-    );
+    assert!(properties.contains_key("model"));
+    assert!(!properties.contains_key("name"));
     // The follow-up shape rides the same description and schema: a
     // stopped job takes `id` and `prompt`.
     assert!(
@@ -82,43 +61,27 @@ fn the_spec_carries_the_catalog_and_the_protocol() {
         "{}",
         spec.parameters["properties"]["prompt"]
     );
-    // The shapes are exclusive; the schema subset cannot say
-    // `oneOf`, so the id field says it.
-    assert!(
-        spec.parameters["properties"]["id"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("never beside"),
-        "{}",
-        spec.parameters["properties"]["id"]
-    );
 }
 
-/// The spec teaches where a run rides: the provider list rides the
+/// The spec teaches where a run rides: the namespace list rides the
 /// description and the schema, an empty list reading honestly.
 #[test]
 fn the_spec_teaches_the_model_argument() {
-    let defs = vec![SubagentDef {
-        name: "scout".into(),
-        description: "explores".into(),
-        model: None,
-        max_steps: None,
-        body: "Explore.".into(),
-    }];
-    let spec = SubagentTools::spec(&defs, &["google", "anthropic"]);
+    let namespaces = vec!["google".to_owned(), "anthropic".to_owned()];
+    let spec = SubagentTools::spec(&namespaces);
     assert!(
         spec.description
             .contains("available here: google, anthropic"),
         "{}",
         spec.description
     );
-    assert!(spec.description.contains("<provider>/<model>"));
+    assert!(spec.description.contains("<namespace>/<model>"));
     let properties = spec.parameters["properties"].as_object().unwrap();
     assert!(properties.contains_key("model"));
 
-    // No factory, no providers named: the session's own is the
-    // only one, and the spec says so instead of staying silent.
-    let spec = SubagentTools::spec(&defs, &[]);
+    // No factory, no namespaces named: the session's own is the only
+    // one, and the spec says so instead of staying silent.
+    let spec = SubagentTools::spec(&[]);
     assert!(
         spec.description
             .contains("No other provider is available here"),
@@ -128,67 +91,61 @@ fn the_spec_teaches_the_model_argument() {
     assert!(!spec.description.contains("available here:"));
 }
 
-/// Where a run rides: call model over frontmatter over the
-/// session's own, the `<provider>/<model>` split, and the honest
-/// failure when the kind has no credentials.
+/// Where a run rides: call model over the configured default over the
+/// session's own, the `<namespace>/<model>` split, and the honest
+/// failure when the namespace has no credentials.
 #[test]
 fn model_resolution_walks_the_precedence_ladder() {
-    let def_with_model = SubagentDef {
-        name: "reviewer".into(),
-        description: "reviews".into(),
-        model: Some("haiku-on-parent".into()),
-        max_steps: None,
-        body: "Review.".into(),
-    };
-    let plain = SubagentDef {
-        name: "scout".into(),
-        description: "explores".into(),
-        model: None,
-        max_steps: None,
-        body: "Explore.".into(),
-    };
     let parent = Recording::new();
     let other = Recording::new();
-    let factory: SubagentProviders = {
-        let other = other.clone();
-        Arc::new(move |kind: &str| (kind == "anthropic").then(|| other.clone() as _))
-    };
+    let factory = SubagentProviders::new(
+        {
+            let other = other.clone();
+            move |kind: &str| (kind == "anthropic").then(|| other.clone() as _)
+        },
+        vec!["anthropic".to_owned()],
+    );
     let tools = SubagentTools::new(
         parent.clone() as Arc<dyn ModelProvider>,
-        vec![plain.clone(), def_with_model.clone()],
         Arc::new(ShellTools::new("/workspace")),
         "parent-model",
     )
     .with_providers(factory);
 
-    // No argument, no frontmatter: the parent's.
-    let ride = tools.inner.resolve_model(None, &plain).unwrap();
+    // No argument, no configured default: the parent's.
+    let ride = tools.inner.resolve_model(None).unwrap();
     assert_eq!(ride.model, "parent-model");
     assert!(Arc::ptr_eq(
         &(ride.provider as Arc<dyn ModelProvider>),
         &(parent.clone() as Arc<dyn ModelProvider>)
     ));
 
-    // Frontmatter only: the definition's model, on the parent.
-    let ride = tools.inner.resolve_model(None, &def_with_model).unwrap();
+    // A configured default without a slash rides the parent provider.
+    let configured = SubagentTools::new(
+        parent.clone() as Arc<dyn ModelProvider>,
+        Arc::new(ShellTools::new("/workspace")),
+        "parent-model",
+    )
+    .with_subagent_model(Some("haiku-on-parent".into()));
+    let ride = configured.inner.resolve_model(None).unwrap();
     assert_eq!(ride.model, "haiku-on-parent");
     assert!(Arc::ptr_eq(
         &(ride.provider as Arc<dyn ModelProvider>),
         &(parent.clone() as Arc<dyn ModelProvider>)
     ));
 
-    // The call's argument wins over the frontmatter.
-    let ride = tools
+    // The call's argument wins over the configured default.
+    let ride = configured
         .inner
-        .resolve_model(Some("sonnet-on-parent"), &def_with_model)
+        .resolve_model(Some("sonnet-on-parent"))
         .unwrap();
     assert_eq!(ride.model, "sonnet-on-parent");
 
-    // A kind the factory resolves moves the provider, and only the
-    // tail after the first slash is the model id.
+    // A namespace the factory resolves moves the provider, and only
+    // the tail after the first slash is the model id.
     let ride = tools
         .inner
-        .resolve_model(Some("anthropic/claude-haiku"), &plain)
+        .resolve_model(Some("anthropic/claude-haiku"))
         .unwrap();
     assert_eq!(ride.model, "claude-haiku");
     assert!(Arc::ptr_eq(
@@ -196,41 +153,40 @@ fn model_resolution_walks_the_precedence_ladder() {
         &(other.clone() as Arc<dyn ModelProvider>)
     ));
 
-    // A first component naming no kind stays whole: an
+    // A first component naming no namespace stays whole: an
     // OpenRouter-style id rides the parent's provider.
     let ride = tools
         .inner
-        .resolve_model(Some("vendor/model-name"), &plain)
+        .resolve_model(Some("vendor/model-name"))
         .unwrap();
     assert_eq!(ride.model, "vendor/model-name");
 
     // A known kind without credentials fails the call, naming what
     // is available, never a silent ride on the session's own.
-    let why = expect_resolution_error(&tools.inner, Some("openrouter/mistral-large"), &plain);
+    let why = expect_resolution_error(&tools.inner, Some("openrouter/mistral-large"));
     assert!(why.contains("openrouter"), "{why}");
     assert!(why.contains("anthropic"), "{why}");
 
-    // A kind spelled with no model after the slash names nothing.
-    let why = expect_resolution_error(&tools.inner, Some("anthropic/"), &plain);
+    // A namespace spelled with no model after the slash names nothing.
+    let why = expect_resolution_error(&tools.inner, Some("anthropic/"));
     assert!(why.contains("no model"), "{why}");
 
     // Without a factory installed, the same spellings fail the
     // same way.
     let bare = SubagentTools::new(
         parent.clone() as Arc<dyn ModelProvider>,
-        vec![plain],
         Arc::new(ShellTools::new("/workspace")),
         "parent-model",
     );
-    let why = expect_resolution_error(&bare.inner, Some("anthropic/claude-haiku"), &def_with_model);
+    let why = expect_resolution_error(&bare.inner, Some("anthropic/claude-haiku"));
     assert!(why.contains("no usable credentials"), "{why}");
 }
 
 /// The failure a resolution must carry, asserted to be a failure
 /// first, `Result`'s `Ok` half holds no `Debug` (a dyn provider),
 /// so `unwrap_err` cannot.
-fn expect_resolution_error(inner: &Inner, model: Option<&str>, def: &SubagentDef) -> String {
-    match inner.resolve_model(model, def) {
+fn expect_resolution_error(inner: &Inner, model: Option<&str>) -> String {
+    match inner.resolve_model(model) {
         Ok(_) => panic!("expected the resolution to fail"),
         Err(why) => why,
     }
@@ -290,27 +246,22 @@ impl ModelProvider for Recording {
 }
 
 /// The argument reaches the wire: a synchronous call with
-/// `<provider>/<model>` runs its first request on the other
+/// `<namespace>/<model>` runs its first request on the other
 /// provider with the tail as the model id, and a bare id rides the
 /// session's provider.
 #[tokio::test]
 async fn a_model_argument_moves_where_the_run_rides() {
     let session = Recording::new();
     let other = Recording::new();
-    let factory: SubagentProviders = {
-        let other = other.clone();
-        Arc::new(move |kind: &str| (kind == "anthropic").then(|| other.clone() as _))
-    };
-    let def = SubagentDef {
-        name: "scout".into(),
-        description: "explores".into(),
-        model: None,
-        max_steps: None,
-        body: "Explore.".into(),
-    };
+    let factory = SubagentProviders::new(
+        {
+            let other = other.clone();
+            move |kind: &str| (kind == "anthropic").then(|| other.clone() as _)
+        },
+        vec!["anthropic".to_owned()],
+    );
     let tools = SubagentTools::new(
         session.clone() as Arc<dyn ModelProvider>,
-        vec![def],
         Arc::new(ShellTools::new("/workspace")),
         "parent-model",
     )
@@ -321,7 +272,6 @@ async fn a_model_argument_moves_where_the_run_rides() {
         id: "c1".into(),
         name: "subagent".into(),
         args: serde_json::json!({
-            "name": "scout",
             "prompt": "go",
             "model": "anthropic/claude-haiku"
         }),
@@ -345,16 +295,8 @@ async fn a_model_argument_moves_where_the_run_rides() {
 #[tokio::test]
 async fn a_run_names_its_conversation_key_on_every_request() {
     let session = Recording::new();
-    let def = SubagentDef {
-        name: "scout".into(),
-        description: "explores".into(),
-        model: None,
-        max_steps: None,
-        body: "Explore.".into(),
-    };
     let tools = SubagentTools::new(
         session.clone() as Arc<dyn ModelProvider>,
-        vec![def],
         Arc::new(ShellTools::new("/workspace")),
         "parent-model",
     );
@@ -362,7 +304,7 @@ async fn a_run_names_its_conversation_key_on_every_request() {
     let call = ToolCall {
         id: "c1".into(),
         name: "subagent".into(),
-        args: serde_json::json!({ "name": "scout", "prompt": "go" }),
+        args: serde_json::json!({ "prompt": "go" }),
         provider_data: serde_json::Value::Null,
     };
     let ctx = rhema_core::ToolContext {
@@ -385,7 +327,7 @@ async fn a_run_names_its_conversation_key_on_every_request() {
     assert!(!keys.is_empty(), "the run made at least one call");
     assert!(
         keys.iter()
-            .all(|key| key.as_deref() == Some("turn-1/subagent:scout")),
+            .all(|key| key.as_deref() == Some("turn-1/subagent:general-purpose")),
         "{keys:?}"
     );
 }
@@ -650,7 +592,7 @@ fn a_running_tally_is_context_and_only_a_step_end_is_spend() {
 #[test]
 fn the_status_pump_reports_into_the_registry() {
     let registry = Arc::new(Registry::new(1));
-    let minted = registry.mint("scout");
+    let minted = registry.mint("general-purpose");
     registry.mark_running(&minted.id, Some("m".into()));
     let mut pump = StatusPump {
         registry: Arc::downgrade(&registry),

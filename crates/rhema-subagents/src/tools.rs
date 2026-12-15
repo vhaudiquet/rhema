@@ -1,8 +1,8 @@
-//! The `subagent` tool: one resolver, one tool, three shapes.
+//! The `subagent` tool: one resolver, one generic subagent, three shapes.
 //!
-//! `subagent(name, prompt)` **starts** a job: [`SubagentTools`] mints a
-//! job id in its [`Registry`], spawns the inner turn as a tokio task,
-//! and returns in-band at once, the result names the id and the
+//! `subagent(prompt)` **starts** a job: [`SubagentTools`] mints a job id
+//! in its [`Registry`], spawns the inner turn as a tokio task, and
+//! returns in-band at once, the result names the id and the
 //! notification that will follow. `subagent(id)` **fetches**: a
 //! finished job's cached report (a double-fetch returns the cache,
 //! never a re-run), a failed job's reason as an `is_error`, a running
@@ -16,24 +16,24 @@
 //! fetch or a follow-up must not launder the start's classification.
 //!
 //! The spawned task runs the same inner path a synchronous call always
-//! ran: a fresh [`Agent`] over the stamped parent
-//! prompt with the named [`SubagentDef`]'s body appended, a bounded
-//! step loop over the run's session, reading its history through the
-//! bounded transcript view. A first run's session is fresh, its first
-//! message the `prompt`; a restart continues the child session the
-//! failed run already committed, its spent history intact, so nothing
-//! the old run earned is thrown away or re-run.
+//! ran: a fresh [`Agent`] over the stamped parent prompt with the one
+//! embedded `SUBAGENT.md` system prompt appended, a bounded step loop
+//! over the run's session, reading its history through the bounded
+//! transcript view. A first run's session is fresh, its first message
+//! the `prompt`; a restart continues the child session the failed run
+//! already committed, its spent history intact, so nothing the old run
+//! earned is thrown away or re-run.
 //! The inner turn inherits five things and nothing else: where it
-//! rides, the call's optional `model` argument over the definition's
-//! frontmatter over the parent's provider and model, the first two
-//! free to move to another provider the frontend is logged into, the
-//! approval hook (captured at spawn off the parent's
-//! [`ShellTools`], held for the job's lifetime, a gate firing after
-//! the parent turn's end still consults the turn's policy), the job's
-//! own cancel flag (escape stops the main session, never the job), the
-//! thinking effort, and the stamped system prompt every inner agent
-//! runs under, the parent's own prompt (base template, skills,
-//! environment, user preferences) with the definition's body appended
+//! rides, the call's optional `model` argument over the configured
+//! default subagent model over the parent's provider and model, the
+//! first two free to move to another provider instance or kind the
+//! frontend carries, the approval hook (captured at spawn off the
+//! parent's [`ShellTools`], held for the job's lifetime, a gate firing
+//! after the parent turn's end still consults the turn's policy), the
+//! job's own cancel flag (escape stops the main session, never the
+//! job), the thinking effort, and the stamped system prompt every inner
+//! agent runs under, the parent's own prompt (base template, skills,
+//! environment, user preferences) with the generic body appended
 //! verbatim. Its inner lifecycle streams into the registry
 //! as the job's status, the UI's pinned line, and never into the
 //! call's result.
@@ -62,8 +62,8 @@ use rhema_host_agent::SubagentProviders;
 use rhema_provider::Retrying;
 use rhema_session_store::{SessionId, SessionStore};
 
-use crate::def::SubagentDef;
 use crate::kind;
+use crate::prompt::{GENERIC_NAME, MAX_STEPS, SYSTEM_PROMPT};
 use crate::registry::{Fetched, JobFailure, JobRerun, Registry, RestartJob, Sent};
 
 /// The report is cut at this size, in bytes and in char boundaries,
@@ -123,18 +123,18 @@ struct Inner {
     /// [`JOB_NETWORK_LADDER`]). A `model` argument naming another
     /// provider resolves through [`Inner::providers`] instead.
     provider: Arc<dyn ModelProvider>,
-    /// Resolves a provider kind to a turn provider: the frontend's
-    /// credential policy behind the `<provider>/<model>` spelling in
-    /// the call's `model` argument and a definition's frontmatter.
-    /// `None` means the session's provider is the only one, a
+    /// Resolves a namespace to a turn provider: the frontend's
+    /// credential policy behind the `<namespace>/<model>` spelling in
+    /// the call's `model` argument and the configured default subagent
+    /// model. `None` means the session's provider is the only one, a
     /// cross-provider spelling fails with that named.
     providers: Option<SubagentProviders>,
-    /// The kinds [`Inner::providers`] resolved when it was installed,
-    /// probed once at wire time: the provider list the spec teaches.
+    /// The namespaces [`Inner::providers`] resolves when it was
+    /// installed, probed once at wire time: the list the spec teaches.
     /// Credential answers can change mid-session (a `/login`), so a
     /// call resolves through the factory live and this list only
     /// informs the prompt.
-    provider_kinds: Vec<&'static str>,
+    provider_namespaces: Vec<String>,
     /// The dead-link waits a run's retry wrapper walks; the default
     /// is [`JOB_NETWORK_LADDER`], a test knob shortens it.
     network_ladder: Vec<Duration>,
@@ -145,11 +145,15 @@ struct Inner {
     /// [`CAPACITY_WAIT_START`], a test knob shortens it, and the
     /// ceiling still caps what the backoff grows to.
     capacity_wait: Duration,
-    /// The discovered definitions; the tool's catalog.
-    defs: Vec<SubagentDef>,
-    /// The model identifier a call and a definition without their own
-    /// `model` run on: the parent's.
+    /// The model identifier a call without its own `model` runs on when
+    /// no default subagent model is configured: the parent's.
     default_model: String,
+    /// The step budget one run gets; the crate default is
+    /// [`MAX_STEPS`], a caller may shorten it.
+    max_steps: u32,
+    /// The configured default subagent model spelling (`<namespace>/<model>`),
+    /// when the user chose one; `None` means the session's model.
+    subagent_model: Option<String>,
     /// The thinking effort the inner requests carry. The default,
     /// [`ThinkingEffort::Default`], lets the provider decide, and on a
     /// thinking-by-default backend with a bounded reply budget, that
@@ -211,7 +215,7 @@ impl ChildRun {
 
 /// Where one run rides: the provider its requests turn on and the
 /// model id they carry, the resolved form of the call's `model`
-/// argument over the definition's frontmatter over the session's own.
+/// argument over the configured default over the session's own.
 #[derive(Clone)]
 struct Ride {
     provider: Arc<dyn ModelProvider>,
@@ -287,53 +291,61 @@ impl Inner {
     }
 
     /// Resolves where one run rides: the call's `model` argument wins
-    /// over the definition's frontmatter, which wins over the parent's
-    /// provider and model. The spelling splits on its first `/`: a
-    /// first component naming a provider kind resolves through the
-    /// factory, unresolvable is an error naming what is available,
-    /// never a silent ride on the session's provider, while an
-    /// unknown first component (an OpenRouter-style id, say) stays
-    /// whole and rides the parent's provider. An explicit `<kind>/`
-    /// with an empty tail names no model.
-    fn resolve_model(&self, call_model: Option<&str>, def: &SubagentDef) -> Result<Ride, String> {
-        let spelling = call_model.or(def.model.as_deref());
-        let Some(spelling) = spelling else {
+    /// over the configured default subagent model, which wins over the
+    /// parent's provider and model. A spelling splits on its first `/`:
+    /// the head is a configured namespace (a normalized instance name
+    /// or provider kind resolved through the frontend's factory) and
+    /// the tail is the model id. An unresolvable namespace is an error
+    /// naming what is available, never a silent ride on the session's
+    /// provider; a spelling with no resolvable namespace stays whole on
+    /// the parent provider (an OpenRouter-style id, say). An explicit
+    /// `<namespace>/` with an empty tail names no model.
+    fn resolve_model(&self, call_model: Option<&str>) -> Result<Ride, String> {
+        let (spelling, from_config) = match call_model {
+            Some(spelling) => (Some(spelling), false),
+            None => (self.subagent_model.as_deref(), true),
+        };
+        let Some(spelling) = spelling
+            .map(str::trim)
+            .filter(|spelling| !spelling.is_empty())
+        else {
             return Ok(Ride {
                 provider: self.provider.clone(),
                 model: self.default_model.clone(),
                 spelling: None,
             });
         };
-        let spelling = spelling.trim();
-        if let Some((kind, rest)) = spelling.split_once('/') {
-            let known = rhema_config::PROVIDERS.iter().any(|info| info.name == kind);
-            if known {
-                let provider = self
-                    .providers
-                    .as_ref()
-                    .and_then(|providers| providers(kind))
-                    .ok_or_else(|| {
-                        let available = if self.provider_kinds.is_empty() {
-                            "none besides this session's own".to_owned()
-                        } else {
-                            self.provider_kinds.join(", ")
-                        };
-                        format!(
-                            "provider kind \"{kind}\" has no usable credentials here \
-                             (not logged in?); providers available to subagents: {available}"
-                        )
-                    })?;
-                let model = rest.trim();
-                if model.is_empty() {
+        if let Some((head, rest)) = spelling.split_once('/') {
+            let head = head.trim();
+            let rest = rest.trim();
+            if let Some(provider) = self
+                .providers
+                .as_ref()
+                .and_then(|providers| providers.resolve(head))
+            {
+                if rest.is_empty() {
                     return Err(format!(
-                        "\"{spelling}\" names a provider but no model after the slash"
+                        "\"{spelling}\" names a namespace but no model after the slash"
                     ));
                 }
                 return Ok(Ride {
                     provider,
-                    model: model.to_owned(),
+                    model: rest.to_owned(),
                     spelling: Some(spelling.to_owned()),
                 });
+            }
+            let looks_namespace = from_config
+                || rhema_config::provider_info(head).is_some()
+                || self.provider_namespaces.iter().any(|name| name == head);
+            if looks_namespace {
+                let available = if self.provider_namespaces.is_empty() {
+                    "none besides this session's own".to_owned()
+                } else {
+                    self.provider_namespaces.join(", ")
+                };
+                return Err(format!(
+                    "namespace \"{head}\" has no usable credentials here                      (not logged in?); available to subagents: {available}"
+                ));
             }
         }
         Ok(Ride {
@@ -344,34 +356,29 @@ impl Inner {
     }
 
     /// Builds the inner agent one run rides: the stamped prompt with
-    /// the definition's body, the resolver the caller built over the
-    /// run's shell (the same resolver a continuation revives dangling
-    /// calls through), and the provider wrapped in the job-tuned retry
-    /// ladder.
+    /// the generic `SUBAGENT.md` prompt, the resolver the caller built
+    /// over the run's shell (the same resolver a continuation revives
+    /// dangling calls through), and the provider wrapped in the
+    /// job-tuned retry ladder.
     fn agent(
         &self,
         ride: &Ride,
-        def: &SubagentDef,
         resolver: &Arc<dyn ToolResolver>,
         session_key: &str,
     ) -> Result<Agent, JobFailure> {
-        // The inner system prompt: the stamp with this definition's
-        // body appended verbatim. A body is plain text, never
-        // rendered, template syntax in it reaches the model as the
-        // author wrote it, so a definition written for another
-        // harness behaves as written. An empty stamp (direct
-        // constructions, tests) runs the body alone.
+        // The inner system prompt: the stamp with the one generic
+        // `SUBAGENT.md` prompt appended verbatim. An empty stamp
+        // (direct constructions, tests) runs the generic prompt alone.
         let system = if self.base.is_empty() {
-            def.body.clone()
+            SYSTEM_PROMPT.to_owned()
         } else {
-            format!("{}\n\n{}", self.base, def.body)
+            format!("{}\n\n{SYSTEM_PROMPT}", self.base)
         };
         // Each run wraps the provider the caller resolved in its own
         // fresh retry and transcript: the wrapper holds no state
         // across requests, so a per-run instance is the shared one's
         // exact equal, and the inner history lives and dies with the
-        // run, no mirror to share, no per-definition settings to
-        // plumb. The `zoom` half of `attach` is dropped on purpose,
+        // run, no mirror to share. The `zoom` half of `attach` is dropped on purpose,
         // the subagent's tool surface stays the shell alone.
         let retrying = Arc::new(Retrying::with_ladders(
             ride.provider.clone(),
@@ -397,7 +404,7 @@ impl Inner {
             .map_err(|err| JobFailure::Permanent(format!("its engine failed to build: {err}")))
     }
 
-    /// Runs one definition to its report, or to the reason it failed.
+    /// Runs one subagent to its report, or to the reason it failed.
     /// `ride` is the caller's resolution, this never consults the
     /// frontmatter or the default itself.
     ///
@@ -416,7 +423,6 @@ impl Inner {
     async fn run(
         &self,
         ride: &Ride,
-        def: &SubagentDef,
         prompt: &str,
         followup: Option<&str>,
         ctx: &ToolContext,
@@ -432,9 +438,9 @@ impl Inner {
         // routing or caching on it read it; the rest ignore it.
         let session_key = child
             .map(|id| id.as_str().to_owned())
-            .unwrap_or_else(|| format!("{}/subagent:{}", ctx.run_id, def.name));
+            .unwrap_or_else(|| format!("{}/subagent:{GENERIC_NAME}", ctx.run_id));
         let resolver = self.inner_resolver(inner_shell);
-        let mut agent = self.agent(ride, def, &resolver, &session_key)?;
+        let mut agent = self.agent(ride, &resolver, &session_key)?;
         if let Some(target) = self.child_run(child) {
             agent.set_commit_hook(Some(target.commit_hook()));
         }
@@ -447,7 +453,7 @@ impl Inner {
         };
         let inner_ctx = ToolContext {
             cwd: inner_shell.workspace().to_path_buf(),
-            run_id: format!("{}/subagent:{}", ctx.run_id, def.name),
+            run_id: format!("{}/subagent:{GENERIC_NAME}", ctx.run_id),
             cancelled: ctx.cancelled.clone(),
         };
 
@@ -493,7 +499,7 @@ impl Inner {
                 kind::write_descriptor(
                     &mut session,
                     &kind::Descriptor {
-                        def: def.name.clone(),
+                        def: GENERIC_NAME.to_owned(),
                         prompt: prompt.to_owned(),
                         model: ride.spelling.clone(),
                         parent: run.parent.clone(),
@@ -509,7 +515,7 @@ impl Inner {
                 kind::write_descriptor(
                     &mut session,
                     &kind::Descriptor {
-                        def: def.name.clone(),
+                        def: GENERIC_NAME.to_owned(),
                         prompt: input.to_owned(),
                         model: ride.spelling.clone(),
                         parent: run.parent.clone(),
@@ -533,7 +539,6 @@ impl Inner {
             .steps(
                 &mut agent,
                 &mut session,
-                def,
                 ctx,
                 &inner_ctx,
                 &mut sink,
@@ -569,13 +574,12 @@ impl Inner {
         &self,
         agent: &mut Agent,
         session: &mut Session,
-        def: &SubagentDef,
         ctx: &ToolContext,
         inner_ctx: &ToolContext,
         sink: &mut Forwarder<'_>,
         child: Option<&ChildRun>,
     ) -> Result<String, JobFailure> {
-        for _ in 0..def.max_steps() {
+        for _ in 0..self.max_steps {
             if ctx.cancelled.load(Ordering::Relaxed) {
                 return Err(JobFailure::Permanent("cancelled".to_owned()));
             }
@@ -621,7 +625,7 @@ impl Inner {
         }
         Err(JobFailure::Permanent(format!(
             "hit its step budget of {}",
-            def.max_steps()
+            self.max_steps
         )))
     }
 }
@@ -862,11 +866,9 @@ impl SubagentTools {
             .ok_or_else(|| format!("child session {child} is gone"))?;
         let descriptor =
             kind::descriptor(&session).ok_or_else(|| format!("{child} is not a subagent child"))?;
-        let def = kind::definition(&self.inner.defs, &descriptor.def)
-            .ok_or_else(|| format!("no subagent named {}", descriptor.def))?;
         let ride = self
             .inner
-            .resolve_model(descriptor.model.as_deref(), def)
+            .resolve_model(descriptor.model.as_deref())
             .map_err(|why| why.to_string())?;
         let inner_shell = self
             .inner
@@ -876,7 +878,7 @@ impl SubagentTools {
         // lands back on the sticky bucket the first run warmed.
         let mut agent = self
             .inner
-            .agent(&ride, def, &resolver, child.as_str())
+            .agent(&ride, &resolver, child.as_str())
             .map_err(|failure| failure.reason().to_owned())?;
 
         // Classify what the dead process left, then repair the tail:
@@ -924,7 +926,7 @@ impl SubagentTools {
         // and no close is needed after it.
         let inner_ctx = ToolContext {
             cwd: inner_shell.workspace().to_path_buf(),
-            run_id: format!("{}/subagent:{}", ctx.run_id, def.name),
+            run_id: format!("{}/subagent:{GENERIC_NAME}", ctx.run_id),
             cancelled: ctx.cancelled.clone(),
         };
         rhema_core::revive_dangling_calls(&mut session, resolver.as_ref(), &inner_ctx).await;
@@ -971,13 +973,12 @@ impl SubagentTools {
         kind::report(&session).ok_or_else(|| format!("{child} finished without a report"))
     }
 
-    /// A resolver over `defs`, running on the parent's `provider` and
-    /// `shell`, defaulting to one level of nesting (none) and a
-    /// registry capped at [`crate::registry::DEFAULT_MAX_RUNNING`]
-    /// concurrent jobs. Calls start background jobs and return job ids.
+    /// A resolver running on the parent's `provider` and `shell`,
+    /// defaulting to one level of nesting (none) and a registry capped
+    /// at [`crate::registry::DEFAULT_MAX_RUNNING`] concurrent jobs.
+    /// Calls start background jobs and return job ids.
     pub fn new(
         provider: Arc<dyn ModelProvider>,
-        defs: Vec<SubagentDef>,
         shell: Arc<ShellTools>,
         default_model: impl Into<String>,
     ) -> Self {
@@ -985,12 +986,13 @@ impl SubagentTools {
             inner: Inner {
                 provider,
                 providers: None,
-                provider_kinds: Vec::new(),
+                provider_namespaces: Vec::new(),
                 network_ladder: JOB_NETWORK_LADDER.to_vec(),
                 server_ladder: JOB_SERVER_LADDER.to_vec(),
                 capacity_wait: CAPACITY_WAIT_START,
-                defs,
                 default_model: default_model.into(),
+                max_steps: MAX_STEPS,
+                subagent_model: None,
                 thinking: ThinkingEffort::Default,
                 max_depth: 1,
                 base: String::new(),
@@ -1048,19 +1050,32 @@ impl SubagentTools {
     }
 
     /// Installs the frontend's provider factory: the credential
-    /// answers behind the `<provider>/<model>` spelling in the call's
-    /// `model` argument and a definition's frontmatter. The kinds the
-    /// factory resolves are probed once here, the provider list the
-    /// spec teaches; a call resolves through the factory live, so a
-    /// login mid-session still serves a job even though the prompt's
+    /// answers behind the `<namespace>/<model>` spelling in the call's
+    /// `model` argument and the configured default subagent model. The
+    /// namespaces the factory resolves are read once here, the list
+    /// the spec teaches; a call resolves through the factory live, so
+    /// a login mid-session still serves a job even though the prompt's
     /// list was stamped earlier.
     pub fn with_providers(mut self, providers: SubagentProviders) -> Self {
-        self.inner.provider_kinds = rhema_config::PROVIDERS
-            .iter()
-            .map(|info| info.name)
-            .filter(|kind| (providers)(kind).is_some())
-            .collect();
+        self.inner.provider_namespaces = providers.namespaces().to_vec();
         self.inner.providers = Some(providers);
+        self
+    }
+
+    /// Sets the step budget one run gets; [`MAX_STEPS`] is the
+    /// default. Call before the first job starts.
+    pub fn with_max_steps(mut self, max_steps: u32) -> Self {
+        self.inner.max_steps = max_steps.max(1);
+        self
+    }
+
+    /// Sets the configured default subagent model spelling, when one
+    /// was chosen; `None` keeps the session's model. A call's `model`
+    /// argument still overrides it.
+    pub fn with_subagent_model(mut self, model: Option<String>) -> Self {
+        self.inner.subagent_model = model
+            .map(|model| model.trim().to_owned())
+            .filter(|m| !m.is_empty());
         self
     }
 
@@ -1074,8 +1089,9 @@ impl SubagentTools {
     }
 
     /// Sets the stamped system prompt the inner agents run under,
-    /// the parent's, computed once at wire time; the definition's
-    /// body lands under it verbatim. Call before the first job.
+    /// the parent's, computed once at wire time; the generic
+    /// `SUBAGENT.md` prompt lands under it verbatim. Call before the
+    /// first job.
     pub fn with_base_system(mut self, base: String) -> Self {
         self.inner.base = base;
         self
@@ -1116,98 +1132,74 @@ impl SubagentTools {
             .unwrap_or_else(|| Arc::new(Registry::new(1)))
     }
 
-    /// The `subagent` tool spec over `defs`: the catalog and the
-    /// protocol ride the description, so the prompt's tool list teaches
-    /// the model when to delegate and how to fetch with no renderer
-    /// change. `provider_kinds` is the providers a `model` argument can
-    /// reach, the factory's wire-time answers.
-    pub fn spec(defs: &[SubagentDef], provider_kinds: &[&str]) -> ToolSpec {
-        Self::spec_for(defs, true, provider_kinds)
+    /// The `subagent` tool spec: the protocol rides the description, so
+    /// the prompt's tool list teaches the model when to delegate and how
+    /// to fetch with no renderer change. `provider_namespaces` is what
+    /// a `model` argument can reach, the factory's wire-time answers.
+    pub fn spec(provider_namespaces: &[String]) -> ToolSpec {
+        Self::spec_for(true, provider_namespaces)
     }
 
     /// [`Self::spec`] per shape: the background spec carries the
     /// start/notification/fetch protocol; the synchronous (nested) one
     /// the report-as-result contract.
-    fn spec_for(defs: &[SubagentDef], background: bool, provider_kinds: &[&str]) -> ToolSpec {
+    fn spec_for(background: bool, provider_namespaces: &[String]) -> ToolSpec {
         let mut description = if background {
             String::from(
-                "Run a named subagent in the background: an independent \
-                 agent with its own conversation, system prompt, and \
-                 workspace tools, which works the task and produces a \
-                 final report. The subagent does not see this conversation \
-                 and its report is all you get back, so the prompt must \
-                 carry everything it needs. Call with `name` and `prompt` \
-                 to start a subagent: the call returns a job id at once and \
-                 the subagent keeps working in the background. When a job \
-                 finishes you will receive a notification naming it; fetch \
-                 its report by calling this tool with only `id` set to that \
-                 job id (for example \"job-3\"). A fetch of a job that is \
-                 still running is an error: wait for the notification. A \
-                 finished job's report is cached: fetching again returns the \
-                 same report, never a re-run. A job that has stopped, whether \
-                 it finished, failed, or ran out of its step budget, can be \
-                 sent a follow-up: call with `id` and `prompt` and it resumes \
-                 its own conversation under the same id with a fresh step \
-                 budget, then announces its new finish. A job that is still \
-                 running rejects a follow-up: wait for its notification. Jobs \
-                 keep running across turns, and stopping this session never \
-                 stops one.",
+                "Run a subagent in the background: an independent agent \
+                 with its own conversation, system prompt, and workspace \
+                 tools, which works the task and produces a final report. \
+                 The subagent does not see this conversation and its report \
+                 is all you get back, so `prompt` must carry everything it \
+                 needs: the instructions, the context, and what to report. \
+                 Call with `prompt` to start a subagent: the call returns a \
+                 job id at once and the subagent keeps working in the \
+                 background. When a job finishes you will receive a \
+                 notification naming it; fetch its report by calling this \
+                 tool with only `id` set to that job id (for example \
+                 \"job-3\"). A fetch of a job that is still running is an \
+                 error: wait for the notification. A finished job's report \
+                 is cached: fetching again returns the same report, never a \
+                 re-run. A job that has stopped, whether it finished, failed, \
+                 or ran out of its step budget, can be sent a follow-up: call \
+                 with `id` and `prompt` and it resumes its own conversation \
+                 under the same id with a fresh step budget, then announces \
+                 its new finish. A job that is still running rejects a \
+                 follow-up: wait for its notification. Jobs keep running \
+                 across turns, and stopping this session never stops one.",
             )
         } else {
             String::from(
-                "Run a named subagent: an independent agent with its own \
+                "Run a subagent: an independent agent with its own \
                  conversation, system prompt, and workspace tools, which \
                  works the task and returns its final report as the tool \
                  result. The subagent does not see this conversation and its \
-                 report is all you get back, so the prompt must carry \
-                 everything it needs.",
+                 report is all you get back, so `prompt` must carry \
+                 everything it needs: the instructions, the context, and \
+                 what to report.",
             )
         };
-        if !defs.is_empty() {
-            description.push_str("\n\nSubagents, by name:");
-            for def in defs {
-                description.push_str(&format!("\n- {}: {}", def.name, def.description));
-            }
-        }
-        // Where a run rides. The definition's frontmatter and the
-        // session's model are the defaults; the argument is the
-        // override. The provider list is the factory's wire-time
-        // answers, an empty list still leaves the bare-id spelling
-        // meaningful, on this session's own provider.
-        if provider_kinds.is_empty() {
+        if provider_namespaces.is_empty() {
             description.push_str(
-                "\n\nWhere it runs: without `model`, the definition's own \
-                 model choice applies, then this session's model. No other \
-                 provider is available here, so a `<provider>/<model>` \
-                 spelling fails with the provider named, and `model` takes \
-                 a bare model id on this session's provider.",
+                "\n\nWhere it runs: without `model`, the configured default \
+                 subagent model applies, then this session's model. No other \
+                 provider is available here, so a `<namespace>/<model>` \
+                 spelling fails with the namespace named, and `model` takes a \
+                 bare model id on this session's provider.",
             );
         } else {
             description.push_str(&format!(
-                "\n\nWhere it runs: without `model`, the definition's own \
-                 model choice applies, then this session's model. Pass \
-                 `model` to move it: `<provider>/<model>` runs on another \
-                 provider (available here: {}), and a bare model id runs on \
-                 this session's provider.",
-                provider_kinds.join(", ")
+                "\n\nWhere it runs: without `model`, the configured default \
+                 subagent model applies, then this session's model. Pass \
+                 `model` to move it: `<namespace>/<model>` runs on another \
+                 provider instance or kind (available here: {}), and a bare \
+                 model id runs on this session's provider.",
+                provider_namespaces.join(", ")
             ));
-        }
-        // The catalog also rides `name` as an enum, so a provider that
-        // validates enums refuses a typo before the call. The two
-        // argument sets are mutually exclusive, which the portable
-        // schema subset cannot express as `oneOf`, so the field prose
-        // carries it.
-        let mut name_schema = json!({
-            "type": "string",
-            "description": "The subagent to run, from the catalog above. Required with `prompt`."
-        });
-        if !defs.is_empty() {
-            name_schema["enum"] =
-                json!(defs.iter().map(|def| def.name.as_str()).collect::<Vec<_>>());
         }
         let model_schema = json!({
             "type": "string",
-            "description": "Optional. Moves the run: `<provider>/<model>` spends another provider's credentials where one is available here, a bare model id stays on this session's provider. Without it the definition's model applies, then this session's."
+            "description": "Optional. Moves the run: `<namespace>/<model>` names an available provider instance or kind, a bare model id stays on this session's provider. Without it the configured default subagent model applies, then this session's."
         });
         if background {
             ToolSpec::new(
@@ -1216,14 +1208,13 @@ impl SubagentTools {
                 json!({
                     "type": "object",
                     "properties": {
-                        "name": name_schema,
                         "prompt": {
                             "type": "string",
-                            "description": "The full task for the subagent: what to do, and what to report back. Required with `name`. Beside `id`, the follow-up instruction for a stopped job instead."
+                            "description": "The full task for the subagent: the instructions, context, and what to report back. Required to start. Beside `id`, the follow-up instruction for a stopped job instead."
                         },
                         "id": {
                             "type": "string",
-                            "description": "A job id from a notification or an earlier start. Pass it alone to fetch the report, or with `prompt` to send that stopped job a follow-up, never beside `name`."
+                            "description": "A job id from a notification or an earlier start. Pass it alone to fetch the report, or with `prompt` to send that stopped job a follow-up."
                         },
                         "model": model_schema
                     }
@@ -1236,14 +1227,13 @@ impl SubagentTools {
                 json!({
                     "type": "object",
                     "properties": {
-                        "name": name_schema,
                         "prompt": {
                             "type": "string",
-                            "description": "The full task for the subagent: what to do, and what to report back. Required with `name`."
+                            "description": "The full task for the subagent: the instructions, context, and what to report back."
                         },
                         "model": model_schema
                     },
-                    "required": ["name", "prompt"]
+                    "required": ["prompt"]
                 }),
             )
         }
@@ -1254,21 +1244,14 @@ impl SubagentTools {
     fn parse_call<'a>(&'a self, call: &'a ToolCall) -> Result<Parsed<'a>, ToolResult> {
         let invalid = |why: String| ToolResult::failure(&call.id, why);
         let id = call.args.get("id").and_then(|value| value.as_str());
-        let name = call.args.get("name").and_then(|value| value.as_str());
         let prompt = call.args.get("prompt").and_then(|value| value.as_str());
         // A fetch carries no model: its arguments name a finished job,
         // and re-resolving a model a report already earned would be
         // re-running it by another name. An ignored stray `model`
         // beside `id` stays silent, the schema's Optional covers it.
         let model = call.args.get("model").and_then(|value| value.as_str());
-        match (id, name, prompt) {
-            (Some(_), Some(_), _) => Err(invalid(
-                "pass `name` and `prompt` to start a subagent, `id` to \
-                 fetch a started one, or `id` and `prompt` to continue a \
-                 stopped one, not both shapes at once"
-                    .to_owned(),
-            )),
-            (Some(id), None, Some(prompt)) => {
+        match (id, prompt) {
+            (Some(id), Some(prompt)) => {
                 if id.trim().is_empty() {
                     return Err(invalid("the `id` argument is empty".to_owned()));
                 }
@@ -1277,40 +1260,13 @@ impl SubagentTools {
                 }
                 Ok(Parsed::Send { id, prompt })
             }
-            (Some(id), None, None) => {
+            (Some(id), None) => {
                 if id.trim().is_empty() {
                     return Err(invalid("the `id` argument is empty".to_owned()));
                 }
                 Ok(Parsed::Fetch { id })
             }
-            (None, _, _) => {
-                let name = name.ok_or_else(|| {
-                    invalid(
-                        "the subagent tool needs a string `name` to start a \
-                         subagent, a string `id` to fetch a started one, or \
-                         `id` and `prompt` together to continue a stopped one"
-                            .to_owned(),
-                    )
-                })?;
-                let prompt = prompt.ok_or_else(|| {
-                    invalid("the subagent tool needs a string `prompt`".to_owned())
-                })?;
-                let def = self
-                    .inner
-                    .defs
-                    .iter()
-                    .find(|def| def.name == name)
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "no subagent named {name}; available: {}",
-                            self.inner
-                                .defs
-                                .iter()
-                                .map(|def| def.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ))
-                    })?;
+            (None, Some(prompt)) => {
                 if prompt.trim().is_empty() {
                     return Err(invalid("the `prompt` argument is empty".to_owned()));
                 }
@@ -1319,8 +1275,14 @@ impl SubagentTools {
                 {
                     return Err(invalid("the `model` argument is empty".to_owned()));
                 }
-                Ok(Parsed::Start { def, prompt, model })
+                Ok(Parsed::Start { prompt, model })
             }
+            (None, None) => Err(invalid(
+                "the subagent tool needs a string `prompt` to start a \
+                 subagent, a string `id` to fetch a started one, or `id` \
+                 and `prompt` together to continue a stopped one"
+                    .to_owned(),
+            )),
         }
     }
 
@@ -1331,7 +1293,6 @@ impl SubagentTools {
     fn start(
         &self,
         call_id: &str,
-        def: &SubagentDef,
         prompt: &str,
         model: Option<&str>,
         ctx: &ToolContext,
@@ -1341,14 +1302,14 @@ impl SubagentTools {
         // not a start. The spawned task re-resolves the same spelling;
         // the factory's answers are live, and a restart re-aims the
         // same way.
-        if let Err(why) = self.inner.resolve_model(model, def) {
+        if let Err(why) = self.inner.resolve_model(model) {
             return ToolResult::failure(call_id.to_owned(), why);
         }
         let registry = self
             .registry
             .clone()
             .expect("the background path starts into a registry");
-        let minted = registry.mint(&def.name);
+        let minted = registry.mint(GENERIC_NAME);
         // The hook is read at spawn and held for the job's lifetime: a
         // gate firing after the parent turn's end still consults the
         // turn's policy object, never the fail-safe reject. The hook
@@ -1386,7 +1347,6 @@ impl SubagentTools {
             );
         }
         let rerun = JobRerun {
-            def: def.clone(),
             prompt: prompt.to_owned(),
             parent_run: ctx.run_id.clone(),
             hook: hook.clone(),
@@ -1398,7 +1358,7 @@ impl SubagentTools {
                 &minted.id,
                 crate::registry::Started {
                     child,
-                    def: def.name.clone(),
+                    def: GENERIC_NAME.to_owned(),
                     prompt: prompt.to_owned(),
                     model: model.map(str::to_owned),
                 },
@@ -1410,10 +1370,9 @@ impl SubagentTools {
         ToolResult::success(
             call_id.to_owned(),
             format!(
-                "started subagent {} as {id} in the background. When its \
+                "started a subagent as {id} in the background. When its \
                  report is announced in a notification, fetch it by \
-                 calling this tool with id \"{id}\".",
-                def.name
+                 calling this tool with id \"{id}\"."
             ),
         )
     }
@@ -1434,7 +1393,7 @@ impl SubagentTools {
         let inner = self.inner.clone();
         let inner_shell = self.inner.inner_shell(&self.shell, rerun.hook.clone());
         let task_id = id.to_owned();
-        let task_name = rerun.def.name.clone();
+        let task_name = GENERIC_NAME.to_owned();
         let weak_registry = Arc::downgrade(registry);
         let progress = StatusPump {
             registry: Arc::downgrade(registry),
@@ -1460,12 +1419,10 @@ impl SubagentTools {
                 };
                 // Re-resolve the spelling the call carried: the
                 // factory's answers are live, so a re-run aims where
-                // the credentials point now, and a definition's
-                // frontmatter rides the same resolution it always had.
-                // A spelling that stopped resolving (logged out since
-                // the start) fails the job with the reason, fetchable,
-                // restartable.
-                let ride = match inner.resolve_model(rerun.model.as_deref(), &rerun.def) {
+                // the credentials point now. A spelling that stopped
+                // resolving (logged out since the start) fails the job
+                // with the reason, fetchable, restartable.
+                let ride = match inner.resolve_model(rerun.model.as_deref()) {
                     Ok(ride) => ride,
                     Err(why) => {
                         if let Some(registry) = weak_registry.upgrade() {
@@ -1484,7 +1441,6 @@ impl SubagentTools {
                 let outcome = inner
                     .run(
                         &ride,
-                        &rerun.def,
                         &rerun.prompt,
                         followup.as_deref(),
                         &ctx,
@@ -1569,10 +1525,9 @@ impl SubagentTools {
 
 /// The validated shape of one `subagent` call.
 enum Parsed<'a> {
-    /// `name` + `prompt`: start a job over this definition, on the
-    /// model the optional `model` argument names.
+    /// `prompt` (and an optional `model`): start a generic subagent
+    /// job.
     Start {
-        def: &'a SubagentDef,
         prompt: &'a str,
         model: Option<&'a str>,
     },
@@ -1585,13 +1540,12 @@ enum Parsed<'a> {
 #[async_trait]
 impl ToolResolver for SubagentTools {
     fn specs(&self) -> Vec<ToolSpec> {
-        if self.inner.max_depth == 0 || self.inner.defs.is_empty() {
+        if self.inner.max_depth == 0 {
             return Vec::new();
         }
         vec![Self::spec_for(
-            &self.inner.defs,
             self.registry.is_some(),
-            &self.inner.provider_kinds,
+            &self.inner.provider_namespaces,
         )]
     }
 
@@ -1685,8 +1639,8 @@ impl ToolResolver for SubagentTools {
                 let Some(registry) = &self.registry else {
                     return ToolResult::failure(
                         id,
-                        "this subagent tool runs synchronously; pass `name` \
-                         and `prompt` to run one"
+                        "this subagent tool runs synchronously; pass `prompt` \
+                         to run one"
                             .to_owned(),
                     );
                 };
@@ -1742,20 +1696,20 @@ impl ToolResolver for SubagentTools {
                     },
                 }
             }
-            Ok(Parsed::Start { def, prompt, model }) if self.registry.is_some() => {
-                self.start(&id, def, prompt, model, ctx)
+            Ok(Parsed::Start { prompt, model }) if self.registry.is_some() => {
+                self.start(&id, prompt, model, ctx)
             }
-            Ok(Parsed::Start { def, prompt, model }) => {
+            Ok(Parsed::Start { prompt, model }) => {
                 // The synchronous (nested) shape: run to the report
                 // inside the resolving step, the hook captured here as
                 // anywhere.
-                let outcome = match self.inner.resolve_model(model, def) {
+                let outcome = match self.inner.resolve_model(model) {
                     Ok(ride) => {
                         let hook = self.shell.current_approval();
                         let inner_shell = self.inner.inner_shell(&self.shell, hook);
                         let outcome = self
                             .inner
-                            .run(&ride, def, prompt, None, ctx, &inner_shell, progress, None)
+                            .run(&ride, prompt, None, ctx, &inner_shell, progress, None)
                             .await;
                         inner_shell.clear_approval();
                         outcome
@@ -1764,9 +1718,7 @@ impl ToolResolver for SubagentTools {
                 };
                 match outcome {
                     Ok(report) => ToolResult::success(id, report),
-                    Err(why) => {
-                        ToolResult::failure(id, format!("subagent {}: {}", def.name, why.reason()))
-                    }
+                    Err(why) => ToolResult::failure(id, format!("subagent: {}", why.reason())),
                 }
             }
         }

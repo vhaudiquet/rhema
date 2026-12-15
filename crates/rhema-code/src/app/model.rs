@@ -1115,7 +1115,6 @@ impl App {
             self.effective().model.clone(),
             provider.clone(),
             &self.config.skills_disabled.clone(),
-            &self.config.disabled_subagents,
             self.config.subagent_jobs,
             &self.effective(),
             self.session_profile

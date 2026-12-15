@@ -50,14 +50,59 @@ impl Steering for SteeringChain {
     }
 }
 
-/// How a frontend resolves any provider kind to a turn provider: the
-/// credential policy behind the subagent tool's cross-provider
-/// `model` argument. A `None` answer means that kind has no usable
-/// credentials here, the same shape the model picker's catalog
-/// reports. The registry's `build` does the wiring; what this closure
-/// adds is the resolved credentials themselves.
-pub type SubagentProviders =
+/// The closure a [`SubagentProviders`] wraps: one namespace to one
+/// turn provider, or `None` when its credentials do not resolve.
+type SubagentProviderResolver =
     Arc<dyn Fn(&str) -> Option<Arc<dyn rhema_core::ModelProvider>> + Send + Sync>;
+
+/// How a frontend resolves a namespace to a turn provider: the
+/// credential policy behind the subagent tool's `<namespace>/<model>`
+/// spellings in a call's `model` argument and the configured default
+/// subagent model. A namespace is a normalized provider instance name
+/// (the same spelling the model picker's rows carry) or a provider
+/// kind. A `None` answer means that namespace has no usable credentials
+/// here, the same shape the model picker's catalog reports. The
+/// registry's `build` does the wiring; what this type adds is the
+/// resolved credentials themselves and the namespaces to teach.
+#[derive(Clone)]
+pub struct SubagentProviders {
+    resolve: SubagentProviderResolver,
+    namespaces: Vec<String>,
+}
+
+impl SubagentProviders {
+    /// Builds a resolver over `resolve`, with the namespaces it can
+    /// answer for, in the order the subagent spec teaches them.
+    pub fn new(
+        resolve: impl Fn(&str) -> Option<Arc<dyn rhema_core::ModelProvider>> + Send + Sync + 'static,
+        namespaces: Vec<String>,
+    ) -> Self {
+        Self {
+            resolve: Arc::new(resolve),
+            namespaces,
+        }
+    }
+
+    /// Resolves one namespace to a turn provider, probing the
+    /// frontend's credentials live; `None` when none are usable.
+    pub fn resolve(&self, namespace: &str) -> Option<Arc<dyn rhema_core::ModelProvider>> {
+        (self.resolve)(namespace)
+    }
+
+    /// The namespaces this resolver answers for, the wire-time answers
+    /// the subagent tool's spec teaches.
+    pub fn namespaces(&self) -> &[String] {
+        &self.namespaces
+    }
+}
+
+impl std::fmt::Debug for SubagentProviders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentProviders")
+            .field("namespaces", &self.namespaces)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Everything a [`HostAgent`](crate::HostAgent) needs: the backend
 /// it runs on, the model, and the settings that shape its turns.
@@ -191,31 +236,27 @@ pub struct HostAgentConfig {
     /// renders no section. The list is the client's, not the host's:
     /// the config lives where the servers do.
     pub mcp: Option<String>,
-    /// Subagent definition folder names the subagent wire drops from
-    /// discovery, the persisted off switch a frontend reads out of
-    /// its stored settings, the [`disabled_skills`](Self::disabled_skills)
-    /// mechanism. The filter runs before the catalog builds, so a
-    /// disabled name is in neither the prompt's tool list nor the
-    /// tools array; the built-in `general-purpose` answers to its name
-    /// like any other, and a set holding every discovered name leaves
-    /// no catalog, which drops the tool whole.
-    pub disabled_subagents: std::collections::BTreeSet<String>,
+    /// The default model subagents run on, when the user chose one:
+    /// a `<namespace>/<model>` spelling where the namespace is a
+    /// normalized instance name (the model picker's own spelling) or a
+    /// provider kind. `None` means the session's model. A call's
+    /// `model` argument still overrides it.
+    pub subagent_model: Option<String>,
     /// How many subagent jobs the wire lets run at once. A start past
     /// it queues under its minted id until a running job frees a
     /// slot, and `None` keeps the framework's own default. A frontend
-    /// reads this out of its stored settings, the sibling of
-    /// [`disabled_subagents`](Self::disabled_subagents); a change after
-    /// wire time goes through `SubagentHandle::set_max_running`, which
-    /// moves the running registry rather than rebuilding it.
+    /// reads this out of its stored settings; a change after wire time
+    /// goes through `SubagentHandle::set_max_running`, which moves the
+    /// running registry rather than rebuilding it.
     pub subagent_jobs: Option<usize>,
-    /// Resolves a provider kind to a turn provider, for the subagent
-    /// tool's `model` argument (`<provider>/<model>`) and the same
-    /// spelling in a definition's `model` frontmatter: a subagent can
-    /// run on another logged-in provider while the session stays put.
-    /// The wire hands it to the tool; `None` means the session's own
+    /// Resolves a namespace to a turn provider, for the subagent
+    /// tool's `model` argument (`<namespace>/<model>`) and the
+    /// configured default subagent model: a subagent can run on another
+    /// logged-in provider instance while the session stays put. The
+    /// wire hands it to the tool; `None` means the session's own
     /// provider is the only one, and cross-provider requests fail with
-    /// that named. Credential resolution stays with the frontend,
-    /// this carries the answers, not the policy.
+    /// that named. Credential resolution stays with the frontend, this
+    /// carries the answers, not the policy.
     pub subagent_providers: Option<SubagentProviders>,
     /// The environment section rendered into the system prompt: machine
     /// facts probed where commands run (see the [`environment`
@@ -284,6 +325,7 @@ impl std::fmt::Debug for HostAgentConfig {
             .field("provider", &"<dyn ModelProvider>")
             .field("approval", &"<dyn Approval>")
             .field("model", &self.model)
+            .field("subagent_model", &self.subagent_model)
             .field("system", &self.system)
             .field("base_system", &self.base_system)
             .field("workspace", &self.workspace)
@@ -356,7 +398,7 @@ impl HostAgentConfig {
             steering: None,
             shell_env: std::collections::BTreeMap::new(),
             mcp: None,
-            disabled_subagents: std::collections::BTreeSet::new(),
+            subagent_model: None,
             subagent_jobs: None,
             subagent_providers: None,
             environment: None,

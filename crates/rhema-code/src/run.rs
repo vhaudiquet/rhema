@@ -24,9 +24,7 @@ use crossterm::event::{
 };
 #[cfg(unix)]
 use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
+use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, enable_raw_mode};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use rhema_acp::AcpOptions;
@@ -56,7 +54,7 @@ mod update;
 
 use headless::run_headless;
 pub(crate) use system::HARNESS;
-use system::{run_editor, system_command};
+use system::system_command;
 use update::update_command;
 
 /// How long the loop waits for a crossterm event before it re-drains the
@@ -927,7 +925,7 @@ async fn event_loop(
     let trace_keys =
         std::env::var_os("RHEMA_KEY_TRACE").is_some_and(|value| value == "1" || value == "true");
     for effect in std::mem::take(effects) {
-        dispatch(terminal, app, tx, &mut status, effect);
+        dispatch(app, tx, &mut status, effect);
     }
     loop {
         status.sync(app);
@@ -949,7 +947,7 @@ async fn event_loop(
             }
             status.observe(&event);
             for effect in app.on_event(event) {
-                dispatch(terminal, app, tx, &mut status, effect);
+                dispatch(app, tx, &mut status, effect);
             }
             if app.should_quit {
                 return Ok(());
@@ -961,7 +959,7 @@ async fn event_loop(
         let rows_before = app.transcript.lines().len();
         for effect in app.on_tick() {
             activity = true;
-            dispatch(terminal, app, tx, &mut status, effect);
+            dispatch(app, tx, &mut status, effect);
         }
         // The tick can card a finished job or subagent into the
         // transcript and return nothing to dispatch; the row count is
@@ -1119,7 +1117,7 @@ async fn event_loop(
                         restate_card = true;
                     }
                     for effect in app.on_key(key) {
-                        dispatch(terminal, app, tx, &mut status, effect);
+                        dispatch(app, tx, &mut status, effect);
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -1154,7 +1152,7 @@ async fn event_loop(
                             let selected = app.finish_selection(mouse.column, mouse.row);
                             if !selected {
                                 for effect in app.on_click(mouse.column, mouse.row) {
-                                    dispatch(terminal, app, tx, &mut status, effect);
+                                    dispatch(app, tx, &mut status, effect);
                                 }
                             }
                         }
@@ -1206,13 +1204,7 @@ fn stale_placements(
 
 /// Performs one effect: spawn a fetch task or a turn task. The turn takes
 /// the agent off the UI thread until its `TurnFinished` event.
-fn dispatch(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-    app: &mut App,
-    tx: &UnboundedSender<UiEvent>,
-    status: &mut Tracker,
-    effect: Effect,
-) {
+fn dispatch(app: &mut App, tx: &UnboundedSender<UiEvent>, status: &mut Tracker, effect: Effect) {
     match effect {
         Effect::FetchModels(why) => {
             // A login validates one provider; the catalogs otherwise span
@@ -1416,63 +1408,5 @@ fn dispatch(
             );
         }
         Effect::SetCursorStyle(style) => style.apply(),
-        Effect::EditSubagent(path) => {
-            // Blocking here is the point: the editor owns the terminal,
-            // so nothing of the app, draw, input, tasks, can run
-            // until it is back. The app is on the settings screen, not
-            // mid-turn; the runtime's background work stalls with it.
-            if let Err(err) = edit_in_editor(terminal, &path, app.options.cursor) {
-                app.transcript.push_notice(&format!("editor: {err}"));
-            }
-            app.refresh_subagents();
-        }
     }
-}
-
-/// Suspends the TUI, runs `$EDITOR` on `path`, and re-enters: the
-/// alternate screen and the input modes the editor cannot share are
-/// dropped first and re-established after, mirroring `run_tui`'s
-/// setup and `restore_terminal`'s teardown. The draw cache is
-/// invalidated, the re-entered alternate screen is fresh, and a diff
-/// against the old one would repaint half a screen. The editor's
-/// error, if any, is the return.
-fn edit_in_editor(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-    path: &std::path::Path,
-    cursor: crate::cursor::CursorStyle,
-) -> anyhow::Result<()> {
-    // The teardown is restore_terminal's own order and spellings —
-    // raw mode off, the bare kitty pops while still on the alternate
-    // screen they were pushed on, the captures dropped, the screen
-    // left — minus the exit-only steps (logo clear, cursor restore,
-    // status record, title) that belong to a run's end.
-    use std::io::Write as _;
-    let _ = disable_raw_mode();
-    pop_kitty_flags();
-    leave_screen();
-    let _ = stdout().flush();
-    let result = run_editor(path, None);
-    let _ = enable_raw_mode();
-    let _ = crossterm::execute!(stdout(), EnterAlternateScreen);
-    // The push mirrors the setup's: a unix terminal protocol only.
-    #[cfg(unix)]
-    let _ = crossterm::execute!(
-        stdout(),
-        PushKeyboardEnhancementFlags(
-            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
-                | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
-                | KeyboardEnhancementFlags::REPORT_ASSOCIATED_TEXT
-        ),
-        EnableMouseCapture,
-        EnableBracketedPaste
-    );
-    #[cfg(not(unix))]
-    let _ = crossterm::execute!(stdout(), EnableMouseCapture, EnableBracketedPaste);
-    let _ = stdout().flush();
-    // An editor may leave its own caret shape behind; an explicit
-    // session choice goes back the moment rhema owns the terminal again.
-    cursor.apply();
-    let _ = terminal.clear();
-    result
 }

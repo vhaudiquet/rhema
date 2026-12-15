@@ -105,6 +105,7 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
     let profile = Profile {
+        subagent_model: None,
         ignored_mcp_servers: serde_json::Value::Null,
         provider: Some("openai".into()),
         instance: Some("proxy".into()),
@@ -134,7 +135,7 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
         profiles: BTreeMap::from([("personal".to_owned(), profile)]),
         skills_disabled: BTreeSet::new(),
         disabled_mcp_servers: BTreeSet::new(),
-        disabled_subagents: BTreeSet::new(),
+        ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
     };
     Settings::save_to(&path, &settings).unwrap();

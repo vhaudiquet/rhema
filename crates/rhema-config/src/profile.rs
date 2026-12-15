@@ -33,6 +33,12 @@ pub struct Profile {
     pub instances: BTreeMap<String, ProviderInstance>,
     /// The last-used model, when one was picked.
     pub model: Option<String>,
+    /// The model subagents run on by default: `None` inherits the
+    /// session's model. A set value is a `<namespace>/<model>` spelling
+    /// where the namespace is a normalized instance name (the model
+    /// picker's own spelling) or a provider kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
     /// The color this profile's name wears in the UI, as `#RRGGBB`.
     /// Unset means the UI picks a tone from the theme by profile name.
     pub color: Option<String>,
@@ -104,6 +110,7 @@ impl fmt::Debug for Profile {
             .field("instance", &self.instance)
             .field("instances", &self.instances)
             .field("model", &self.model)
+            .field("subagent_model", &self.subagent_model)
             .field("color", &self.color)
             .field("thinking", &self.thinking)
             .field("sandbox", &self.sandbox)

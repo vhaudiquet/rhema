@@ -45,8 +45,7 @@ pub struct AppSetup {
     pub sandbox_machines: crate::sandbox::SandboxMachines,
     /// The home the app resolves machine-global paths under, the
     /// isolation seam a test points at a scratch directory so the
-    /// machine's own global definitions and skills never leak into a
-    /// page. `None` reads the environment (`XDG_CONFIG_HOME`, then
+    /// machine's own global skills never leak into a page. `None` reads the environment (`XDG_CONFIG_HOME`, then
     /// `HOME`, then `USERPROFILE` on windows).
     pub home: Option<PathBuf>,
     /// Run the first-run onboarding wizard: no config existed, or the
@@ -631,6 +630,19 @@ impl Backend {
         Self::from_kind_inner(kind, profile, lookup, secrets)
     }
 
+    /// The backend one stored instance calls for, by the instance's
+    /// name in the profile; `None` when the profile holds no such
+    /// instance or its credentials do not resolve.
+    pub(crate) fn from_instance_named_with_store(
+        name: &str,
+        profile: &rhema_config::Profile,
+        secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+    ) -> Option<Backend> {
+        let instance = profile.instances.get(name)?;
+        let lookup = secrets.map(|store| store.as_ref() as &dyn rhema_config::secrets::SecretStore);
+        Self::from_instance(profile, instance, lookup, secrets)
+    }
+
     /// The shared body of the `from_kind` pair.
     fn from_kind_inner(
         kind: &str,
@@ -1175,11 +1187,6 @@ pub enum Effect {
         /// superseded lands stale and drops.
         request: u64,
     },
-    /// Open this `SUBAGENT.md` in `$EDITOR`: the runner suspends the
-    /// TUI around the blocking editor and re-enters after, and the
-    /// Subagents page's rows refresh then, the edit happened behind
-    /// the app's back.
-    EditSubagent(PathBuf),
     /// Fetch the distribution channel's latest version off-thread;
     /// the answer lands as `UiEvent::UpdateChecked`.
     CheckForUpdates,
@@ -1189,46 +1196,6 @@ pub enum Effect {
     /// Write this caret shape to the terminal now: the Appearance
     /// page's cycle is live, like the theme and palette flips.
     SetCursorStyle(crate::cursor::CursorStyle),
-}
-
-/// The Subagents page's rows: every discovered definition with its
-/// provenance and the file an edit opens. The source is the file check
-/// discovery shadows by, a workspace definition outranks a global one
-/// of the same name, and a definition of the built-in's name replaces
-/// the built-in wholesale. `disabled` is the config's off switch: off
-/// rows still list, with `enabled` false; only discovery filters them.
-pub(crate) fn subagent_rows(
-    global: Option<&Path>,
-    workspace: &Path,
-    disabled: &std::collections::BTreeSet<String>,
-) -> Vec<SubagentRow> {
-    rhema_subagents::discover(global, workspace)
-        .into_iter()
-        .map(|def| {
-            let workspace_file = workspace
-                .join(".rhema")
-                .join("subagents")
-                .join(&def.name)
-                .join(rhema_subagents::def::FILE);
-            let (source, path) = if workspace_file.is_file() {
-                (SubagentSource::Workspace, Some(workspace_file))
-            } else {
-                match global.map(|dir| dir.join(&def.name).join(rhema_subagents::def::FILE)) {
-                    Some(file) if file.is_file() => (SubagentSource::Global, Some(file)),
-                    _ => (SubagentSource::Builtin, None),
-                }
-            };
-            SubagentRow {
-                enabled: !disabled.contains(&def.name),
-                name: def.name,
-                description: def.description,
-                model: def.model,
-                max_steps: def.max_steps,
-                source,
-                path,
-            }
-        })
-        .collect()
 }
 
 /// The skills page's rows (and the wizard's skills step's): every
@@ -1266,30 +1233,58 @@ pub(crate) fn skill_rows(
         .collect()
 }
 
-/// Writes the built-in definition into the global directory, producing
-/// the file an edit of the built-in row opens. An existing file is
-/// left alone: it is a shadow that discovery already prefers.
-pub(crate) fn shadow_builtin(global: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let builtin = rhema_subagents::builtin();
-    let folder = global.join(name);
-    std::fs::create_dir_all(&folder)?;
-    let file = folder.join(rhema_subagents::def::FILE);
-    if !file.exists() {
-        // The description is a YAML scalar: double-quoted, with the
-        // escapes a double-quoted scalar honors.
-        let description = builtin
-            .description
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        std::fs::write(
-            &file,
-            format!(
-                "---\ndescription: \"{description}\"\n---\n\n{}\n",
-                builtin.body
-            ),
-        )?;
+/// Builds the subagent provider resolver for one profile: normalized
+/// instance names resolve to that instance's backend (the same
+/// addressing the model picker's rows carry), and provider kinds fall
+/// back to the profile's env-or-instance answer. The namespaces the
+/// resolver can answer for ride along for the tool spec to teach.
+pub(crate) fn subagent_providers(
+    profile: &rhema_config::Profile,
+    secrets: Option<&Arc<dyn rhema_config::secrets::SecretStore>>,
+) -> rhema_host_agent::SubagentProviders {
+    let mut namespaces = Vec::new();
+    for (name, _) in profile.instance_entries() {
+        if Backend::from_instance_named_with_store(name, profile, secrets).is_some() {
+            let namespace = crate::screens::normalize_instance_name(name);
+            if !namespaces.contains(&namespace) {
+                namespaces.push(namespace);
+            }
+        }
     }
-    Ok(file)
+    for info in rhema_config::PROVIDERS {
+        let kind = info.name;
+        let has_instance = profile
+            .instance_entries()
+            .iter()
+            .any(|(_, instance)| instance.provider == kind);
+        if !has_instance
+            && !namespaces.iter().any(|name| name == kind)
+            && Backend::from_kind_with_store(kind, profile, secrets).is_some()
+        {
+            namespaces.push(kind.to_owned());
+        }
+    }
+    let learned = namespaces.clone();
+    let profile = profile.clone();
+    let secrets = secrets.cloned();
+    rhema_host_agent::SubagentProviders::new(
+        move |namespace: &str| {
+            if let Some((name, _)) = profile
+                .instance_entries()
+                .into_iter()
+                .find(|(name, _)| crate::screens::normalize_instance_name(name) == namespace)
+            {
+                return Backend::from_instance_named_with_store(name, &profile, secrets.as_ref())
+                    .map(|backend| backend.provider());
+            }
+            if rhema_config::provider_info(namespace).is_some() {
+                return Backend::from_kind_with_store(namespace, &profile, secrets.as_ref())
+                    .map(|backend| backend.provider());
+            }
+            None
+        },
+        learned,
+    )
 }
 
 fn agent_config(
@@ -1298,7 +1293,6 @@ fn agent_config(
     model: Option<String>,
     session_id: Option<&str>,
     disabled_skills: &std::collections::BTreeSet<String>,
-    disabled_subagents: &std::collections::BTreeSet<String>,
     subagent_jobs: Option<usize>,
 ) -> HostAgentConfig {
     HostAgentConfig {
@@ -1307,7 +1301,6 @@ fn agent_config(
         thinking: options.thinking,
         base_system: options.base_system.clone(),
         disabled_skills: disabled_skills.clone(),
-        disabled_subagents: disabled_subagents.clone(),
         // The registry's width is fixed when the tool is built, so the
         // value has to land before the wire runs.
         subagent_jobs,
@@ -1333,8 +1326,8 @@ fn agent_config(
 /// subagent wire. The application order is the shared assembly's: the
 /// sandbox tools and seeded skills land BEFORE the wire, the
 /// subagents' inner shell inherits the executor
-/// (`ShellTools::executor()`), their definition discovery stays
-/// host-side, and the sandbox-side workspace path lands AFTER it.
+/// (`ShellTools::executor()`), and the sandbox-side workspace path
+/// lands AFTER it.
 /// The prompt sections land before the wire too: the subagents stamp
 /// the config's system-prompt ingredients at wire time, so they run
 /// under the same environment facts and user preferences the parent
@@ -1362,7 +1355,6 @@ pub(crate) fn session_agent_config(
     model: Option<String>,
     provider: Arc<dyn ModelProvider>,
     disabled_skills: &std::collections::BTreeSet<String>,
-    disabled_subagents: &std::collections::BTreeSet<String>,
     subagent_jobs: Option<usize>,
     profile: &rhema_config::Profile,
     session_key: &str,
@@ -1383,25 +1375,16 @@ pub(crate) fn session_agent_config(
         model,
         session_id,
         disabled_skills,
-        disabled_subagents,
         subagent_jobs,
     );
-    // The subagent tool's cross-provider `model` spellings resolve
-    // through the same per-kind answers the model picker's catalog
-    // reads: one backend per kind, instance first, so a stored proxy
-    // or local endpoint is not silently replaced by the vendor
-    // default. Built here where `Backend::from_kind` lives; `None` (no
-    // secret store) leaves the session's provider the only one, and the
-    // tool's spec says so.
-    config.subagent_providers = secrets.map(|secrets| {
-        let profile = profile.clone();
-        let secrets = secrets.clone();
-        let factory: rhema_host_agent::SubagentProviders = Arc::new(move |kind: &str| {
-            Backend::from_kind_with_store(kind, &profile, Some(&secrets))
-                .map(|backend| backend.provider())
-        });
-        factory
-    });
+    // The subagent tool's `<namespace>/<model>` spellings resolve
+    // through the same instance answers the model picker's catalog
+    // reads: a normalized instance name maps to that instance's
+    // backend, and a provider kind falls back to the profile's answer
+    // for it. The configured default subagent model rides beside it;
+    // `None` keeps the session's model.
+    config.subagent_model = profile.subagent_model.clone();
+    config.subagent_providers = Some(subagent_providers(profile, secrets));
     if let Some(sandboxed) = sandboxed {
         sandboxed.apply_tools(&mut config);
     }

@@ -46,16 +46,6 @@ fn provider() -> Arc<dyn ModelProvider> {
     Arc::new(Answer)
 }
 
-fn def() -> rhema_subagents::SubagentDef {
-    rhema_subagents::SubagentDef {
-        name: "worker".into(),
-        description: "works".into(),
-        model: None,
-        max_steps: None,
-        body: "Work.".into(),
-    }
-}
-
 /// A child session with a descriptor and one turn record in `status`.
 fn child_session(_child: &SessionId, parent: &SessionId, status: Status) -> Session {
     let mut session = Session::default();
@@ -266,7 +256,6 @@ async fn a_resumed_child_continues_its_tail_and_settles_both_records() {
 
     let tools = rhema_subagents::SubagentTools::new(
         provider(),
-        vec![def()],
         Arc::new(ShellTools::new(dir.path())),
         "test-model",
     );
@@ -319,7 +308,6 @@ async fn a_background_run_writes_a_child_session_and_announces_it() {
     let parent = parent_id();
     let tools = Arc::new(rhema_subagents::SubagentTools::new(
         provider(),
-        vec![def()],
         Arc::new(ShellTools::new(dir.path())),
         "test-model",
     ));
@@ -331,7 +319,7 @@ async fn a_background_run_writes_a_child_session_and_announces_it() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({ "name": "worker", "prompt": "do the work" }),
+            args: serde_json::json!({ "prompt": "do the work" }),
             provider_data: serde_json::Value::Null,
         },
         &ToolContext {
@@ -403,7 +391,6 @@ async fn a_finished_child_fetches_after_a_restart() {
     // A fresh process: no registry memory, only the store.
     let tools = rhema_subagents::SubagentTools::new(
         provider(),
-        vec![def()],
         Arc::new(ShellTools::new(dir.path())),
         "test-model",
     );
@@ -628,7 +615,7 @@ async fn a_transient_failure_then_a_restart_continues_the_same_child() {
     // lands a real tool result in the child before it dies.
     shell.install_approval(Arc::new(AllowAll));
     let tools = Arc::new(
-        rhema_subagents::SubagentTools::new(provider, vec![def()], shell, "test-model")
+        rhema_subagents::SubagentTools::new(provider, shell, "test-model")
             .with_retry_ladders(Vec::new(), Vec::new()),
     );
     tools.attach_store(store.clone(), parent.clone());
@@ -643,7 +630,7 @@ async fn a_transient_failure_then_a_restart_continues_the_same_child() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({ "name": "worker", "prompt": "do the work" }),
+            args: serde_json::json!({ "prompt": "do the work" }),
             ..ToolCall::default()
         },
         &ctx,
@@ -690,13 +677,13 @@ async fn a_transient_failure_then_a_restart_continues_the_same_child() {
         restarted,
         vec![rhema_subagents::Restarted {
             id: id.clone(),
-            name: "worker".into(),
+            name: "general-purpose".into(),
         }]
     );
     wait_finished(&handle, &id).await;
     assert_eq!(
         handle.take_finished()[0].line,
-        "Subagent worker (job-1) has finished."
+        "Subagent general-purpose (job-1) has finished."
     );
 
     let continued = store.load(&child).unwrap().expect("the child was saved");
@@ -760,7 +747,6 @@ async fn a_resumed_child_answers_its_dangling_call_with_the_verify_state_failure
 
     let tools = rhema_subagents::SubagentTools::new(
         provider(),
-        vec![def()],
         Arc::new(ShellTools::new(dir.path())),
         "test-model",
     );
@@ -804,7 +790,6 @@ async fn a_first_run_starts_a_fresh_child() {
     let parent = parent_id();
     let tools = Arc::new(rhema_subagents::SubagentTools::new(
         provider(),
-        vec![def()],
         Arc::new(ShellTools::new(dir.path())),
         "test-model",
     ));
@@ -820,7 +805,7 @@ async fn a_first_run_starts_a_fresh_child() {
         ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({ "name": "worker", "prompt": "do the work" }),
+            args: serde_json::json!({ "prompt": "do the work" }),
             ..ToolCall::default()
         },
         &ctx,

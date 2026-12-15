@@ -71,9 +71,6 @@ impl App {
             &workspace,
             &config.skills_disabled,
         );
-        // The same discovery the agent's wiring runs, so the page shows
-        // what the next session will delegate to.
-        let global_subagents = config_root.map(|root| root.to_path_buf());
         let mut settings = SettingsScreen::new();
         settings.colors = options.colors;
         settings.theme_dark = options.theme == crate::palette::ThemeKind::Dark;
@@ -95,18 +92,6 @@ impl App {
             .to_string_lossy()
             .into_owned();
         settings.subagent_jobs = config.subagent_jobs;
-        settings.subagents = subagent_rows(
-            global_subagents.as_deref(),
-            &workspace,
-            &config.disabled_subagents,
-        );
-        settings.subagents_global_dir =
-            global_subagents.map(|dir| dir.to_string_lossy().into_owned());
-        settings.subagents_workspace_dir = workspace
-            .join(".rhema")
-            .join("subagents")
-            .to_string_lossy()
-            .into_owned();
         settings.config_path = rhema_config::Home::discover()
             .map(|home| home.config_file())
             .ok()
@@ -145,34 +130,6 @@ impl App {
         self.sync_update_page();
         self.push_notice("checking for updates");
         vec![Effect::CheckForUpdates]
-    }
-
-    /// Re-reads the Subagents page's snapshot: an edit happened in
-    /// `$EDITOR` behind the app's back, and the rows must show it when
-    /// the TUI re-enters. A no-op when the settings screen is not open.
-    pub fn refresh_subagents(&mut self) {
-        let Screen::Settings(settings) = &mut self.screen else {
-            return;
-        };
-        let workspace = std::fs::canonicalize(&self.options.workspace)
-            .unwrap_or_else(|_| self.options.workspace.clone());
-        let global = self.config_root.clone();
-        settings.subagents = subagent_rows(
-            global.as_deref(),
-            &workspace,
-            &self.config.disabled_subagents,
-        );
-        settings.subagents_global_dir = global.map(|dir| dir.to_string_lossy().into_owned());
-        settings.subagents_workspace_dir = workspace
-            .join(".rhema")
-            .join("subagents")
-            .to_string_lossy()
-            .into_owned();
-        // The cap row is row zero: the list's last row sits at the
-        // definition count, not one under it.
-        if settings.row > settings.subagents.len() {
-            settings.row = 0;
-        }
     }
 
     /// Rebuilds the MCP page's snapshot from the config and the
@@ -975,39 +932,105 @@ impl App {
             .push_notice(&format!("decide asks {name} by default, saved"));
     }
 
-    /// Opens the selected subagent definition in `$EDITOR`. The built-in
-    /// has no file: the first edit copies it into the global directory,
-    /// where a definition of the same name shadows the built-in from
-    /// then on. The editor itself runs in the runner, the TUI must be
-    /// suspended around it, and the rows refresh when it returns.
-    pub(crate) fn edit_subagent(&mut self) -> Vec<Effect> {
-        let Screen::Settings(settings) = &self.screen else {
-            return Vec::new();
-        };
-        let Some(row) = settings.selected_subagent() else {
-            return Vec::new();
-        };
-        if let Some(path) = &row.path {
-            return vec![Effect::EditSubagent(path.clone())];
-        }
-        // Only the built-in row reaches here; its shadow lands in the
-        // global directory discovery reads first.
-        match rhema_config::Home::discover().map(|home| home.config) {
-            Ok(dir) => match shadow_builtin(&dir, &row.name) {
-                Ok(path) => vec![Effect::EditSubagent(path)],
-                Err(err) => {
-                    self.transcript
-                        .push_notice(&format!("cannot copy the built-in definition: {err}"));
-                    Vec::new()
-                }
-            },
-            Err(err) => {
-                self.transcript.push_notice(&format!(
-                    "no config directory to copy the built-in into: {err}"
-                ));
-                Vec::new()
+    /// Enter on the Subagents page's default-model row: opens the shared
+    /// model picker over the page with a leading "Same as the session
+    /// model" row.
+    pub(crate) fn open_subagent_model_picker(&mut self) -> Vec<Effect> {
+        let models = self.models.clone();
+        let unavailable = self.catalog_unavailable.clone();
+        let failed = self.catalog_failed.clone();
+        let loading = models.is_empty() || self.catalog_stale;
+        if let Screen::Settings(settings) = &mut self.screen {
+            settings.subagent_model_picking = true;
+            settings.model_picker.set_models(models);
+            settings.model_picker.none_label = Some("Same as the session model".to_owned());
+            settings.model_picker.unavailable = unavailable;
+            settings.model_picker.failed = failed;
+            settings.model_picker.status = ModelPickerStatus::Ready;
+            settings.model_picker.filter.clear();
+            settings.model_picker.selected = 0;
+            if loading {
+                settings.model_picker.start_loading();
             }
         }
+        if loading {
+            return self.ask_models_catalog();
+        }
+        Vec::new()
+    }
+
+    /// Esc out of the default-model picker: back to the Subagents page
+    /// with the default-model row selected.
+    pub(crate) fn close_subagent_model_picker(&mut self) {
+        if let Screen::Settings(settings) = &mut self.screen {
+            settings.subagent_model_picking = false;
+            settings.model_picker.none_label = None;
+            settings.model_picker.filter.clear();
+            settings.row = 1;
+        }
+    }
+
+    /// Enter in the default-model picker: the highlighted model becomes
+    /// the profile's default subagent model, spelled `<namespace>/<id>`
+    /// with the instance's normalized namespace.
+    pub(crate) fn choose_subagent_model(&mut self) -> Vec<Effect> {
+        let picked = match &self.screen {
+            Screen::Settings(settings) => settings.model_picker.selected_row().map(|row| {
+                (
+                    row.provider().to_owned(),
+                    row.instance().map(str::to_owned),
+                    row.id().to_owned(),
+                )
+            }),
+            _ => None,
+        };
+        let Some((provider, instance, id)) = picked else {
+            return Vec::new();
+        };
+        let namespace = crate::screens::model_namespace(instance.as_deref(), &provider);
+        self.set_subagent_model(Some(format!("{namespace}/{id}")))
+    }
+
+    /// The "Same as the session model" row: clears the profile's
+    /// default subagent model.
+    pub(crate) fn choose_subagent_model_same(&mut self) -> Vec<Effect> {
+        self.set_subagent_model(None)
+    }
+
+    /// Persists the profile's default subagent model and rebuilds the
+    /// live agent so the next subagent run picks it up. `None` means
+    /// the session's model applies.
+    fn set_subagent_model(&mut self, spelling: Option<String>) -> Vec<Effect> {
+        if self.turn.running {
+            self.transcript
+                .push_notice("a turn is running; the subagent model pick waits for it to finish");
+            return Vec::new();
+        }
+        self.config
+            .set_for_profile(self.session_profile.as_deref(), |profile| {
+                profile.subagent_model = spelling.clone();
+            });
+        if !self.save_config() {
+            return Vec::new();
+        }
+        let stored = self.effective();
+        if let Screen::Settings(settings) = &mut self.screen {
+            settings.stored = stored;
+            settings.subagent_model_picking = false;
+            settings.model_picker.none_label = None;
+            settings.model_picker.filter.clear();
+            settings.row = 1;
+        }
+        if let Err(err) = self.rebuild_live_agent(false) {
+            self.error = Some(err);
+            return Vec::new();
+        }
+        let note = match spelling {
+            Some(spelling) => format!("subagent default model set to {spelling}, saved"),
+            None => "subagents use the session model".to_owned(),
+        };
+        self.transcript.push_notice(&note);
+        Vec::new()
     }
 
     /// Flips the appearance and persists the choice: the swap is live
@@ -1220,40 +1243,6 @@ impl App {
         }
     }
 
-    /// Flips a subagent definition's on/off state: the config's
-    /// `disabled_subagents` set flips, the change persists, and the
-    /// running agent rebuilds carrying the conversation over, the
-    /// `subagent` tool's catalog is in the system prompt, so the very
-    /// next turn sees the change. A set left holding every name (the
-    /// built-in included) drops the tool whole. The open screen's row
-    /// follows; a running turn defers the rebuild to its end, the
-    /// toggle itself lands immediately.
-    pub(crate) fn toggle_subagent(&mut self, name: &str) {
-        let turning_on = self.config.disabled_subagents.contains(name);
-        if turning_on {
-            self.config.disabled_subagents.remove(name);
-        } else {
-            self.config.disabled_subagents.insert(name.to_owned());
-        }
-        if !self.save_config() {
-            return;
-        }
-        if let Screen::Settings(settings) = &mut self.screen {
-            for row in &mut settings.subagents {
-                if row.name == name {
-                    row.enabled = !row.enabled;
-                }
-            }
-        }
-        // The prompt change rides the next agent build; mid-turn the
-        // rebuild would race the running one, so it waits.
-        if !self.turn.running
-            && let Err(err) = self.rebuild_live_agent(false)
-        {
-            self.error = Some(err);
-        }
-    }
-
     /// The Subagents page's cap as the page shows it: the configured
     /// value, or the framework's default when nothing set one.
     pub(crate) fn subagent_cap(&self) -> usize {
@@ -1356,7 +1345,7 @@ impl App {
         // only spend a second round trip on the same providers.
         if self.catalog_inflight {
             if let Screen::Settings(settings) = &mut self.screen
-                && settings.section == SettingsSection::Models
+                && settings.picking_model()
                 && settings.model_picker.status == ModelPickerStatus::Ready
             {
                 settings.model_picker.start_loading();
@@ -1367,7 +1356,7 @@ impl App {
             Backend::candidates_from_profile_with_store(&self.effective(), self.secrets.as_ref())
                 .is_empty();
         if let Screen::Settings(settings) = &mut self.screen
-            && settings.section == SettingsSection::Models
+            && settings.picking_model()
         {
             if no_candidate {
                 settings.model_picker.status = ModelPickerStatus::Error(

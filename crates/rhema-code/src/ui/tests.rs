@@ -1361,35 +1361,13 @@ fn the_sandbox_row_marks_active_with_the_state_word() {
     }
 }
 
-/// The Subagents page lists every definition with its provenance and
+/// The Subagents page draws the cap and default-model rows and
 /// registers one click target per row.
 #[test]
-fn the_subagents_page_lists_the_definitions_and_their_targets() {
+fn the_subagents_page_lists_the_cap_and_the_default_model() {
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::Subagents;
-    settings.subagents_global_dir = Some("/cfg".into());
-    settings.subagents_workspace_dir = "/w/.rhema/subagents".into();
-    settings.subagents = vec![
-        crate::screens::SubagentRow {
-            enabled: true,
-            name: "general-purpose".into(),
-            description: "Runs one self-contained task in a fresh agent".into(),
-            model: None,
-            max_steps: None,
-            source: crate::screens::SubagentSource::Builtin,
-            path: None,
-        },
-        crate::screens::SubagentRow {
-            enabled: false,
-            name: "reviewer".into(),
-            description: "reviews diffs".into(),
-            model: Some("zai/glm".into()),
-            max_steps: Some(12),
-            source: crate::screens::SubagentSource::Workspace,
-            path: Some("/w/.rhema/subagents/reviewer/SUBAGENT.md".into()),
-        },
-    ];
-
+    settings.stored.subagent_model = Some("opencode-go/deepseek-v4.1-flash".into());
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
@@ -1412,23 +1390,34 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("general-purpose · built-in"), "{text}");
-    assert!(text.contains("reviewer · workspace"), "{text}");
+    assert!(text.contains("Maximum parallel subagents"), "{text}");
+    assert!(text.contains("Default subagent model"), "{text}");
+    assert!(text.contains("opencode-go/deepseek-v4.1-flash"), "{text}");
+    let rows: Vec<crate::app::SettingsHit> = hits
+        .iter()
+        .filter_map(|(_, hit)| (*hit == crate::app::SettingsHit::PageRow(0)).then_some(*hit))
+        .collect();
+    assert_eq!(rows.len(), 1, "the cap row is one click target");
     assert!(
-        !text.contains("the parent"),
-        "a definition without a model frontmatter renders no meta line: {text}"
+        hits.iter()
+            .any(|(_, hit)| *hit == crate::app::SettingsHit::PageRow(1)),
+        "the default-model row is a click target"
     );
-    assert!(
-        !text.contains("zai/glm · 12 steps max"),
-        "an unselected row keeps its detail folded: {text}"
-    );
-    assert!(
-        !text.contains("Runs one self-contained task in a fresh agent"),
-        "an unselected row keeps its description folded: {text}"
-    );
-    // The reviewer under the cursor spells itself out: description,
-    // then the overrides on the meta line.
-    settings.row = 2;
+}
+
+/// The Subagents page's default-model picker draws the shared list
+/// under the page heading, the "Same as the session model" row first.
+#[test]
+fn the_subagents_model_picker_lists_the_none_row_and_the_catalog() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.section = SettingsSection::Subagents;
+    settings.subagent_model_picking = true;
+    settings.model_picker = ModelPicker::new(vec![CatalogModel {
+        provider: "google",
+        instance: None,
+        model: model("gemini-3.8-flash"),
+    }])
+    .with_none_label("Same as the session model");
     let mut hits = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
@@ -1451,83 +1440,8 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        text.contains("zai/glm · 12 steps max"),
-        "the selected row's overrides render on its meta line: {text}"
-    );
-    assert!(
-        text.contains("reviews diffs"),
-        "the selected row's description renders: {text}"
-    );
-    assert!(
-        !text.contains("256"),
-        "the default step budget is not a setting to re-read per row: {text}"
-    );
-
-    assert!(
-        text.contains("general-purpose · built-in  on"),
-        "the on state is a word: {text}"
-    );
-    assert!(
-        text.contains("reviewer · workspace  off"),
-        "the off state is a word: {text}"
-    );
-    assert!(
-        !text.contains('●') && !text.contains('○'),
-        "no state dots: {text}"
-    );
-    assert!(
-        text.contains("enter/e edits · space toggles"),
-        "the footer hints follow the selected definition: {text}"
-    );
-    assert!(
-        !text.contains("1-9"),
-        "a definition row advertises no cap key: {text}"
-    );
-    assert!(
-        text.contains("Maximum parallel subagents"),
-        "the cap row leads the page: {text}"
-    );
-    // Every sidebar row plus the cap row and the two definition rows
-    // are clickable.
-    assert_eq!(
-        hits.len(),
-        settings.sections().len() + 3,
-        "sidebar rows and the three page rows register: {hits:?}"
-    );
-
-    // The cap row takes the cursor back: its own keys, and no edit key
-    // that would do nothing there.
-    settings.row = 0;
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    terminal
-        .draw(|frame| {
-            render_settings(
-                frame,
-                &settings,
-                &DARK,
-                &crate::icons::UNICODE,
-                &mut hits,
-                false,
-            );
-        })
-        .unwrap();
-    let text = (0..24)
-        .map(|y| {
-            (0..80)
-                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        text.contains("-/+ or 1-9 set the cap"),
-        "the footer hints the cap row under the cursor: {text}"
-    );
-    assert!(
-        !text.contains("edits"),
-        "a cap row advertises no definition key: {text}"
-    );
+    assert!(text.contains("Same as the session model"), "{text}");
+    assert!(text.contains("google/gemini-3.8-flash"), "{text}");
 }
 
 /// The cap row draws the width in force, and says `default` while the
@@ -1537,8 +1451,6 @@ fn the_subagents_page_lists_the_definitions_and_their_targets() {
 fn the_subagents_cap_row_draws_its_value_and_the_default_tag() {
     let mut settings = crate::screens::SettingsScreen::new();
     settings.section = SettingsSection::Subagents;
-    settings.subagents_global_dir = Some("/cfg".into());
-    settings.subagents_workspace_dir = "/w/.rhema/subagents".into();
     let draw = |settings: &crate::screens::SettingsScreen| {
         let mut hits = Vec::new();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -1582,101 +1494,6 @@ fn the_subagents_cap_row_draws_its_value_and_the_default_tag() {
     );
 }
 
-/// A long description renders at most two rows, both indented, the
-/// second ending in an ellipsis, never a sprawl from column zero.
-#[test]
-fn the_subagents_page_caps_the_description_at_two_rows() {
-    let mut settings = crate::screens::SettingsScreen::new();
-    settings.section = SettingsSection::Subagents;
-    // The cap row leads; the definition under the cursor is row one.
-    settings.row = 1;
-    settings.subagents_global_dir = Some("/cfg".into());
-    settings.subagents_workspace_dir = "/w/.rhema/subagents".into();
-    settings.subagents = vec![crate::screens::SubagentRow {
-        enabled: true,
-        name: "chatty".into(),
-        description: "Takes a long task and breaks it into pieces, \
-             reports each one as it lands, and keeps a running summary \
-             so the parent can follow along without waiting for the end."
-            .into(),
-        model: None,
-        max_steps: None,
-        source: crate::screens::SubagentSource::Workspace,
-        path: Some("/w/.rhema/subagents/chatty/SUBAGENT.md".into()),
-    }];
-
-    let mut hits = Vec::new();
-    let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
-    terminal
-        .draw(|frame| {
-            render_settings(
-                frame,
-                &settings,
-                &DARK,
-                &crate::icons::UNICODE,
-                &mut hits,
-                false,
-            );
-        })
-        .unwrap();
-    let rows: Vec<String> = (0..24)
-        .map(|y| {
-            (0..60)
-                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect();
-    let name_row = rows
-        .iter()
-        .position(|row| row.contains("chatty · workspace"))
-        .expect("the name row renders");
-    // The sidebar shares every row, and the border glyphs are
-    // multibyte: measure in char columns. The indent puts the prose
-    // exactly at the name's own column.
-    let name_col = rows[name_row]
-        .char_indices()
-        .position(|(_, ch)| ch == 'c')
-        .expect("the name");
-    let indent = |row: &String, col: usize| {
-        row.chars()
-            .skip(col.saturating_sub(4))
-            .take(4)
-            .all(char::is_whitespace)
-    };
-    let first = &rows[name_row + 1];
-    let second = &rows[name_row + 2];
-    let third = &rows[name_row + 3];
-    let takes_col = first
-        .char_indices()
-        .position(|(_, ch)| ch == 'T')
-        .expect("the prose");
-    assert!(
-        indent(first, name_col),
-        "the first row indents: {first:?} / name row: {} (name_col={name_col}, prose_col={takes_col})",
-        rows[name_row]
-    );
-    assert!(
-        indent(second, name_col),
-        "the second row indents: {second:?}"
-    );
-    let prose_end = second.trim_end_matches(|ch: char| ch.is_whitespace() || ch == '│');
-    assert!(
-        prose_end.ends_with('…'),
-        "the cap ends in an ellipsis: {second:?}"
-    );
-    assert!(
-        !third.contains("so the parent"),
-        "the tail is dropped, no third row: {third:?}"
-    );
-    assert!(
-        first.contains("Takes a long task"),
-        "the text starts at the top: {first:?}"
-    );
-}
-
-/// The Skills page caps its descriptions at two indented rows,
-/// the same discipline the Subagents page applies, and the license
-/// renders one dim row under them.
 #[test]
 fn the_skills_page_caps_the_description_and_dims_the_license() {
     let mut settings = crate::screens::SettingsScreen::new();
@@ -3110,7 +2927,7 @@ mod scroll_tests {
     #[tokio::test]
     async fn a_working_subagent_pins_its_line_under_the_spinner() {
         use rhema_core::{EventSink, ProviderError};
-        use rhema_subagents::{SubagentDef, SubagentTools};
+        use rhema_subagents::SubagentTools;
 
         /// Never answers: a job parked in its model stream.
         struct Hanging;
@@ -3146,19 +2963,12 @@ mod scroll_tests {
         let mut app = chat_app();
         app.turn.running = true;
         let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-        let def = SubagentDef {
-            name: "general-purpose".into(),
-            description: "explore".into(),
-            model: None,
-            max_steps: None,
-            body: "Explore.".into(),
-        };
-        let tools = Arc::new(SubagentTools::new(Arc::new(Hanging), vec![def], shell, "m"));
+        let tools = Arc::new(SubagentTools::new(Arc::new(Hanging), shell, "m"));
         app.subagents = Some(tools.handle());
         let start = rhema_core::ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
-            args: serde_json::json!({"name": "general-purpose", "prompt": "explore"}),
+            args: serde_json::json!({"prompt": "explore"}),
             ..rhema_core::ToolCall::default()
         };
         let _ = rhema_core::ToolResolver::resolve(
@@ -3199,14 +3009,7 @@ mod scroll_tests {
         // outcome the transcript notice will carry.
         let tools = {
             let shell = Arc::new(rhema_host_agent::ShellTools::new(std::env::temp_dir()));
-            let def = SubagentDef {
-                name: "general-purpose".into(),
-                description: "explore".into(),
-                model: None,
-                max_steps: None,
-                body: "Explore.".into(),
-            };
-            Arc::new(SubagentTools::new(Arc::new(Report), vec![def], shell, "m"))
+            Arc::new(SubagentTools::new(Arc::new(Report), shell, "m"))
         };
         app.subagents = Some(tools.handle());
         let _ = rhema_core::ToolResolver::resolve(
@@ -3266,7 +3069,7 @@ mod scroll_tests {
         });
         app.transcript.apply(&OwnedEvent::ToolCallArgsDelta {
             id: "c1".into(),
-            delta: r#"{"name": "general-purpose", "prompt": "explore"}"#.into(),
+            delta: r#"{"prompt": "explore"}"#.into(),
         });
         app.transcript.apply(&OwnedEvent::ToolResult {
             id: "c1".into(),
@@ -3275,7 +3078,7 @@ mod scroll_tests {
             code: None,
         });
         let screen = screen_text(&mut app);
-        assert!(screen.contains("general-purpose, explore"), "{screen}");
+        assert!(screen.contains("explore"), "{screen}");
         assert!(screen.contains("✓"), "{screen}");
     }
 

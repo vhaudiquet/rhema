@@ -1,21 +1,15 @@
 //! The explicit wiring: frontends call [`wire`], the driver never
 //! discovers subagents on its own.
 //!
-//! [`wire`] discovers definitions and attaches a [`SubagentTools`] to
-//! a `HostAgentConfig`, the shared shell, the extra resolver the
-//! driver merges through its `Overlay`, and the steering: the tool's
-//! registry is the driver's notification source, so a finished job is
-//! announced to the model by the very instance that started it. The
-//! same call hands back a [`SubagentHandle`], the registry-backed
-//! status subscription a frontend's redraw tick renders one live line
-//! per job from. The catalog is never empty unless the config's
-//! disabled set says so: the built-in `general-purpose` definition is
-//! always discovered, discovered ones beside or shadowing it, and the
-//! config's `disabled_subagents` names drop before the catalog
-//! builds, a set holding every name leaves no catalog, and the
-//! config keeps its default wiring. [`extra_specs`] feeds the same
-//! filtered discovery to a prompt preview, so what is previewed is
-//! what turns send.
+//! [`wire`] attaches a [`SubagentTools`] to a `HostAgentConfig`, the
+//! shared shell, the extra resolver the driver merges through its
+//! `Overlay`, and the steering: the tool's registry is the driver's
+//! notification source, so a finished job is announced to the model by
+//! the very instance that started it. The same call hands back a
+//! [`SubagentHandle`], the registry-backed status subscription a
+//! frontend's redraw tick renders one live line per job from.
+//! [`extra_specs`] feeds the same tool spec to a prompt preview, so
+//! what is previewed is what turns send.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -24,7 +18,6 @@ use rhema_bash::ShellTools;
 use rhema_core::ToolSpec;
 use rhema_host_agent::HostAgentConfig;
 
-use crate::def::discover;
 use crate::registry::Registry;
 use crate::tools::SubagentTools;
 
@@ -45,16 +38,6 @@ pub struct SubagentHandle {
 }
 
 impl SubagentHandle {
-    /// The tool's handle constructor: one registry, one source. The
-    /// registry-only form (`from_registry`) carries no tool, so its
-    /// [`Self::restart_failed_jobs`] always restarts nothing.
-    pub(crate) fn from_registry(registry: Arc<Registry>) -> Self {
-        Self {
-            registry,
-            tools: std::sync::Weak::new(),
-        }
-    }
-
     /// The handle over `tools`: its registry, and the weak back-link a
     /// restart spawns through.
     pub(crate) fn from_tools(tools: &std::sync::Arc<SubagentTools>) -> Self {
@@ -175,37 +158,23 @@ impl SubagentHandle {
     }
 }
 
-/// Wires discovered subagents into `config`, reading the global
-/// definitions directory off the config dir. See [`wire_at`].
+/// Wires the generic subagent into `config`. See [`wire_at`].
 pub fn wire(mut config: HostAgentConfig) -> (HostAgentConfig, SubagentHandle) {
-    let global = rhema_config::Home::discover().ok().map(|h| h.subagents());
-    let handle = wire_at(global.as_deref(), &mut config);
+    let handle = wire_at(&mut config);
     (config, handle)
 }
 
-/// [`wire`] over an explicit global directory: the testable form.
-/// Attaches the tool, the steering, and returns the status handle,
-/// all backed by the one registry. The tool rides the config's own
-/// provider, one instance for the session and its subagents.
-pub fn wire_at(global: Option<&Path>, config: &mut HostAgentConfig) -> SubagentHandle {
-    let mut defs = discover(global, &config.workspace);
-    // The persisted off switch runs here, before the catalog builds:
-    // a disabled name is in neither the prompt's tool list nor the
-    // tools array, and the built-in answers to its folder name like
-    // any other definition.
-    defs.retain(|def| !config.disabled_subagents.contains(&def.name));
+/// [`wire`] over a mutable config: attaches the tool, the steering, and
+/// returns the status handle, all backed by the one registry. The tool
+/// rides the config's own provider, one instance for the session and
+/// its subagents, unless the configured default or a call's `model`
+/// names another instance through the frontend's factory.
+pub fn wire_at(config: &mut HostAgentConfig) -> SubagentHandle {
     // The concurrency cap the settings carry, the framework's own when
-    // they carry none: both registries this function can return run at
-    // this width, so the status handle and the tool agree.
+    // they carry none, so the status handle and the tool agree.
     let jobs = config
         .subagent_jobs
         .unwrap_or(crate::registry::DEFAULT_MAX_RUNNING);
-    if defs.is_empty() {
-        // Reachable only when every name, the built-in included,
-        // sits in the disabled set; the config stays untouched rather
-        // than advertising an empty catalog.
-        return SubagentHandle::from_registry(Arc::new(Registry::new(jobs)));
-    }
     // The shared shell carries the config's env, the wiring's
     // provisioned BASH_ENV and socket ride it. Building `ShellTools::new`
     // here instead would strand the env in a config field nothing reads:
@@ -220,25 +189,21 @@ pub fn wire_at(global: Option<&Path>, config: &mut HostAgentConfig) -> SubagentH
         ))
     });
     let tools = Arc::new(
-        SubagentTools::new(
-            config.provider.clone(),
-            defs,
-            shell.clone(),
-            config.model.clone(),
-        )
-        // The parent's effort, already clamped onto the running
-        // model's advertised levels: a child on that same model asks
-        // for what it speaks. A child on another model has no card
-        // here to clamp against, so it inherits the parent's level as
-        // the best-known posture.
-        .with_thinking(config.reasoned_thinking())
-        .with_max_jobs(jobs)
-        .with_base_system(subagent_base_system(config, shell.workspace()))
-        // The frontend's credential answers, when it carries any:
-        // the `model` argument's `<provider>/<model>` spellings
-        // resolve through these, and the spec's provider list is
-        // their wire-time snapshot.
-        .with_providers_if(config.subagent_providers.clone()),
+        SubagentTools::new(config.provider.clone(), shell.clone(), config.model.clone())
+            // The parent's effort, already clamped onto the running
+            // model's advertised levels: a child on that same model asks
+            // for what it speaks. A child on another model has no card
+            // here to clamp against, so it inherits the parent's level as
+            // the best-known posture.
+            .with_thinking(config.reasoned_thinking())
+            .with_max_jobs(jobs)
+            .with_base_system(subagent_base_system(config, shell.workspace()))
+            .with_subagent_model(config.subagent_model.clone())
+            // The frontend's credential answers, when it carries any:
+            // the `model` argument's and the configured default's
+            // `<namespace>/<model>` spellings resolve through these, and
+            // the spec's namespace list is their wire-time snapshot.
+            .with_providers_if(config.subagent_providers.clone()),
     );
     let handle = tools.handle();
     config.tools = Some(shell);
@@ -312,52 +277,22 @@ fn subagent_base_system(config: &HostAgentConfig, workspace: &Path) -> String {
         &sections,
     )
     .unwrap_or_else(|err| {
-        eprintln!(
-            "· subagents: stamping the system prompt failed ({err}); the definitions run bare"
-        );
+        eprintln!("· subagents: stamping the system prompt failed ({err}); the subagent runs bare");
         String::new()
     })
 }
 
-/// The specs discovered for `workspace` minus the disabled names,
-/// empty when none survive. A prompt preview passes this to
-/// `stamped_system` so the preview matches what turns send; `disabled`
-/// is the config's persisted off switch, the same set the wire filters
-/// by, and `provider_kinds` the providers a `model` argument can
-/// reach, the factory's wire-time answers. A preview that touches no
-/// credentials (the `system show` path) passes an empty slice and its
-/// spec names no providers.
-pub fn extra_specs(
-    workspace: &Path,
-    disabled: &std::collections::BTreeSet<String>,
-    provider_kinds: &[&str],
-) -> Vec<ToolSpec> {
-    let global = rhema_config::Home::discover().ok().map(|h| h.subagents());
-    extra_specs_at(global.as_deref(), workspace, disabled, provider_kinds)
-}
-
-/// [`extra_specs`] over an explicit global directory: the testable form.
-pub fn extra_specs_at(
-    global: Option<&Path>,
-    workspace: &Path,
-    disabled: &std::collections::BTreeSet<String>,
-    provider_kinds: &[&str],
-) -> Vec<ToolSpec> {
-    let mut defs = discover(global, workspace);
-    defs.retain(|def| !disabled.contains(&def.name));
-    if defs.is_empty() {
-        Vec::new()
-    } else {
-        vec![SubagentTools::spec(&defs, provider_kinds)]
-    }
+/// The subagent tool's spec for a prompt preview: one spec, exactly
+/// what turns send. `provider_namespaces` is the list a `model`
+/// argument can reach; a preview that touches no credentials passes an
+/// empty slice and its spec names no providers.
+pub fn extra_specs(provider_namespaces: &[String]) -> Vec<ToolSpec> {
+    vec![SubagentTools::spec(provider_namespaces)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
 
     use rhema_core::{
         EventSink, Message, ModelOutput, ModelProvider, ProviderError, Role, StopReason,
@@ -408,16 +343,19 @@ mod tests {
         }
     }
 
+    fn start_call(id: &'static str) -> rhema_core::ToolCall {
+        rhema_core::ToolCall {
+            id: id.into(),
+            name: "subagent".into(),
+            args: serde_json::json!({ "prompt": "go" }),
+            provider_data: serde_json::Value::Null,
+        }
+    }
+
     #[tokio::test]
     async fn the_configs_job_cap_reaches_the_registry() {
-        use rhema_core::{ToolCall, ToolResolver};
-        let empty = tempfile::tempdir().unwrap();
+        use rhema_core::ToolResolver;
         let workspace = tempfile::tempdir().unwrap();
-        def_in(
-            workspace.path().join(".rhema").join("subagents").as_path(),
-            "scout",
-            "scouts ahead",
-        );
         let held = Arc::new(Held::default());
         let mut config = HostAgentConfig::new(
             held.clone(),
@@ -428,21 +366,15 @@ mod tests {
         // The settings' cap, not the framework's default: one job runs
         // and the next start queues behind it.
         config.subagent_jobs = Some(1);
-        let handle = wire_at(Some(empty.path()), &mut config);
+        let handle = wire_at(&mut config);
         let resolver = config.extra_resolver.as_ref().expect("the tool is wired");
         let ctx = rhema_core::ToolContext {
             cwd: workspace.path().to_path_buf(),
             run_id: "turn-1".into(),
             cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        let start = |id: &'static str| ToolCall {
-            id: id.into(),
-            name: "subagent".into(),
-            args: serde_json::json!({ "name": "scout", "prompt": "go" }),
-            provider_data: serde_json::Value::Null,
-        };
-        let first = resolver.resolve(start("c1"), &ctx).await;
-        let second = resolver.resolve(start("c2"), &ctx).await;
+        let first = resolver.resolve(start_call("c1"), &ctx).await;
+        let second = resolver.resolve(start_call("c2"), &ctx).await;
         assert!(!first.is_error, "{}", first.content);
         assert!(!second.is_error, "{}", second.content);
 
@@ -478,14 +410,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_widened_cap_starts_the_job_that_was_queued() {
-        use rhema_core::{ToolCall, ToolResolver};
-        let empty = tempfile::tempdir().unwrap();
+        use rhema_core::ToolResolver;
         let workspace = tempfile::tempdir().unwrap();
-        def_in(
-            workspace.path().join(".rhema").join("subagents").as_path(),
-            "scout",
-            "scouts ahead",
-        );
         let held = Arc::new(Held::default());
         let mut config = HostAgentConfig::new(
             held.clone(),
@@ -494,21 +420,15 @@ mod tests {
             rhema_host_agent::AllowAll,
         );
         config.subagent_jobs = Some(1);
-        let handle = wire_at(Some(empty.path()), &mut config);
+        let handle = wire_at(&mut config);
         let resolver = config.extra_resolver.as_ref().expect("the tool is wired");
         let ctx = rhema_core::ToolContext {
             cwd: workspace.path().to_path_buf(),
             run_id: "turn-1".into(),
             cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        let start = |id: &'static str| ToolCall {
-            id: id.into(),
-            name: "subagent".into(),
-            args: serde_json::json!({ "name": "scout", "prompt": "go" }),
-            provider_data: serde_json::Value::Null,
-        };
         for id in ["c1", "c2"] {
-            let result = resolver.resolve(start(id), &ctx).await;
+            let result = resolver.resolve(start_call(id), &ctx).await;
             assert!(!result.is_error, "{}", result.content);
         }
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -557,28 +477,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_wire_carries_the_provider_factory_into_the_tool() {
-        use rhema_core::{ToolCall, ToolResolver};
-        let empty = tempfile::tempdir().unwrap();
+    async fn the_wire_carries_the_provider_namespaces_into_the_tool() {
+        use rhema_core::ToolResolver;
         let workspace = tempfile::tempdir().unwrap();
-        def_in(
-            workspace.path().join(".rhema").join("subagents").as_path(),
-            "scout",
-            "scouts ahead",
-        );
         let mut config = HostAgentConfig::new(
             Arc::new(Never),
             "m",
             workspace.path(),
             rhema_host_agent::AllowAll,
         );
-        // The factory answers only anthropic; the model the wire's
-        // config carries is never the parent here.
         let other = Arc::new(Never);
-        config.subagent_providers = Some(Arc::new(move |kind: &str| {
-            (kind == "anthropic").then(|| other.clone() as Arc<dyn ModelProvider>)
-        }) as rhema_host_agent::SubagentProviders);
-        let _handle = wire_at(Some(empty.path()), &mut config);
+        config.subagent_providers = Some(rhema_host_agent::SubagentProviders::new(
+            move |kind: &str| {
+                (kind == "anthropic").then(|| other.clone() as Arc<dyn ModelProvider>)
+            },
+            vec!["anthropic".to_owned()],
+        ));
+        let _handle = wire_at(&mut config);
         let resolver = config.extra_resolver.as_ref().expect("the tool is wired");
         let spec = &ToolResolver::specs(resolver.as_ref())[0];
         // The spec's taught list is the factory's wire-time answers.
@@ -587,7 +502,7 @@ mod tests {
             "{}",
             spec.description
         );
-        // And a start whose kind the factory cannot resolve fails
+        // And a start whose namespace the factory cannot resolve fails
         // in-band naming it, never a silent ride on the session's
         // provider.
         let ctx = rhema_core::ToolContext {
@@ -595,38 +510,21 @@ mod tests {
             run_id: "turn-1".into(),
             cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        let call = ToolCall {
+        let call = rhema_core::ToolCall {
             id: "c1".into(),
             name: "subagent".into(),
             args: serde_json::json!({
-                "name": "scout",
                 "prompt": "go",
                 "model": "openrouter/no-such-login"
             }),
             provider_data: serde_json::Value::Null,
         };
         let result = resolver.resolve(call, &ctx).await;
-        assert!(result.is_error, "an unresolvable kind must fail the call");
+        assert!(
+            result.is_error,
+            "an unresolvable namespace must fail the call"
+        );
         assert!(result.content.contains("openrouter"), "{}", result.content);
-    }
-
-    /// Writes one definition folder under `dir`.
-    fn def_in(dir: &Path, name: &str, description: &str) {
-        let folder = dir.join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join(crate::def::FILE),
-            format!("---\ndescription: {description}\n---\n\nBody of {name}.\n"),
-        )
-        .unwrap();
-    }
-
-    fn workspace_with_defs() -> (tempfile::TempDir, PathBuf) {
-        let global = tempfile::tempdir().unwrap();
-        let workspace = tempfile::tempdir().unwrap();
-        def_in(global.path(), "reviewer", "reviews diffs");
-        let root = workspace.path().to_path_buf();
-        (global, root)
     }
 
     #[tokio::test]
@@ -638,7 +536,6 @@ mod tests {
         // and agent.rs's own with_env fallback never ran because tools
         // was already Some, the prompt advertised functions the shell
         // had never heard of.
-        let empty = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let mut config = HostAgentConfig::new(
             Arc::new(Never),
@@ -649,7 +546,7 @@ mod tests {
         config
             .shell_env
             .insert("RHEMA_WIRE_TEST".to_owned(), "seen".to_owned());
-        let handle = wire_at(Some(empty.path()), &mut config);
+        let handle = wire_at(&mut config);
         let shell = config.tools.clone().expect("the shared shell");
         shell.install_approval(std::sync::Arc::new(rhema_bash::AllowAll));
         let result = ToolResolver::resolve(
@@ -671,168 +568,37 @@ mod tests {
     }
 
     #[test]
-    fn nothing_on_disk_still_wires_the_builtin() {
-        let empty = tempfile::tempdir().unwrap();
+    fn wiring_attaches_the_tool_and_reaches_the_prompt() {
         let workspace = tempfile::tempdir().unwrap();
-        // The shell canonicalizes, so the assertion compares against the
-        // canonical form of the same directory.
         let root = std::fs::canonicalize(workspace.path()).unwrap();
-        let mut config =
-            HostAgentConfig::new(Arc::new(Never), "m", &root, rhema_host_agent::AllowAll);
-        let handle = wire_at(Some(empty.path()), &mut config);
-
-        // The catalog is never empty: the built-in general-purpose
-        // definition is the tool even with nothing on disk.
-        let shell = config.tools.clone().expect("the shared shell");
-        let extra = config.extra_resolver.clone().expect("the tool");
-        let names: Vec<String> = extra.specs().iter().map(|s| s.name.clone()).collect();
-        assert_eq!(names, vec!["subagent".to_owned()]);
-        assert!(
-            extra.specs()[0].description.contains("general-purpose"),
-            "{}",
-            extra.specs()[0].description
-        );
-        assert_eq!(shell.workspace(), root);
-        assert_eq!(
-            extra_specs_at(
-                Some(empty.path()),
-                workspace.path(),
-                &Default::default(),
-                &[]
-            )
-            .len(),
-            1,
-            "the preview sees the same built-in"
-        );
-        assert!(handle.status().is_empty(), "no jobs yet");
-    }
-
-    #[test]
-    fn a_user_definition_shadows_the_builtin_in_the_catalog() {
-        let (global, workspace) = workspace_with_defs();
-        def_in(global.path(), "general-purpose", "my own generalist");
-        let specs = extra_specs_at(Some(global.path()), &workspace, &Default::default(), &[]);
-        let description = &specs[0].description;
-        assert!(description.contains("my own generalist"), "{description}");
-        assert!(
-            !description.contains("Runs one self-contained"),
-            "{description}"
-        );
-    }
-
-    #[test]
-    fn definitions_attach_the_tool_and_reach_the_prompt() {
-        let (global, workspace) = workspace_with_defs();
         let mut config = HostAgentConfig::new(
             Arc::new(Never),
             "parent-model",
-            &workspace,
+            &root,
             rhema_host_agent::AllowAll,
         );
-        let handle = wire_at(Some(global.path()), &mut config);
+        let handle = wire_at(&mut config);
 
-        // The shell is shared with the tool: that is the approval
-        // inheritance path.
         let shell = config.tools.clone().expect("the shared shell");
         let extra = config.extra_resolver.clone().expect("the tool");
-        let names: Vec<String> = extra.specs().iter().map(|s| s.name.clone()).collect();
-        assert_eq!(names, vec!["subagent".to_owned()]);
-        assert_eq!(shell.workspace(), workspace);
-
+        let specs = extra.specs();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "subagent");
+        assert!(!specs[0].description.contains("available here:"));
+        assert_eq!(shell.workspace(), root);
         // The steering is the registry's: the driver announces what the
         // tool starts, from the one instance.
         let steering = config.steering.clone().expect("the steering");
         assert!(steering.drain().is_empty(), "no jobs, no notifications");
 
-        // The same discovery feeds the prompt preview.
-        let specs = extra_specs_at(Some(global.path()), &workspace, &Default::default(), &[]);
-        assert_eq!(specs.len(), 1);
-        let prompt = stamped_system(None, &workspace, &specs).unwrap();
+        // The same spec feeds the prompt preview.
+        let preview = extra_specs(&[]);
+        assert_eq!(preview.len(), 1);
+        let prompt = stamped_system(None, &root, &preview).unwrap();
         assert!(prompt.contains("subagent"), "{prompt}");
-        assert!(prompt.contains("reviews diffs"), "{prompt}");
-
-        // The handle reads the same registry the config steers with.
+        assert!(prompt.contains("workspace tools"), "{prompt}");
         assert!(handle.status().is_empty());
         let _ = handle.steering().drain();
-    }
-
-    #[test]
-    fn the_disabled_set_drops_definitions_before_the_catalog_builds() {
-        let (global, workspace) = workspace_with_defs();
-
-        // The preview: a disabled name is in no spec. The built-in is
-        // always discovered too, so "every name" includes it.
-        let specs = extra_specs_at(
-            Some(global.path()),
-            &workspace,
-            &BTreeSet::from(["reviewer".to_owned(), "general-purpose".to_owned()]),
-            &[],
-        );
-        assert!(specs.is_empty(), "{specs:?}");
-
-        let specs = extra_specs_at(
-            Some(global.path()),
-            &workspace,
-            &BTreeSet::from(["reviewer".to_owned()]),
-            &[],
-        );
-        assert_eq!(specs.len(), 1);
-        assert!(
-            specs[0].description.contains("general-purpose"),
-            "{}",
-            specs[0].description
-        );
-
-        def_in(global.path(), "scout", "scouts ahead");
-        let specs = extra_specs_at(
-            Some(global.path()),
-            &workspace,
-            &BTreeSet::from(["reviewer".to_owned()]),
-            &[],
-        );
-        assert_eq!(specs.len(), 1);
-        assert!(
-            specs[0].description.contains("scouts ahead"),
-            "{}",
-            specs[0].description
-        );
-        assert!(
-            !specs[0].description.contains("reviews diffs"),
-            "{}",
-            specs[0].description
-        );
-
-        // The wire: the config's own set runs the same filter, the
-        // built-in answering to its name like any other.
-        def_in(global.path(), "general-purpose", "my generalist");
-        let mut config =
-            HostAgentConfig::new(Arc::new(Never), "m", &workspace, rhema_host_agent::AllowAll);
-        config.disabled_subagents = BTreeSet::from([
-            "reviewer".to_owned(),
-            "scout".to_owned(),
-            "general-purpose".to_owned(),
-        ]);
-        let handle = wire_at(Some(global.path()), &mut config);
-        assert!(
-            config.extra_resolver.is_none(),
-            "an empty catalog leaves the config unwired"
-        );
-        assert!(handle.status().is_empty());
-        let _ = handle.steering().drain();
-
-        // Disabling one of two leaves the other: the tool stays.
-        let mut config =
-            HostAgentConfig::new(Arc::new(Never), "m", &workspace, rhema_host_agent::AllowAll);
-        config.disabled_subagents = BTreeSet::from(["reviewer".to_owned()]);
-        let _handle = wire_at(Some(global.path()), &mut config);
-        let extra = config.extra_resolver.clone().expect("the tool");
-        let description = extra.specs()[0].description.clone();
-        assert!(description.contains("scouts ahead"), "{description}");
-        assert!(
-            description.contains("my generalist"),
-            "the unlisted built-in shadow stays: {description}"
-        );
-        assert!(!description.contains("reviews diffs"), "{description}");
     }
 
     #[test]
@@ -857,8 +623,6 @@ mod tests {
         assert!(stamp.contains("USERSAYSHI"), "{stamp}");
         assert!(stamp.contains("does a thing"), "{stamp}");
         assert!(stamp.contains(&root.display().to_string()), "{stamp}");
-        // The tool list is the subagent's own surface: the shell, not
-        // the parent's extensions.
         assert!(stamp.contains("- bash |"), "{stamp}");
         assert!(!stamp.contains("- zoom |"), "{stamp}");
         assert!(!stamp.contains("- subagent |"), "{stamp}");
@@ -937,7 +701,6 @@ mod extension_chain_tests {
     /// subagent wire composes, it does not overwrite.
     #[test]
     fn wiring_the_subagent_keeps_an_earlier_extensions_resolver_and_steering() {
-        let global = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let mut config = HostAgentConfig::new(
             Arc::new(Never),
@@ -948,7 +711,7 @@ mod extension_chain_tests {
         config.extra_resolver = Some(Arc::new(Existing));
         config.steering = Some(Arc::new(ExistingSteering));
 
-        let handle = wire_at(Some(global.path()), &mut config);
+        let handle = wire_at(&mut config);
 
         let after = config.extra_resolver.clone().expect("still installed");
         let names: Vec<String> = after.specs().into_iter().map(|spec| spec.name).collect();

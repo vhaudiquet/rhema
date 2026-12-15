@@ -101,7 +101,7 @@ const SLOT_POLL: Duration = Duration::from_millis(20);
 pub struct JobStatus {
     /// The job's registry id (`job-<n>`).
     pub id: String,
-    /// The subagent definition the job runs.
+    /// The job label the subagent runs under.
     pub name: String,
     /// `queued`, or the phase the inner turn last reported. A finished
     /// job is not in the snapshot: the transcript carries the outcome.
@@ -122,28 +122,28 @@ pub struct JobStatus {
 pub enum Fetched {
     /// The job finished ok; the cached report.
     Report {
-        /// The subagent definition the job ran.
+        /// The job label the subagent ran under.
         name: String,
         /// The cached report.
         report: String,
     },
     /// The job finished with an error; the reason.
     Failed {
-        /// The subagent definition the job ran.
+        /// The job label the subagent ran under.
         name: String,
         /// Why it failed.
         reason: String,
     },
     /// The job is queued or running; no report exists yet.
     Busy {
-        /// The subagent definition the job runs.
+        /// The job label the subagent runs under.
         name: String,
     },
     /// The child session exists, but its work is unfinished and no
     /// process is driving it. Fetching never starts it: a resume is an
     /// explicit request.
     Interrupted {
-        /// The subagent definition the child runs.
+        /// The job label the child runs under.
         name: String,
         /// The child session a resume would take.
         child: rhema_session_store::SessionId,
@@ -233,8 +233,6 @@ impl JobFailure {
 /// job on its own.
 #[derive(Clone)]
 pub struct JobRerun {
-    /// The subagent definition the job runs.
-    pub(crate) def: crate::def::SubagentDef,
     /// The stamped parent prompt the job was started with.
     pub(crate) prompt: String,
     /// The parent turn's run id the job's own run id was built from.
@@ -245,8 +243,8 @@ pub struct JobRerun {
     /// The call's raw `model` argument, the same spelling the call
     /// carried; a restart re-resolves it against the factory, so a
     /// re-run lands where the original was aimed, not where a
-    /// wire-time snapshot put it. `None` inherits the definition's
-    /// frontmatter, then the parent's model.
+    /// wire-time snapshot put it. `None` inherits the configured
+    /// default subagent model, then the parent's model.
     pub(crate) model: Option<String>,
     /// The child session this job writes to, when a store is wired.
     /// A restart keeps it, so the re-run continues the same child.
@@ -258,7 +256,6 @@ impl std::fmt::Debug for JobRerun {
         // The hook is a dyn seam; the ingredients that name the run
         // print in full.
         f.debug_struct("JobRerun")
-            .field("def", &self.def.name)
             .field("prompt", &self.prompt)
             .field("parent_run", &self.parent_run)
             .field("hook", &self.hook.as_ref().map(|_| "<dyn Approval>"))
@@ -274,7 +271,7 @@ impl std::fmt::Debug for JobRerun {
 pub(crate) struct RestartJob {
     /// The job's registry id, kept across the restart.
     pub id: String,
-    /// The subagent definition the job runs.
+    /// The job label the subagent runs under.
     pub name: String,
     /// The spawn ingredients captured at start.
     pub rerun: JobRerun,
@@ -287,7 +284,7 @@ pub(crate) struct RestartJob {
 pub(crate) struct ContinueJob {
     /// The job's registry id, kept across the continuation.
     pub id: String,
-    /// The subagent definition the job runs.
+    /// The job label the subagent runs under.
     pub name: String,
     /// The spawn ingredients captured at start.
     pub rerun: JobRerun,
@@ -302,7 +299,7 @@ pub(crate) enum Sent {
     /// The job is queued or running; its session belongs to its task
     /// and a follow-up waits for it to stop.
     Busy {
-        /// The subagent definition the job runs.
+        /// The job label the subagent runs under.
         name: String,
     },
     /// The job had stopped: it is queued again under its own id and
@@ -311,7 +308,7 @@ pub(crate) enum Sent {
     /// The job cannot be continued: it was never armed with spawn
     /// ingredients. Unreachable through the tool, every start arms.
     CannotContinue {
-        /// The subagent definition the job runs.
+        /// The job label the subagent runs under.
         name: String,
     },
     /// No job by that id.
@@ -323,7 +320,7 @@ pub(crate) enum Sent {
 pub struct Restarted {
     /// The job's registry id, kept across the restart.
     pub id: String,
-    /// The subagent definition the job runs.
+    /// The job label the subagent runs under.
     pub name: String,
 }
 
@@ -334,7 +331,7 @@ pub struct Restarted {
 pub struct JobFinished {
     /// The job's registry id (`job-<n>`).
     pub id: String,
-    /// The subagent definition the job ran.
+    /// The job label the subagent ran under.
     pub name: String,
     /// The outcome in the notification wording: the job finished, or
     /// finished with an error and its reason.
@@ -348,7 +345,7 @@ pub struct JobFinished {
 pub struct Started {
     /// The child session the work writes to.
     pub child: rhema_session_store::SessionId,
-    /// The subagent definition it runs.
+    /// The job label the child runs under.
     pub def: String,
     /// What the parent asked.
     pub prompt: String,

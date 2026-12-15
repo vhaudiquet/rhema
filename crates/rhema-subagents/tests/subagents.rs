@@ -19,7 +19,7 @@ use rhema_core::{
 };
 use rhema_session_store::{SessionId, SessionStore};
 use rhema_session_store_file::FileStore;
-use rhema_subagents::{SubagentDef, SubagentTools};
+use rhema_subagents::{SYSTEM_PROMPT, SubagentTools};
 
 /// An end-turn reply with `text`.
 fn end_turn(text: &str) -> ModelOutput {
@@ -165,38 +165,6 @@ impl ModelProvider for Scripted {
             .get(index)
             .cloned()
             .unwrap_or_else(|| self.replies.last().cloned().unwrap()))
-    }
-}
-
-/// Serves replies that differ by system prompt: the round whose system
-/// names `marker` answers `first` once and `then` afterwards,
-/// everything else answers `other`. Distinguishes the nested levels of
-/// one run, which share the provider but not the prompt.
-struct BySystem {
-    marker: String,
-    first: ModelOutput,
-    then: ModelOutput,
-    other: ModelOutput,
-    marked_seen: AtomicUsize,
-}
-
-#[async_trait]
-impl ModelProvider for BySystem {
-    async fn complete(
-        &self,
-        req: ModelRequest,
-        _sink: &mut dyn EventSink,
-    ) -> Result<ModelOutput, ProviderError> {
-        let marked = req.system.as_deref().unwrap_or("").contains(&self.marker);
-        if marked {
-            let round = self.marked_seen.fetch_add(1, Ordering::SeqCst);
-            return Ok(if round == 0 {
-                self.first.clone()
-            } else {
-                self.then.clone()
-            });
-        }
-        Ok(self.other.clone())
     }
 }
 
@@ -355,34 +323,18 @@ impl Approval for Spy {
     }
 }
 
-/// A definition whose inner agent runs one `echo` and reports.
-fn worker_def() -> SubagentDef {
-    SubagentDef {
-        name: "worker".into(),
-        description: "does a unit of work".into(),
-        model: None,
-        max_steps: None,
-        body: "You are the worker. Run the task, then report.".into(),
-    }
-}
-
-/// A resolver over `worker`, wired to `provider` through a parent shell.
+/// A resolver wired to `provider` through a parent shell.
 fn worker_tools(provider: Arc<dyn ModelProvider>) -> (Arc<ShellTools>, Arc<SubagentTools>) {
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
-    let tools = Arc::new(SubagentTools::new(
-        provider,
-        vec![worker_def()],
-        shell.clone(),
-        "parent-model",
-    ));
+    let tools = Arc::new(SubagentTools::new(provider, shell.clone(), "parent-model"));
     (shell, tools)
 }
 
-fn call(name: &str, prompt: &str) -> ToolCall {
+fn call(prompt: &str) -> ToolCall {
     ToolCall {
         id: "c1".into(),
         name: "subagent".into(),
-        args: serde_json::json!({ "name": name, "prompt": prompt }),
+        args: serde_json::json!({ "prompt": prompt }),
         ..ToolCall::default()
     }
 }
@@ -431,9 +383,7 @@ async fn a_start_returns_at_once_and_the_fetch_returns_the_report() {
     shell.install_approval(spy.clone());
     let handle = tools.handle();
 
-    let result = tools
-        .resolve(call("worker", "do it"), &ToolContext::default())
-        .await;
+    let result = tools.resolve(call("do it"), &ToolContext::default()).await;
     let id = job_id(&result);
     // The start named the job and the notification to come; the report
     // was not in it.
@@ -498,11 +448,7 @@ async fn a_double_fetch_returns_the_cache_never_a_rerun() {
     let provider = Scripted::new(vec![end_turn("the report")]);
     let (_shell, tools) = worker_tools(provider.clone());
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     let calls_after_run = provider.served_calls();
 
@@ -534,11 +480,7 @@ async fn an_unknown_id_fetches_as_gone() {
 async fn a_fetch_of_a_running_job_is_still_running() {
     let (_shell, tools) = worker_tools(Arc::new(Hanging));
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     let result = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(result.is_error);
     assert!(
@@ -548,21 +490,6 @@ async fn a_fetch_of_a_running_job_is_still_running() {
     );
     // The job is on the snapshot, waiting: the UI has its line.
     assert_eq!(handle.status()[0].id, id);
-}
-
-#[tokio::test]
-async fn an_unknown_name_is_an_in_band_error() {
-    let provider = Scripted::new(vec![end_turn("never")]);
-    let (_shell, tools) = worker_tools(provider);
-    let result = tools
-        .resolve(call("nobody", "do it"), &ToolContext::default())
-        .await;
-    assert!(result.is_error);
-    assert!(
-        result.content.contains("no subagent named nobody") && result.content.contains("worker"),
-        "{}",
-        result.content
-    );
 }
 
 #[tokio::test]
@@ -576,7 +503,7 @@ async fn bad_arguments_are_in_band_errors() {
             ToolCall {
                 id: "c2".into(),
                 name: "subagent".into(),
-                args: serde_json::json!({ "name": "worker" }),
+                args: serde_json::json!({}),
                 ..ToolCall::default()
             },
             &ctx,
@@ -584,27 +511,8 @@ async fn bad_arguments_are_in_band_errors() {
         .await;
     assert!(missing.is_error && missing.content.contains("`prompt`"));
 
-    let empty = tools.resolve(call("worker", "   "), &ctx).await;
+    let empty = tools.resolve(call("   "), &ctx).await;
     assert!(empty.is_error && empty.content.contains("empty"));
-
-    // The two shapes are exclusive: both present is an error, and so
-    // is neither.
-    let both = tools
-        .resolve(
-            ToolCall {
-                id: "c3".into(),
-                name: "subagent".into(),
-                args: serde_json::json!({ "name": "worker", "prompt": "p", "id": "job-1" }),
-                ..ToolCall::default()
-            },
-            &ctx,
-        )
-        .await;
-    assert!(
-        both.is_error && both.content.contains("not both"),
-        "{}",
-        both.content
-    );
 
     let neither = tools
         .resolve(
@@ -648,11 +556,7 @@ async fn the_captured_hook_outlives_the_turn() {
     let handle = tools.handle();
 
     shell.install_approval(spy.clone());
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     // The turn ends, the driver clears the hook. The job holds the
     // hook it captured at spawn, so its gated command is answered by
     // the turn's policy, never the fail-safe reject.
@@ -684,11 +588,7 @@ async fn the_inner_shell_inherits_a_denial_too() {
     shell.install_approval(spy.clone());
     let handle = tools.handle();
 
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     let result = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(!result.is_error, "{}", result.content);
@@ -714,11 +614,7 @@ async fn no_hook_installed_rejects_the_inner_tools() {
     ]);
     let (_shell, tools) = worker_tools(provider.clone());
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert_eq!(report.content, "blocked");
@@ -734,8 +630,6 @@ async fn no_hook_installed_rejects_the_inner_tools() {
 
 #[tokio::test]
 async fn an_exhausted_budget_fetches_as_its_error() {
-    let mut def = worker_def();
-    def.max_steps = Some(1);
     let provider = Scripted::new(vec![tool_use(
         "i1",
         "bash",
@@ -743,12 +637,12 @@ async fn an_exhausted_budget_fetches_as_its_error() {
     )]);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     shell.install_approval(Arc::new(AllowAll));
-    let tools = Arc::new(SubagentTools::new(provider, vec![def], shell, "m"));
+    let tools = Arc::new(SubagentTools::new(provider, shell, "m").with_max_steps(1));
     let handle = tools.handle();
 
     let id = job_id(
         &tools
-            .resolve(call("worker", "loop forever"), &ToolContext::default())
+            .resolve(call("loop forever"), &ToolContext::default())
             .await,
     );
     wait_finished(&handle, &id).await;
@@ -756,14 +650,15 @@ async fn an_exhausted_budget_fetches_as_its_error() {
     assert_eq!(
         handle.steering().drain(),
         vec![
-            "Subagent worker (job-1) has finished with an error: hit its step budget of 1."
+            "Subagent general-purpose (job-1) has finished with an error: hit its step budget of 1."
                 .to_owned()
         ]
     );
     let result = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(result.is_error);
     assert!(
-        result.content.contains("subagent worker") && result.content.contains("step budget of 1"),
+        result.content.contains("subagent general-purpose")
+            && result.content.contains("step budget of 1"),
         "{}",
         result.content
     );
@@ -782,15 +677,13 @@ async fn a_follow_up_continues_a_budget_exhausted_job() {
     ]);
     let shell = Arc::new(ShellTools::new(dir.path()));
     shell.install_approval(Arc::new(AllowAll));
-    let mut def = worker_def();
-    def.max_steps = Some(1);
-    let tools = Arc::new(SubagentTools::new(provider.clone(), vec![def], shell, "m"));
+    let tools = Arc::new(SubagentTools::new(provider.clone(), shell, "m").with_max_steps(1));
     tools.attach_store(store.clone(), parent.clone());
     let handle = tools.handle();
 
     let id = job_id(
         &tools
-            .resolve(call("worker", "do the work"), &ToolContext::default())
+            .resolve(call("do the work"), &ToolContext::default())
             .await,
     );
     let child = handle
@@ -849,7 +742,10 @@ async fn a_follow_up_continues_a_budget_exhausted_job() {
     // The continuation announced its own finish into the same id.
     let events = handle.take_finished();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[1].line, "Subagent worker (job-1) has finished.");
+    assert_eq!(
+        events[1].line,
+        "Subagent general-purpose (job-1) has finished."
+    );
     assert_eq!(provider.served_calls(), 2, "one model call per run");
 }
 
@@ -864,14 +760,12 @@ async fn a_follow_up_without_a_child_repeats_the_task_before_the_new_prompt() {
     ]);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     shell.install_approval(Arc::new(AllowAll));
-    let mut def = worker_def();
-    def.max_steps = Some(1);
-    let tools = Arc::new(SubagentTools::new(provider.clone(), vec![def], shell, "m"));
+    let tools = Arc::new(SubagentTools::new(provider.clone(), shell, "m").with_max_steps(1));
     let handle = tools.handle();
 
     let id = job_id(
         &tools
-            .resolve(call("worker", "do the work"), &ToolContext::default())
+            .resolve(call("do the work"), &ToolContext::default())
             .await,
     );
     wait_finished(&handle, &id).await;
@@ -909,7 +803,7 @@ async fn the_parent_turns_cancel_flag_never_reaches_a_job() {
     };
     // Escape flipped the main turn's flag; the start still works and
     // the job runs to its report on its own flag.
-    let id = job_id(&tools.resolve(call("worker", "do it"), &ctx).await);
+    let id = job_id(&tools.resolve(call("do it"), &ctx).await);
     wait_finished(&handle, &id).await;
     let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert_eq!(report.content, "done despite escape");
@@ -923,13 +817,11 @@ async fn starts_past_the_cap_queue_until_a_slot_frees() {
     });
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     shell.install_approval(Arc::new(AllowAll));
-    let tools = Arc::new(
-        SubagentTools::new(gated.clone(), vec![worker_def()], shell, "m").with_max_jobs(1),
-    );
+    let tools = Arc::new(SubagentTools::new(gated.clone(), shell, "m").with_max_jobs(1));
     let handle = tools.handle();
     let ctx = ToolContext::default();
 
-    let first = job_id(&tools.resolve(call("worker", "first"), &ctx).await);
+    let first = job_id(&tools.resolve(call("first"), &ctx).await);
     // The first job takes the one slot.
     let deadline = Instant::now() + Duration::from_secs(5);
     while !handle
@@ -941,7 +833,7 @@ async fn starts_past_the_cap_queue_until_a_slot_frees() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // The second queues, id minted and returned at once.
-    let second = job_id(&tools.resolve(call("worker", "second"), &ctx).await);
+    let second = job_id(&tools.resolve(call("second"), &ctx).await);
     assert_ne!(first, second);
     let phases: Vec<(String, String)> = handle
         .status()
@@ -976,17 +868,13 @@ async fn the_notification_names_the_job_once_per_finish() {
     let provider = Scripted::new(vec![end_turn("the report")]);
     let (_shell, tools) = worker_tools(provider);
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     assert!(
         handle.steering().drain().is_empty(),
         "a running job announces nothing"
     );
     wait_finished(&handle, &id).await;
-    let expected = format!("Subagent worker ({id}) has finished.");
+    let expected = format!("Subagent general-purpose ({id}) has finished.");
     // A pure query: the same lines come back until the driver appends
     // them and the model fetches.
     assert_eq!(handle.steering().drain(), vec![expected.clone()]);
@@ -1002,13 +890,8 @@ async fn nesting_follows_the_budget() {
     // Budget 1 (the default): the inner agent sees no subagent tool.
     let provider = Scripted::new(vec![end_turn("leaf")]);
     let (_shell, tools) = worker_tools(provider.clone());
-    tools.specs();
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     assert_eq!(
         provider.served_tools()[0],
@@ -1018,43 +901,34 @@ async fn nesting_follows_the_budget() {
 
     // Budget 2: the inner agent sees one, and a nested call resolves,
     // synchronously, to its report inside the job's step loop.
-    let provider = Arc::new(BySystem {
-        marker: "You are the worker".to_owned(),
-        first: tool_use(
+    let provider = Scripted::new(vec![
+        tool_use(
             "n1",
             "subagent",
-            serde_json::json!({"name": "scout", "prompt": "look around"}),
+            serde_json::json!({"prompt": "look around"}),
         ),
-        then: end_turn("outer done"),
-        other: end_turn("scout report"),
-        marked_seen: AtomicUsize::new(0),
-    });
+        end_turn("nested report"),
+        end_turn("outer done"),
+    ]);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     shell.install_approval(Arc::new(AllowAll));
-    let scout = SubagentDef {
-        name: "scout".into(),
-        description: "looks around".into(),
-        model: None,
-        max_steps: None,
-        body: "You are the scout. Look.".into(),
-    };
-    let tools = Arc::new(
-        SubagentTools::new(provider.clone(), vec![worker_def(), scout], shell, "m")
-            .with_max_depth(2),
-    );
+    let tools = Arc::new(SubagentTools::new(provider.clone(), shell, "m").with_max_depth(2));
     let handle = tools.handle();
     let id = job_id(
         &tools
-            .resolve(call("worker", "delegate the look"), &ToolContext::default())
+            .resolve(call("delegate the look"), &ToolContext::default())
             .await,
     );
     wait_finished(&handle, &id).await;
     let result = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(!result.is_error, "{}", result.content);
     assert_eq!(result.content, "outer done");
-    // The nested level ran once, the worker saw its report and ended:
-    // two marked rounds, then stop.
-    assert_eq!(provider.marked_seen.load(Ordering::SeqCst), 2);
+    // The inner agent carries the shell alone; the outer job carries
+    // the nested subagent tool too.
+    let served = provider.served_tools();
+    assert_eq!(served[0], vec!["bash".to_owned(), "subagent".to_owned()]);
+    assert_eq!(served[1], vec!["bash".to_owned()]);
+    let _ = served;
     assert!(
         handle.status().is_empty(),
         "a nested call registers no job of its own"
@@ -1065,15 +939,7 @@ async fn nesting_follows_the_budget() {
 async fn at_zero_budget_nothing_is_advertised() {
     let provider = Scripted::new(vec![end_turn("never")]);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
-    let tools = SubagentTools::new(provider, vec![worker_def()], shell, "m").with_max_depth(0);
-    assert!(tools.specs().is_empty());
-}
-
-#[test]
-fn empty_definitions_advertise_nothing() {
-    let provider = Scripted::new(vec![end_turn("never")]);
-    let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
-    let tools = SubagentTools::new(provider, Vec::new(), shell, "m");
+    let tools = SubagentTools::new(provider, shell, "m").with_max_depth(0);
     assert!(tools.specs().is_empty());
 }
 
@@ -1081,7 +947,7 @@ fn empty_definitions_advertise_nothing() {
 fn the_start_stays_replay_unsafe() {
     let provider = Scripted::new(vec![end_turn("never")]);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
-    let tools = SubagentTools::new(provider, vec![worker_def()], shell, "m");
+    let tools = SubagentTools::new(provider, shell, "m");
     assert_eq!(
         tools.replay_safety("subagent"),
         rhema_core::ReplaySafety::Unsafe,
@@ -1115,15 +981,10 @@ async fn engine_errors_surface_in_band() {
     // this test is about the surfacing, and the empty ladder fails the
     // first attempt at once.
     let tools = Arc::new(
-        SubagentTools::new(Arc::new(Failing), vec![worker_def()], shell, "m")
-            .with_retry_ladders(vec![], vec![]),
+        SubagentTools::new(Arc::new(Failing), shell, "m").with_retry_ladders(vec![], vec![]),
     );
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     let result = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(result.is_error);
@@ -1148,11 +1009,7 @@ async fn a_short_run_reads_through_the_transcript_whole() {
     shell.install_approval(Arc::new(AllowAll));
     let handle = tools.handle();
 
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(!report.is_error, "{}", report.content);
@@ -1179,15 +1036,10 @@ fn the_inner_requests_carry_the_configured_thinking() {
         let provider = Scripted::new(vec![end_turn("done")]);
         let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
         let tools = Arc::new(
-            SubagentTools::new(provider.clone(), vec![worker_def()], shell, "m")
-                .with_thinking(ThinkingEffort::Low),
+            SubagentTools::new(provider.clone(), shell, "m").with_thinking(ThinkingEffort::Low),
         );
         let handle = tools.handle();
-        let id = job_id(
-            &tools
-                .resolve(call("worker", "do it"), &ToolContext::default())
-                .await,
-        );
+        let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
         wait_finished(&handle, &id).await;
         let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
         assert!(!report.is_error, "{}", report.content);
@@ -1205,18 +1057,9 @@ fn without_a_set_thinking_the_inner_requests_stay_default() {
     rt.block_on(async {
         let provider = Scripted::new(vec![end_turn("done")]);
         let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
-        let tools = Arc::new(SubagentTools::new(
-            provider.clone(),
-            vec![worker_def()],
-            shell,
-            "m",
-        ));
+        let tools = Arc::new(SubagentTools::new(provider.clone(), shell, "m"));
         let handle = tools.handle();
-        let id = job_id(
-            &tools
-                .resolve(call("worker", "do it"), &ToolContext::default())
-                .await,
-        );
+        let id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
         wait_finished(&handle, &id).await;
         let _ = tools.resolve(fetch(&id), &ToolContext::default()).await;
         assert_eq!(
@@ -1256,15 +1099,9 @@ async fn a_job_dies_with_its_registry() {
     });
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     shell.install_approval(Arc::new(AllowAll));
-    let mut def = worker_def();
-    def.max_steps = Some(5);
-    let tools = Arc::new(SubagentTools::new(provider.clone(), vec![def], shell, "m"));
+    let tools = Arc::new(SubagentTools::new(provider.clone(), shell, "m").with_max_steps(5));
     let handle = tools.handle();
-    let _id = job_id(
-        &tools
-            .resolve(call("worker", "do it"), &ToolContext::default())
-            .await,
-    );
+    let _id = job_id(&tools.resolve(call("do it"), &ToolContext::default()).await);
     // Wait for the job's step to reach its tool call, the shell's
     // `sleep` is mid-run and no second model call has happened, then
     // drop everything.
@@ -1318,24 +1155,15 @@ impl ModelProvider for Capture {
 }
 
 /// The stamp a job is handed rides into the inner system prompt, with
-/// the definition's body appended verbatim under it, template
-/// syntax in the body reaches the model as the author wrote it.
+/// the one generic `SUBAGENT.md` prompt appended under it.
 #[tokio::test]
 async fn a_job_runs_under_the_supplied_base_prompt() {
     let capture = Arc::new(Capture {
         systems: Mutex::new(Vec::new()),
     });
-    let def = SubagentDef {
-        name: "worker".into(),
-        description: "works".into(),
-        model: None,
-        max_steps: None,
-        body: "THE BODY TEXT with {{ braces }} that stay.".into(),
-    };
     let tools = Arc::new(
         SubagentTools::new(
             capture.clone(),
-            vec![def],
             Arc::new(ShellTools::new(std::env::temp_dir())),
             "parent-model",
         )
@@ -1343,17 +1171,12 @@ async fn a_job_runs_under_the_supplied_base_prompt() {
     );
     let handle = tools.handle();
 
-    let result = tools
-        .resolve(call("worker", "go"), &ToolContext::default())
-        .await;
+    let result = tools.resolve(call("go"), &ToolContext::default()).await;
     wait_finished(&handle, &job_id(&result)).await;
 
     let systems = capture.systems.lock().unwrap();
-    assert_eq!(
-        systems.as_slice(),
-        ["THE STAMPED BASE\n\nTHE BODY TEXT with {{ braces }} that stay."],
-        "{systems:?}"
-    );
+    let expected = format!("THE STAMPED BASE\n\n{SYSTEM_PROMPT}");
+    assert_eq!(systems.as_slice(), [expected], "{systems:?}");
 }
 
 #[tokio::test]
@@ -1365,20 +1188,19 @@ async fn a_dead_link_inside_a_job_retries_and_completes() {
     let provider = Flaky::new(1);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     let tools = Arc::new(
-        SubagentTools::new(provider.clone(), vec![worker_def()], shell, "parent-model")
+        SubagentTools::new(provider.clone(), shell, "parent-model")
             .with_retry_ladders(vec![Duration::from_millis(1)], vec![]),
     );
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "go"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("go"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
 
     let events = handle.take_finished();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].line, "Subagent worker (job-1) has finished.");
+    assert_eq!(
+        events[0].line,
+        "Subagent general-purpose (job-1) has finished."
+    );
     assert_eq!(provider.calls(), 2, "one retry spent on the dead link");
     let report = tools.resolve(fetch(&id), &ToolContext::default()).await;
     assert!(!report.is_error, "{}", report.content);
@@ -1394,16 +1216,12 @@ async fn a_capacity_refusal_requeues_the_job_instead_of_failing_it() {
     let provider = Refused::new(1);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     let tools = Arc::new(
-        SubagentTools::new(provider.clone(), vec![worker_def()], shell, "parent-model")
+        SubagentTools::new(provider.clone(), shell, "parent-model")
             .with_retry_ladders(vec![], vec![])
             .with_capacity_backoff(Duration::from_millis(1)),
     );
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "go"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("go"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
 
     assert_eq!(provider.calls(), 2, "one backoff, then the second try");
@@ -1425,16 +1243,12 @@ async fn a_capacity_wall_that_outlasts_its_budget_fails_transiently() {
     let provider = Refused::new(usize::MAX);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     let tools = Arc::new(
-        SubagentTools::new(provider.clone(), vec![worker_def()], shell, "parent-model")
+        SubagentTools::new(provider.clone(), shell, "parent-model")
             .with_retry_ladders(vec![], vec![])
             .with_capacity_backoff(Duration::from_millis(1)),
     );
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "go"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("go"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
 
     // Eight waits (the budget) and the attempt after each: nine
@@ -1458,19 +1272,15 @@ async fn an_outage_that_outruns_the_ladder_fails_transiently_and_retry_restarts_
     let provider = Flaky::new(1);
     let shell = Arc::new(ShellTools::new(std::env::temp_dir()));
     let tools = Arc::new(
-        SubagentTools::new(provider.clone(), vec![worker_def()], shell, "parent-model")
+        SubagentTools::new(provider.clone(), shell, "parent-model")
             .with_retry_ladders(vec![], vec![]),
     );
     let handle = tools.handle();
-    let id = job_id(
-        &tools
-            .resolve(call("worker", "go"), &ToolContext::default())
-            .await,
-    );
+    let id = job_id(&tools.resolve(call("go"), &ToolContext::default()).await);
     wait_finished(&handle, &id).await;
     assert_eq!(
         handle.take_finished()[0].line,
-        "Subagent worker (job-1) has finished with an error: \
+        "Subagent general-purpose (job-1) has finished with an error: \
          network error: error decoding response body."
     );
 
@@ -1481,7 +1291,7 @@ async fn an_outage_that_outruns_the_ladder_fails_transiently_and_retry_restarts_
         restarted,
         vec![rhema_subagents::Restarted {
             id: id.clone(),
-            name: "worker".into(),
+            name: "general-purpose".into(),
         }]
     );
 
@@ -1509,6 +1319,9 @@ async fn an_outage_that_outruns_the_ladder_fails_transiently_and_retry_restarts_
     // The re-run announces itself into the id the model already knows.
     let events = handle.take_finished();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].line, "Subagent worker (job-1) has finished.");
+    assert_eq!(
+        events[0].line,
+        "Subagent general-purpose (job-1) has finished."
+    );
     assert_eq!(provider.calls(), 2, "one attempt per run");
 }

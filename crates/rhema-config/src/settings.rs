@@ -45,14 +45,14 @@ pub struct Settings {
     /// so a name that config does not define is simply inert.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_mcp_servers: BTreeSet<String>,
-    /// Subagent definition folder names held back from discovery: the
-    /// persisted off switch, the other two sets' twin. A disabled name
-    /// leaves the `subagent` tool's catalog and the prompt; the
-    /// built-in included, so a set holding every name drops the tool
-    /// whole. Frontends may still list disabled definitions, greyed
-    /// out, only discovery filters them.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub disabled_subagents: BTreeSet<String>,
+    /// The old subagent definition off switch. The frontend no longer
+    /// reads it (there is one generic subagent), but a config written
+    /// by an older build still loads; the field never serializes, so
+    /// the next save drops it. Nothing reads the value: a JSON one
+    /// accepts whatever an older build wrote without keeping its YAML
+    /// type in this struct.
+    #[serde(default, skip_serializing, rename = "disabled_subagents")]
+    pub ignored_disabled_subagents: serde_json::Value,
     /// How many subagent jobs may run at once, the settings Subagents
     /// page's "Maximum parallel subagents" row. A start past the limit
     /// queues under its minted id until a running job frees a slot.
@@ -83,7 +83,7 @@ impl Default for Settings {
             profiles: default_profiles(),
             skills_disabled: BTreeSet::new(),
             disabled_mcp_servers: BTreeSet::new(),
-            disabled_subagents: BTreeSet::new(),
+            ignored_disabled_subagents: serde_json::Value::Null,
             subagent_jobs: None,
         }
     }

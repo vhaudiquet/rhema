@@ -450,7 +450,7 @@ impl App {
                 Vec::new()
             }
             Routed::Picker(ModelPickerAction::Retry) => self.retry_fetch(),
-            Routed::Picker(ModelPickerAction::None) => Vec::new(),
+            Routed::Picker(ModelPickerAction::ChooseNone | ModelPickerAction::None) => Vec::new(),
             Routed::Profile(ProfileAction::Switch(name)) => self.switch_profile(&name),
             Routed::Profile(ProfileAction::BackToChat) => {
                 self.screen = Screen::Chat;
@@ -639,21 +639,12 @@ impl App {
                 self.sync_update_page();
                 vec![Effect::InstallUpdate]
             }
-            SettingsAction::EditSubagent => self.edit_subagent(),
-            SettingsAction::ToggleSubagent => {
-                let name = match &self.screen {
-                    Screen::Settings(settings) => {
-                        settings.selected_subagent().map(|row| row.name.clone())
-                    }
-                    _ => None,
-                };
-                match name {
-                    Some(name) => {
-                        self.toggle_subagent(&name);
-                        Vec::new()
-                    }
-                    None => Vec::new(),
-                }
+            SettingsAction::OpenSubagentModelPicker => self.open_subagent_model_picker(),
+            SettingsAction::ChooseSubagentModel => self.choose_subagent_model(),
+            SettingsAction::ChooseSubagentModelSame => self.choose_subagent_model_same(),
+            SettingsAction::CloseSubagentModelPicker => {
+                self.close_subagent_model_picker();
+                Vec::new()
             }
             // The cap row's keys carry the new value: the page shows
             // the one it is editing, a digit names it outright.
