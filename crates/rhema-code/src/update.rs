@@ -6,11 +6,12 @@
 //!
 //! ON WINDOWS the published `code.ps1` copies the new `rhema.exe` over
 //! the old one, and windows locks a running image against that copy
-//! (a rename it allows, a write it does not). An update started from
-//! the installed binary therefore renames the running image aside
-//! first, runs the installer, and puts the image back when the install
-//! did not land. The parked image is this process's own image, so it
-//! only becomes deletable at the next start, which clears it.
+//! (a rename it allows, a write it does not). The installer's
+//! destination therefore moves aside first under a name unique to this
+//! run, the installer runs, and the image goes back when the install
+//! did not land. A parked image is mapped by the process that ran it,
+//! so it only becomes deletable once that process exits; the next start
+//! clears the leftovers.
 
 use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
@@ -31,15 +32,36 @@ pub fn dist_base() -> String {
     std::env::var("RHEMA_DIST_BASE").unwrap_or_else(|_| DIST_BASE.to_owned())
 }
 
-/// Drops the image a finished update left beside the new binary.
-/// Windows cannot delete a running executable, so the install parks the
-/// running image under `rhema.exe.old` and this clears it on the next
-/// start, once the process that held it has exited. Best effort: a
-/// leftover file is litter, not a startup failure.
+/// Drops the images finished updates left beside the new binary.
+/// Windows cannot delete a running executable, so each install parks
+/// the old image under a unique `rhema.exe.old.<pid>` name, and this
+/// clears the leftovers on the next start, once the processes that
+/// held them have exited. A missing destination is restored from one
+/// parked image first, for an update killed between the two renames.
+/// Best effort: a leftover file is litter, not a startup failure.
 pub fn clear_stale_install() {
     #[cfg(windows)]
     if let Some(dir) = install_dir() {
-        let _ = std::fs::remove_file(dir.join(PARKED_IMAGE));
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let mut parked: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .filter(|entry| is_parked_name(&entry.file_name().to_string_lossy()))
+            .map(|entry| entry.path())
+            .collect();
+        let target = dir.join("rhema.exe");
+        // A run killed between parking the old image and the installer
+        // landing leaves the destination absent. Put one parked image
+        // back before clearing the rest.
+        if !target.exists()
+            && let Some(one) = parked.pop()
+        {
+            let _ = std::fs::rename(&one, &target);
+        }
+        for path in parked {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -97,15 +119,9 @@ pub async fn run_installer() -> Result<String, String> {
 #[cfg(windows)]
 fn run_powershell_installer_blocking(url: &str) -> Result<String, String> {
     let script = fetch_verified_script(url)?;
-    let mut file = tempfile::Builder::new()
-        .prefix("rhema-install-")
-        .suffix(".ps1")
-        .tempfile()
-        .map_err(|err| format!("cannot create the install script: {err}"))?;
-    file.write_all(script.as_bytes())
-        .map_err(|err| format!("cannot write the install script: {err}"))?;
-    let parked = park_running_image()?;
-    let out = match run_powershell(file.path()) {
+    let script = write_script_file(".ps1", &script)?;
+    let parked = park_install_target()?;
+    let out = match run_powershell(&script) {
         Ok(out) => out,
         Err(err) => {
             return Err(match unpark_image(parked) {
@@ -167,10 +183,35 @@ fn run_powershell(script: &std::path::Path) -> Result<std::process::Output, Stri
     }
 }
 
-/// The name the running image waits under while the installer writes
-/// the new one.
+/// The prefix the running image waits under while the installer writes
+/// the new one. The full name carries this process's id: a previous
+/// parked image may still be mapped by a running older instance, and
+/// windows refuses a rename over a file another process holds.
 #[cfg(windows)]
-const PARKED_IMAGE: &str = "rhema.exe.old";
+const PARKED_PREFIX: &str = "rhema.exe.old";
+
+/// Whether a directory entry names a parked image, either the plain
+/// old name or one with a process id and collision counter.
+#[cfg(windows)]
+fn is_parked_name(name: &str) -> bool {
+    name == PARKED_PREFIX || name.starts_with(&format!("{PARKED_PREFIX}."))
+}
+
+/// An unused parked path for this process. A live process cannot share
+/// this process's id, so a clash is a leftover from a previous run
+/// with the same id; step past it instead of replacing it, since a
+/// still-running older image may hold the first name.
+#[cfg(windows)]
+fn parked_path(dir: &std::path::Path) -> std::path::PathBuf {
+    let pid = std::process::id();
+    let mut candidate = dir.join(format!("{PARKED_PREFIX}.{pid}"));
+    let mut counter = 0u32;
+    while candidate.exists() {
+        counter += 1;
+        candidate = dir.join(format!("{PARKED_PREFIX}.{pid}.{counter}"));
+    }
+    candidate
+}
 
 /// The installer's destination on windows: the directory `code.ps1`
 /// copies `rhema.exe` into, `%LOCALAPPDATA%\Programs\rhema`.
@@ -184,28 +225,26 @@ fn install_dir() -> Option<std::path::PathBuf> {
     )
 }
 
-/// Moves the running image out of the installer's way, when this
-/// process runs from the path the installer writes. Windows refuses to
-/// write over a mapped executable but allows renaming it, so the
-/// parked file is a working image and the destination is free. A build
-/// started from anywhere else (a cargo target dir, a copy on PATH) has
-/// no lock to clear and stays put.
+/// Moves the installer's destination out of the way so the script can
+/// copy the new image to that path. Windows refuses to write over a
+/// mapped executable but allows renaming it, so the parked file stays
+/// a working image and the destination is free. A destination that is
+/// not running has no lock to clear, but moving it aside is harmless
+/// and also frees the path when another running instance maps it. The
+/// parked name carries this process's id, so an older parked image
+/// still held by a running instance never blocks the rename.
 #[cfg(windows)]
-fn park_running_image() -> Result<Option<std::path::PathBuf>, String> {
+fn park_install_target() -> Result<Option<std::path::PathBuf>, String> {
     let Some(dir) = install_dir() else {
         return Ok(None);
     };
     let target = dir.join("rhema.exe");
-    let me = std::env::current_exe()
-        .map_err(|err| format!("cannot read this executable's path: {err}"))?;
-    if !same_file(&me, &target) {
+    if !target.exists() {
         return Ok(None);
     }
-    let parked = dir.join(PARKED_IMAGE);
-    // A leftover from an update this machine already restarted past.
-    let _ = std::fs::remove_file(&parked);
+    let parked = parked_path(&dir);
     std::fs::rename(&target, &parked)
-        .map_err(|err| format!("cannot move the running rhema.exe aside: {err}"))?;
+        .map_err(|err| format!("cannot move the installed rhema.exe aside: {err}"))?;
     Ok(Some(parked))
 }
 
@@ -221,20 +260,7 @@ fn unpark_image(parked: Option<std::path::PathBuf>) -> Result<(), String> {
         return Ok(());
     };
     std::fs::rename(&parked, dir.join("rhema.exe"))
-        .map_err(|err| format!("cannot put the running rhema.exe back: {err}"))
-}
-
-/// Whether two paths name the same file: resolved, then compared
-/// without the case difference windows path spellings carry.
-#[cfg(windows)]
-fn same_file(left: &std::path::Path, right: &std::path::Path) -> bool {
-    let resolve = |path: &std::path::Path| {
-        std::fs::canonicalize(path)
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .to_lowercase()
-    };
-    resolve(left) == resolve(right)
+        .map_err(|err| format!("cannot put the installed rhema.exe back: {err}"))
 }
 
 /// The script's success line: `installed rhema <version> to <path>`.
@@ -247,21 +273,29 @@ fn reports_install(output: &str) -> bool {
 
 #[cfg(all(test, windows))]
 mod windows_tests {
-    use super::{reports_install, same_file};
+    use super::{is_parked_name, reports_install, write_script_file};
 
     #[test]
-    fn the_running_image_is_recognized_by_either_spelling() {
-        // The shell's spelling and the exe's differ in case; a
-        // canonicalize that cannot resolve (the file is absent on a
-        // test box) falls back to the raw spelling.
-        assert!(same_file(
-            std::path::Path::new(r"C:\Users\u\Programs\rhema\rhema.exe"),
-            std::path::Path::new(r"c:\users\u\programs\rhema\RHEMA.EXE"),
-        ));
-        assert!(!same_file(
-            std::path::Path::new(r"C:\rhema.exe"),
-            std::path::Path::new(r"C:\rhema\rhema.exe"),
-        ));
+    fn the_script_file_is_closed_for_the_interpreter() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let path = write_script_file(".ps1", "Write-Host hello\n").unwrap();
+        // PowerShell opens a -File script with FILE_SHARE_READ only,
+        // which conflicts with a live write handle on the same file.
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(&path);
+        assert!(opened.is_ok(), "{:?}", opened.err());
+    }
+
+    #[test]
+    fn parked_images_step_aside_by_process_and_counter() {
+        assert!(is_parked_name("rhema.exe.old"));
+        assert!(is_parked_name("rhema.exe.old.1234"));
+        assert!(is_parked_name("rhema.exe.old.1234.2"));
+        assert!(!is_parked_name("rhema.exe"));
+        assert!(!is_parked_name("rhema.exe.oldx"));
+        assert!(!is_parked_name("rhema.exe.new"));
     }
 
     #[test]
@@ -364,15 +398,9 @@ fn run_installer_blocking(url: &str) -> Result<String, String> {
     // inside shell text, and a `curl | sh` cannot swallow a failed
     // fetch behind an empty-input shell that exits 0.
     let script = fetch_verified_script(url)?;
-    let mut file = tempfile::Builder::new()
-        .prefix("rhema-install-")
-        .suffix(".sh")
-        .tempfile()
-        .map_err(|err| format!("cannot create the install script: {err}"))?;
-    file.write_all(script.as_bytes())
-        .map_err(|err| format!("cannot write the install script: {err}"))?;
+    let script = write_script_file(".sh", &script)?;
     let out = Command::new("sh")
-        .arg(file.path())
+        .arg(&script)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -393,6 +421,22 @@ fn run_installer_blocking(url: &str) -> Result<String, String> {
             }
         ))
     }
+}
+
+/// Writes the verified installer to a temporary file and closes the
+/// write handle, returning the path that deletes it when dropped. The
+/// handle must be closed before the interpreter starts: PowerShell
+/// opens a `-File` script with read-only sharing, which windows refuses
+/// while this process still holds the file open for writing.
+fn write_script_file(suffix: &str, script: &str) -> Result<tempfile::TempPath, String> {
+    let mut file = tempfile::Builder::new()
+        .prefix("rhema-install-")
+        .suffix(suffix)
+        .tempfile()
+        .map_err(|err| format!("cannot create the install script: {err}"))?;
+    file.write_all(script.as_bytes())
+        .map_err(|err| format!("cannot write the install script: {err}"))?;
+    Ok(file.into_temp_path())
 }
 
 /// How much of the installer's output a result carries: the progress
