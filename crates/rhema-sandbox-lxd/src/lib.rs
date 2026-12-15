@@ -45,7 +45,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::Engine;
 
 use rhema_sandbox::exec_util::{
     self, STAGING, check_remote_path, read_through, under_workspace, write_through,
@@ -489,12 +488,10 @@ impl Sandbox for LxdSandbox {
                         .await
                 }
             },
-            WorkspaceSeed::Tarball { tar_gz_base64, .. } => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(tar_gz_base64)
-                    .map_err(|err| {
-                        SandboxError::Failed(format!("the seed tarball is not base64: {err}"))
-                    })?;
+            WorkspaceSeed::Tarball { tar_gz, .. } => {
+                let bytes = std::fs::read(tar_gz).map_err(|err| {
+                    SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
+                })?;
                 // Staged through the file route, unpacked at the root.
                 // Mounted, both halves are plain fs on the host side of
                 // the device (the staging file lands at the root);
@@ -997,11 +994,12 @@ mod tests {
             .output()
             .expect("tar runs");
         assert!(tar.status.success());
-        use base64::Engine as _;
+        let seed = dir.path().join("seed.tar.gz");
+        std::fs::write(&seed, &tar.stdout).expect("the seed tarball is staged");
         sandbox
             .seed(&WorkspaceSeed::Tarball {
                 name: "seed.tar.gz".into(),
-                tar_gz_base64: base64::engine::general_purpose::STANDARD.encode(&tar.stdout),
+                tar_gz: seed,
             })
             .await
             .expect("the tarball seed lands");

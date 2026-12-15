@@ -56,7 +56,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use base64::Engine;
 use rhema_sandbox::exec_util::{self, STAGING, under_workspace};
 use rhema_sandbox::fsroot::FsRoot;
 use rhema_sandbox::{RunOutcome, RunRequest, Sandbox, SandboxError, ToolProgress, WorkspaceSeed};
@@ -254,12 +253,10 @@ impl Sandbox for EcrouSandbox {
         // The workspace is host fs: the seed needs no machine.
         match seed {
             WorkspaceSeed::GitClone(url) => self.run_host_seed(&["git", "clone", url, "."]).await,
-            WorkspaceSeed::Tarball { tar_gz_base64, .. } => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(tar_gz_base64)
-                    .map_err(|err| {
-                        SandboxError::Failed(format!("the seed tarball is not base64: {err}"))
-                    })?;
+            WorkspaceSeed::Tarball { tar_gz, .. } => {
+                let bytes = std::fs::read(tar_gz).map_err(|err| {
+                    SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
+                })?;
                 self.write_file(&format!("/{STAGING}"), &bytes).await?;
                 let unpacked = self.run_host_seed(&["tar", "-xzf", STAGING]).await;
                 // The staging file is not workspace content; a leftover

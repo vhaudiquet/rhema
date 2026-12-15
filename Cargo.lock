@@ -4908,7 +4908,6 @@ name = "rhema-sandbox-docker"
 version = "0.5.3"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
  "rhema-sandbox",
  "tempfile",
  "tokio",
@@ -4919,7 +4918,6 @@ name = "rhema-sandbox-ecrou"
 version = "0.5.3"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
  "rhema-sandbox",
  "tempfile",
  "tokio",
@@ -4931,10 +4929,13 @@ version = "0.5.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bytes",
+ "futures-core",
  "reqwest",
  "rhema-sandbox",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -4943,7 +4944,6 @@ name = "rhema-sandbox-local"
 version = "0.5.3"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
  "rhema-sandbox",
  "tempfile",
  "tokio",
@@ -4954,7 +4954,6 @@ name = "rhema-sandbox-lxd"
 version = "0.5.3"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
  "rhema-sandbox",
  "tempfile",
  "tokio",

@@ -30,7 +30,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::Engine;
 
 use rhema_sandbox::exec_util::{EXEC_GRACE, check_remote_path, shquote};
 use rhema_sandbox::{RunOutcome, RunRequest, Sandbox, SandboxError, ToolProgress, WorkspaceSeed};
@@ -43,6 +42,10 @@ mod session;
 /// give their seed commands. A clone or unpack past it is a timeout:
 /// the connection drops, the remote command may finish.
 const SEED_BUDGET: Duration = Duration::from_secs(300);
+
+/// The seed's stdin chunk: small enough that the far end's reads
+/// interleave, large enough that the wire stays busy.
+const SEED_CHUNK: usize = 64 * 1024;
 
 /// The budget of one fs call (`cat` / `tee` over a channel): the exec
 /// routes carry their request's budget, the fs routes have none to
@@ -232,6 +235,21 @@ impl SshSandbox {
     ) -> Result<(Option<i32>, String), SandboxError> {
         self.budgeted(budget, async {
             self.call(command).await?.feed(bytes).await
+        })
+        .await
+    }
+
+    /// The seed's stdin: the tarball streams off this host's disk,
+    /// `SEED_CHUNK` at a time, so the payload never sits in memory.
+    async fn feed_file(
+        &self,
+        budget: Duration,
+        command: &str,
+        file: tokio::fs::File,
+        chunk: usize,
+    ) -> Result<(Option<i32>, String), SandboxError> {
+        self.budgeted(budget, async {
+            self.call(command).await?.feed_file(file, chunk).await
         })
         .await
     }
@@ -467,12 +485,10 @@ impl Sandbox for SshSandbox {
                     _ => Err(remote_failure(code, &stderr)),
                 }
             }
-            WorkspaceSeed::Tarball { tar_gz_base64, .. } => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(tar_gz_base64)
-                    .map_err(|err| {
-                        SandboxError::Failed(format!("the seed tarball is not base64: {err}"))
-                    })?;
+            WorkspaceSeed::Tarball { tar_gz, .. } => {
+                let file = tokio::fs::File::open(tar_gz).await.map_err(|err| {
+                    SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
+                })?;
                 // `tar -C` needs its target to exist; `git clone`
                 // makes its own, this one does not. One extra call
                 // under the same budget.
@@ -488,7 +504,7 @@ impl Sandbox for SshSandbox {
                     return Err(remote_failure(code, &stderr));
                 }
                 let (code, stderr) = self
-                    .feed(SEED_BUDGET, &tar_command(&self.workspace), bytes)
+                    .feed_file(SEED_BUDGET, &tar_command(&self.workspace), file, SEED_CHUNK)
                     .await?;
                 match code {
                     Some(0) => Ok(()),
@@ -1340,7 +1356,7 @@ mod tests {
         sandbox
             .seed(&WorkspaceSeed::Tarball {
                 name: "packed.tar.gz".to_owned(),
-                tar_gz_base64: BASE64.encode(std::fs::read(&tarball).expect("the tarball reads")),
+                tar_gz: tarball.clone(),
             })
             .await
             .expect("the remote unpack lands");

@@ -49,6 +49,22 @@ pub trait HttpTransport: Send + Sync {
         token: &str,
         body: Vec<u8>,
     ) -> Result<(u16, Vec<u8>), SandboxError>;
+
+    /// Posts a body that arrives as it is produced, the seed route's
+    /// way: a large tarball crosses the wire without sitting in
+    /// memory as a whole. A transport that cannot stream answers
+    /// [`SandboxError::Unavailable`]; the default does exactly that,
+    /// so a transport only pays attention when it can stream.
+    async fn post_stream(
+        &self,
+        _url: &str,
+        _token: &str,
+        _body: SeedBody,
+    ) -> Result<(u16, Vec<u8>), SandboxError> {
+        Err(SandboxError::Unavailable(
+            "this transport cannot stream a seed".to_owned(),
+        ))
+    }
 }
 
 /// A `reqwest::Client` speaking the [`HttpTransport`] seam, the
@@ -98,6 +114,29 @@ impl HttpTransport for ReqwestTransport {
             .header(TOKEN_HEADER, token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
+            .send()
+            .await
+            .map_err(|err| SandboxError::Unavailable(err.to_string()))?;
+        let status = response.status().as_u16();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|err| SandboxError::Unavailable(err.to_string()))?;
+        Ok((status, bytes.to_vec()))
+    }
+
+    async fn post_stream(
+        &self,
+        url: &str,
+        token: &str,
+        body: SeedBody,
+    ) -> Result<(u16, Vec<u8>), SandboxError> {
+        let response = self
+            .http
+            .post(url)
+            .header(TOKEN_HEADER, token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::wrap_stream(body))
             .send()
             .await
             .map_err(|err| SandboxError::Unavailable(err.to_string()))?;
@@ -216,18 +255,28 @@ impl Sandbox for HttpSandbox {
     }
 
     async fn seed(&self, seed: &WorkspaceSeed) -> Result<(), SandboxError> {
-        let body = match seed {
-            WorkspaceSeed::GitClone(url) => SeedRequest::Git { git: url.clone() },
-            WorkspaceSeed::Tarball {
-                name,
-                tar_gz_base64,
-            } => SeedRequest::Tarball {
-                tarball_base64: tar_gz_base64.clone(),
-                tarball_name: Some(name.clone()),
-            },
-        };
-        let ack: Ack = self.post(SEED, &body).await?;
-        ack_result(ack)
+        match seed {
+            WorkspaceSeed::GitClone(url) => {
+                let body = SeedRequest::Git { git: url.clone() };
+                let ack: Ack = self.post(SEED, &body).await?;
+                ack_result(ack)
+            }
+            WorkspaceSeed::Tarball { name, tar_gz } => {
+                let body = SeedBody::open(tar_gz, name.clone())?;
+                let url = format!("{}/{session}{SEED}", self.base, session = self.session);
+                let (status, reply) = self.transport.post_stream(&url, &self.token, body).await?;
+                if !(200..300).contains(&status) {
+                    return Err(SandboxError::Unavailable(format!(
+                        "the sandbox daemon answered (HTTP {status}): {}",
+                        String::from_utf8_lossy(&reply),
+                    )));
+                }
+                let ack: Ack = serde_json::from_slice(&reply).map_err(|err| {
+                    SandboxError::Unavailable(format!("malformed daemon reply: {err}"))
+                })?;
+                ack_result(ack)
+            }
+        }
     }
 
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, SandboxError> {
@@ -247,6 +296,153 @@ impl Sandbox for HttpSandbox {
         };
         let ack: Ack = self.post(PUT, &put).await?;
         ack_result(ack)
+    }
+}
+
+/// The seed route's request body: the JSON envelope the wire fixes,
+/// `{"tarball_base64":"…","tarball_name":"…"}`, with the base64 read
+/// off the seed file as it goes. A multi-gigabyte seed crosses the
+/// wire without sitting in memory as a whole: one blocking reader
+/// stages encoded chunks into a channel, the stream drains it.
+pub struct SeedBody {
+    /// The prefix, the encoded reads, then the suffix, in order.
+    #[cfg(not(target_arch = "wasm32"))]
+    stage: Stage,
+    /// The seed's own file name, the envelope's tail.
+    #[cfg(not(target_arch = "wasm32"))]
+    name: String,
+    /// The reader's output, backpressured so the wire sets the pace.
+    #[cfg(not(target_arch = "wasm32"))]
+    chunks: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum Stage {
+    Prefix,
+    Chunks,
+    Suffix,
+    Done,
+}
+
+/// The read chunk: a base64 multiple of 4, so interior pieces
+/// concatenate cleanly and only the last, short piece carries the
+/// padding.
+const SEED_READ: usize = 96 * 1024;
+
+impl SeedBody {
+    /// Opens the seed file the stream reads, and starts its reader.
+    /// The wasm build has no file system: a file seed answers
+    /// unavailable there.
+    pub fn open(path: &std::path::Path, name: String) -> Result<Self, SandboxError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (path, name);
+            Err(SandboxError::Unavailable(
+                "a file seed needs a native host".to_owned(),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, chunks) = tokio::sync::mpsc::channel(4);
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                use base64::Engine as _;
+                let read_file = || -> std::io::Result<std::fs::File> { std::fs::File::open(&path) };
+                let feed = || -> std::io::Result<()> {
+                    let mut file = read_file()?;
+                    let mut buf = vec![0u8; SEED_READ];
+                    loop {
+                        // Fill the buffer, short reads and all: only
+                        // EOF ends a piece, so interior pieces stay
+                        // 4-multiples and the padding lands on the
+                        // last one alone.
+                        let mut filled = 0;
+                        while filled < buf.len() {
+                            let n = std::io::Read::read(&mut file, &mut buf[filled..])?;
+                            if n == 0 {
+                                break;
+                            }
+                            filled += n;
+                        }
+                        if filled == 0 {
+                            return Ok(());
+                        }
+                        let mut encoded = String::with_capacity(filled.div_ceil(3) * 4);
+                        base64::engine::general_purpose::STANDARD
+                            .encode_string(&buf[..filled], &mut encoded);
+                        if tx.blocking_send(Ok(bytes::Bytes::from(encoded))).is_err() {
+                            // The stream is gone: the seed was dropped
+                            // or failed mid-way. Nothing to clean up;
+                            // the file never held state.
+                            return Ok(());
+                        }
+                        if filled < buf.len() {
+                            return Ok(());
+                        }
+                    }
+                };
+                if let Err(err) = feed() {
+                    let _ = tx.blocking_send(Err(err));
+                }
+            });
+            Ok(Self {
+                stage: Stage::Prefix,
+                name,
+                chunks,
+            })
+        }
+    }
+
+    /// The envelope's tail, the seed's file name JSON-escaped.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn suffix(name: &str) -> std::io::Result<bytes::Bytes> {
+        let name =
+            serde_json::to_string(name).map_err(|err| std::io::Error::other(err.to_string()))?;
+        Ok(bytes::Bytes::from(format!("\",\"tarball_name\":{name}}}")))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl futures_core::Stream for SeedBody {
+    type Item = std::io::Result<bytes::Bytes>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        loop {
+            match self.stage {
+                Stage::Prefix => {
+                    self.stage = Stage::Chunks;
+                    return Poll::Ready(Some(Ok(bytes::Bytes::from_static(
+                        b"{\"tarball_base64\":\"",
+                    ))));
+                }
+                Stage::Chunks => match std::pin::Pin::new(&mut self.chunks).poll_recv(cx) {
+                    Poll::Ready(Some(piece)) => return Poll::Ready(Some(piece)),
+                    Poll::Ready(None) => self.stage = Stage::Suffix,
+                    Poll::Pending => return Poll::Pending,
+                },
+                Stage::Suffix => {
+                    self.stage = Stage::Done;
+                    return Poll::Ready(Some(Self::suffix(&self.name)));
+                }
+                Stage::Done => return Poll::Ready(None),
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl futures_core::Stream for SeedBody {
+    type Item = std::io::Result<bytes::Bytes>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(None)
     }
 }
 
@@ -307,6 +503,30 @@ mod tests {
     /// Reads one HTTP/1.1 request off the connection: the head to the
     /// blank line, then exactly Content-Length body bytes, just
     /// enough to route, which is all a protocol test should parse.
+    /// Unfolds a chunked body: `size\r\n bytes \r\n` frames back to
+    /// the bare bytes they carry.
+    fn unfold_chunked(raw: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut rest = raw;
+        loop {
+            let Some(line_end) = rest.windows(2).position(|window| window == b"\r\n") else {
+                break;
+            };
+            let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).trim(), 16)
+                .unwrap_or(0);
+            if size == 0 {
+                break;
+            }
+            let start = line_end + 2;
+            if rest.len() < start + size {
+                break;
+            }
+            body.extend_from_slice(&rest[start..start + size]);
+            rest = &rest[(start + size + 2).min(rest.len())..];
+        }
+        body
+    }
+
     async fn read_request(stream: &mut tokio::net::TcpStream) -> std::io::Result<Seen> {
         let mut raw: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 1024];
@@ -333,6 +553,7 @@ mod tests {
             .to_owned();
         let mut token = None;
         let mut content_length = 0usize;
+        let mut chunked = false;
         for line in lines {
             let Some((name, value)) = line.split_once(':') else {
                 continue;
@@ -340,18 +561,34 @@ mod tests {
             match name.trim().to_ascii_lowercase().as_str() {
                 "x-rhema-token" => token = Some(value.trim().to_owned()),
                 "content-length" => content_length = value.trim().parse().unwrap_or(0),
+                "transfer-encoding" if value.trim().to_ascii_lowercase() == "chunked" => {
+                    chunked = true;
+                }
                 _ => {}
             }
         }
         let mut body = raw[head_end..].to_vec();
-        while body.len() < content_length {
-            let read = stream.read(&mut chunk).await?;
-            if read == 0 {
-                break;
+        if chunked {
+            // A streaming body arrives framed by chunks, not a
+            // length: each `size\r\n bytes \r\n`, ended by a zero-size
+            // line. Read until that line lands, then unfold.
+            while !body.ends_with(b"0\r\n\r\n") {
+                let read = stream.read(&mut chunk).await?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..read]);
             }
-            body.extend_from_slice(&chunk[..read]);
+            body = unfold_chunked(&body);
+        } else {
+            while body.len() < content_length {
+                let read = stream.read(&mut chunk).await?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..read]);
+            }
         }
-        body.truncate(content_length);
         Ok(Seen {
             path,
             token,
@@ -467,9 +704,12 @@ mod tests {
         ))
         .await
         .expect("the git seed lands");
+        let stage = tempfile::tempdir().expect("tempdir");
+        let tarball = stage.path().join("repo.tar.gz");
+        std::fs::write(&tarball, b"hi").expect("the fixture tarball is staged");
         sbx.seed(&WorkspaceSeed::Tarball {
             name: "repo.tar.gz".into(),
-            tar_gz_base64: "aGk=".into(),
+            tar_gz: tarball,
         })
         .await
         .expect("the tarball seed lands");

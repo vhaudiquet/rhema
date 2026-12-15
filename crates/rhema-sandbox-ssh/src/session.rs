@@ -573,10 +573,7 @@ impl RemoteCall {
     /// feed back on stdout, and a far end that fills its window
     /// while the feed is still crossing must not deadlock the
     /// writer, the way a full pipe pair once did.
-    pub(crate) async fn feed(
-        mut self,
-        bytes: Vec<u8>,
-    ) -> Result<(Option<i32>, String), SandboxError> {
+    pub(crate) async fn feed(self, bytes: Vec<u8>) -> Result<(Option<i32>, String), SandboxError> {
         let mut writer = self.channel.make_writer();
         let mut feed = Box::pin(async move {
             use tokio::io::AsyncWriteExt;
@@ -585,6 +582,43 @@ impl RemoteCall {
             writer.shutdown().await?;
             Ok::<(), SandboxError>(())
         });
+        Self::drive_feed(self, feed.as_mut()).await
+    }
+
+    /// Feeds a command's stdin from a file, `chunk` bytes at a time:
+    /// a large seed crosses the wire without ever sitting in memory
+    /// as a whole.
+    pub(crate) async fn feed_file(
+        self,
+        mut file: tokio::fs::File,
+        chunk: usize,
+    ) -> Result<(Option<i32>, String), SandboxError> {
+        let mut writer = self.channel.make_writer();
+        let mut feed = Box::pin(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let mut buf = vec![0u8; chunk];
+                let read = file.read(&mut buf).await?;
+                if read == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..read]).await?;
+            }
+            writer.flush().await?;
+            writer.shutdown().await?;
+            Ok::<(), SandboxError>(())
+        });
+        Self::drive_feed(self, feed.as_mut()).await
+    }
+
+    /// The feed loop both stdin writers share: the write runs beside
+    /// the channel's reads, and the reads never starve behind it.
+    async fn drive_feed(
+        mut self,
+        mut feed: std::pin::Pin<
+            &mut (dyn std::future::Future<Output = Result<(), SandboxError>> + Send),
+        >,
+    ) -> Result<(Option<i32>, String), SandboxError> {
         let mut fed = false;
         let mut stderr = Vec::new();
         let mut code = None;

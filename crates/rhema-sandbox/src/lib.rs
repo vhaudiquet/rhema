@@ -79,13 +79,15 @@ pub enum WorkspaceSeed {
     /// `git clone <url> .` into the workspace root, the repository
     /// becomes the workspace.
     GitClone(String),
-    /// A gzipped tarball, base64-encoded, unpacked at the workspace
-    /// root.
+    /// A gzipped tarball on this host's disk, unpacked at the
+    /// workspace root. The path is the seeder's own: the transport
+    /// reads it and carries the bytes, so a large seed never sits in
+    /// memory as a whole.
     Tarball {
         /// A file name for the upload, diagnostics only.
         name: String,
-        /// The tarball's bytes, base64.
-        tar_gz_base64: String,
+        /// The tarball's file, read from the seeder's host.
+        tar_gz: std::path::PathBuf,
     },
 }
 

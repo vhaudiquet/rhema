@@ -1038,12 +1038,11 @@ async fn seeding_from_a_tarball_unpacks_into_the_root() {
         .status()
         .expect("tar runs");
     assert!(status.success(), "the fixture tarball is built");
-    let bytes = std::fs::read(&archive).expect("the tarball is read");
     let (sandbox, dir) = sandbox();
     sandbox
         .seed(&WorkspaceSeed::Tarball {
             name: "packed.tar.gz".into(),
-            tar_gz_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            tar_gz: archive.clone(),
         })
         .await
         .expect("the unpack lands");

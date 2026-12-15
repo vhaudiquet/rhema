@@ -16,7 +16,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::Engine;
 
 use rhema_sandbox::exec_util::{self, STAGING, check_remote_path, under_workspace};
 use rhema_sandbox::fsroot::FsRoot;
@@ -253,12 +252,10 @@ impl Sandbox for DockerSandbox {
                 // Direct argv, no shell: the URL needs no quoting.
                 self.run_host_seed(&["git", "clone", url, "."]).await
             }
-            WorkspaceSeed::Tarball { tar_gz_base64, .. } => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(tar_gz_base64)
-                    .map_err(|err| {
-                        SandboxError::Failed(format!("the seed tarball is not base64: {err}"))
-                    })?;
+            WorkspaceSeed::Tarball { tar_gz, .. } => {
+                let bytes = std::fs::read(tar_gz).map_err(|err| {
+                    SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
+                })?;
                 // Staged through the file route, unpacked at the root
                 //, the same shape the local backend seeds with, both
                 // halves plain fs on the host side of the mount.
@@ -655,12 +652,11 @@ mod tests {
             .status()
             .expect("tar runs");
         assert!(status.success(), "the fixture tarball is built");
-        let bytes = std::fs::read(&archive).expect("the tarball is read");
         let (sandbox, dir) = sandbox();
         sandbox
             .seed(&WorkspaceSeed::Tarball {
                 name: "packed.tar.gz".into(),
-                tar_gz_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                tar_gz: archive.clone(),
             })
             .await
             .expect("the unpack lands");
