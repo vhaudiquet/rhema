@@ -243,7 +243,7 @@ impl Document {
             }
             Err(err) => return Err(err.into()),
         };
-        let doc: Document = serde_yaml::from_str(&raw)?;
+        let doc: Document = serde_saphyr::from_str(&raw)?;
         Self::reject_unknown_keys(&raw)?;
         Ok(doc)
     }
@@ -253,6 +253,9 @@ impl Document {
     /// flatten swallowed it. The frontend's own keys are checked by
     /// name; everything left over must parse as the framework's
     /// [`Settings`], whose unknown-key rejection names the offender.
+    /// The keys come off a JSON value: serde-saphyr exposes no YAML
+    /// document type, and this path needs one to drop keys before the
+    /// re-parse, so the error here has no line number to offer.
     fn reject_unknown_keys(raw: &str) -> Result<(), ConfigError> {
         const OWN: &[&str] = &[
             "icons",
@@ -268,22 +271,22 @@ impl Document {
             "chatgpt_host_id",
             "onboarded",
         ];
-        let value: serde_yaml::Value = serde_yaml::from_str(raw)?;
-        let serde_yaml::Value::Mapping(map) = value else {
+        let serde_json::Value::Object(map) = serde_saphyr::from_str(raw)? else {
             return Ok(());
         };
-        let section: serde_yaml::Mapping = map
+        let section: serde_json::Map<String, serde_json::Value> = map
             .into_iter()
-            .filter(|(key, _)| key.as_str().map(|key| !OWN.contains(&key)).unwrap_or(true))
+            .filter(|(key, _)| !OWN.contains(&key.as_str()))
             .collect();
-        serde_yaml::from_value::<Settings>(serde_yaml::Value::Mapping(section))?;
+        serde_json::from_value::<Settings>(serde_json::Value::Object(section))
+            .map_err(|err| ConfigError::Section(err.to_string()))?;
         Ok(())
     }
 
     /// [`Document::save`] to an explicit file, with the same `0600`
     /// handling.
     pub fn save_to(path: &impl AsRef<Path>, doc: &Document) -> Result<(), ConfigError> {
-        let yaml = serde_yaml::to_string(doc)?;
+        let yaml = serde_saphyr::to_string(doc)?;
         private_write_atomic(path.as_ref(), yaml.as_bytes())?;
         Ok(())
     }

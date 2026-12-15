@@ -54,14 +54,14 @@ impl Store for YamlStore {
             }
             Err(err) => return Err(err.into()),
         };
-        Ok(serde_yaml::from_str(&raw)?)
+        Ok(serde_saphyr::from_str(&raw)?)
     }
 
     fn save(&self, settings: &Settings) -> Result<(), ConfigError> {
         if let Some(parent) = self.path.parent() {
             private_dir(parent)?;
         }
-        let yaml = serde_yaml::to_string(settings)?;
+        let yaml = serde_saphyr::to_string(settings)?;
         private_write_atomic(&self.path, yaml.as_bytes())?;
         Ok(())
     }

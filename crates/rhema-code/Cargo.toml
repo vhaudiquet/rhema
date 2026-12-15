@@ -118,7 +118,7 @@ rhema-decision-registry = { path = "../rhema-decision-registry", version = "0.6.
 # The add dialog prefills the Go endpoint its decision row stores
 rhema-decision-opencode = { path = "../rhema-decision-opencode", version = "0.6.2" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
-serde_yaml.workspace = true
+serde-saphyr.workspace = true
 # The installer's published `<url>.sha256` is checked before it runs
 sha2 = "0.11"
 # A private, uniquely named file for the fetched install script

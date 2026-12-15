@@ -54,9 +54,11 @@ pub struct Profile {
     pub sandbox_instances: BTreeMap<String, SandboxInstance>,
     /// The old host-side MCP map. The frontend no longer reads it,
     /// but a config written by an older build still loads; the field
-    /// never serializes, so the next save drops it.
+    /// never serializes, so the next save drops it. Nothing reads the
+    /// value, a JSON one accepts whatever an older build wrote and
+    /// keeps the YAML document type out of this struct.
     #[serde(default, skip_serializing, rename = "mcp_servers")]
-    pub ignored_mcp_servers: serde_yaml::Value,
+    pub ignored_mcp_servers: serde_json::Value,
     /// Whether this profile wires the `search` macro. Unset means on;
     /// a false value keeps the providers stored but hands the agent no
     /// function and no prompt section. The settings' Web search page

@@ -162,8 +162,8 @@ fn serialize(record: &MemoryRecord) -> Result<String, MemoryError> {
         verified_at: record.verified_at,
         verify_hint: record.verify_hint.clone(),
     };
-    let yaml =
-        serde_yaml::to_string(&meta).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let yaml = serde_saphyr::to_string(&meta)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let yaml = yaml.strip_prefix("---\n").unwrap_or(&yaml);
     Ok(format!("---\n{yaml}---\n{}", record.body))
 }
@@ -272,7 +272,7 @@ fn read_file(path: &Path) -> Result<MemoryRecord, MemoryError> {
     let (yaml, body) = rest
         .split_once("\n---\n")
         .ok_or_else(|| corrupt("unterminated frontmatter"))?;
-    let meta: RecordMeta = serde_yaml::from_str(yaml).map_err(|e| corrupt(&e.to_string()))?;
+    let meta: RecordMeta = serde_saphyr::from_str(yaml).map_err(|e| corrupt(&e.to_string()))?;
     check_id(&meta.id).map_err(|e| corrupt(&e.to_string()))?;
     if body.trim().is_empty() {
         return Err(corrupt("empty body"));

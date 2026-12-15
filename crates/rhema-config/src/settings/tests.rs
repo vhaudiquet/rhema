@@ -110,7 +110,7 @@ fn config_round_trips_through_disk_as_yaml() {
         profiles: BTreeMap::from([(
             "personal".to_owned(),
             Profile {
-                ignored_mcp_servers: serde_yaml::Value::Null,
+                ignored_mcp_servers: serde_json::Value::Null,
                 sandbox_instances: BTreeMap::new(),
                 websearch_enabled: None,
                 websearch: BTreeMap::new(),

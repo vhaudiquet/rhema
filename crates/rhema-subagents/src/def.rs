@@ -157,7 +157,7 @@ fn collect_into(dir: &Path, by_name: &mut BTreeMap<String, SubagentDef>) {
 fn parse(raw: &str) -> Option<SubagentDef> {
     let rest = raw.strip_prefix("---\n")?;
     let (block, body) = rest.split_once("\n---")?;
-    let front: Frontmatter = serde_yaml::from_str(block).ok()?;
+    let front: Frontmatter = serde_saphyr::from_str(block).ok()?;
     let description = front.description.trim();
     if description.is_empty() {
         return None;

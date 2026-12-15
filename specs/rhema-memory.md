@@ -86,7 +86,7 @@ calling `put`, visible as such.
 
 ```
 crates/rhema-memory/
-  Cargo.toml           # deps: rhema-core, serde, serde_json, serde_yaml, thiserror
+  Cargo.toml           # deps: rhema-core, serde, serde_json, serde-saphyr, thiserror
   src/
     lib.rs             # re-exports; #![forbid(unsafe_code)] #![deny(missing_docs)]
     record.rs          # MemoryRecord, Scope, MemoryDraft, tags, ids, UTC rendering

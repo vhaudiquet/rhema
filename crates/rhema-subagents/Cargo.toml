@@ -37,7 +37,7 @@ rhema-transcript = { path = "../rhema-transcript", version = "0.6.2" }
 # Definitions round-trip through YAML frontmatter
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
+serde-saphyr = { workspace = true }
 # ToolResolver is an async seam
 async-trait = { workspace = true }
 # Jobs are tokio tasks: the spawn, the concurrency cap, and the poll

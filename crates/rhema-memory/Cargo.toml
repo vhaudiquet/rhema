@@ -24,7 +24,7 @@ rhema-core = { path = "../rhema-core", version = "0.6.2" }
 # Records round-trip through serde; the file store's frontmatter is YAML
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
+serde-saphyr = { workspace = true }
 # Typed public errors
 thiserror = { workspace = true }
 # Days since the Unix epoch to (year, month, day), Hinnant's

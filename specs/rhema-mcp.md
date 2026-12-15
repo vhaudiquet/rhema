@@ -222,10 +222,10 @@ servers:
   a malformed entry is skipped with a debug notice, a whole-file parse
   failure is one notice with an empty result, and neither **ever fails
   agent construction**. Duplicate server names have no first-wins rule
-  to reach: serde_yaml 0.9 rejects duplicate keys during the parse
-  itself (empirically pinned, not remembered, no visitor sees the
-  second one), so a name said twice skips the whole file with the
-  parser's message. A dead server is `status: error` with a message, and
+  to reach: serde-saphyr rejects duplicate keys during the parse
+  itself, whatever the target type (empirically pinned, not
+  remembered; `DuplicateKeyPolicy` defaults to rejecting), so a name
+  said twice skips the whole file with the parser's message. A dead server is `status: error` with a message, and
   its calls fail in-band.
 - Disabling rides the frontends, like `disabled_skills`:
   `HostAgentConfig` gains `disabled_mcp_servers: BTreeSet<String>`;

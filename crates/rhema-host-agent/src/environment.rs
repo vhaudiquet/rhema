@@ -92,7 +92,7 @@ pub struct Manifest {
 pub fn manifest() -> &'static Manifest {
     static MANIFEST: OnceLock<Manifest> = OnceLock::new();
     MANIFEST.get_or_init(|| {
-        serde_yaml::from_str(include_str!("../environment.yaml")).unwrap_or_else(|_| Manifest {
+        serde_saphyr::from_str(include_str!("../environment.yaml")).unwrap_or_else(|_| Manifest {
             os_names: BTreeMap::new(),
             probe: Vec::new(),
             facts: String::new(),

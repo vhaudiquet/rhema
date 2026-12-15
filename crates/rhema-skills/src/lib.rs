@@ -180,7 +180,7 @@ fn parse_description(raw: &str) -> Option<(String, Option<String>)> {
         .strip_prefix("---\n")
         .or_else(|| raw.strip_prefix("---\r\n"))?;
     let block = rest.split_once("\n---")?.0;
-    let front: Frontmatter = serde_yaml::from_str(block).ok()?;
+    let front: Frontmatter = serde_saphyr::from_str(block).ok()?;
     let description = front.description.trim();
     (!description.is_empty()).then(|| {
         (

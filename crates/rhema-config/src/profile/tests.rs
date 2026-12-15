@@ -44,10 +44,10 @@ fn the_feature_switches_default_on_and_store_an_explicit_off() {
     };
     assert!(!off.is_websearch_enabled());
     assert!(!off.is_decision_enabled());
-    let yaml = serde_yaml::to_string(&off).unwrap();
+    let yaml = serde_saphyr::to_string(&off).unwrap();
     assert!(yaml.contains("websearch_enabled: false"), "{yaml}");
     assert!(yaml.contains("decision_enabled: false"), "{yaml}");
-    let back: Profile = serde_yaml::from_str(&yaml).unwrap();
+    let back: Profile = serde_saphyr::from_str(&yaml).unwrap();
     assert!(!back.is_websearch_enabled());
     assert!(!back.is_decision_enabled());
 }
@@ -832,28 +832,28 @@ fn the_default_instance_is_the_named_one_else_the_first() {
 #[test]
 fn the_profile_file_carries_the_section_only_when_filled() {
     let mut profile = Profile::default();
-    let bare = serde_yaml::to_string(&profile).unwrap();
+    let bare = serde_saphyr::to_string(&profile).unwrap();
     assert!(!bare.contains("decision"), "{bare}");
     profile.decision = Some(decision_settings(&[("jev-main", "jev")]));
-    let text = serde_yaml::to_string(&profile).unwrap();
+    let text = serde_saphyr::to_string(&profile).unwrap();
     assert!(text.contains("decision:\n"), "{text}");
     assert!(text.contains("  instances:\n"), "{text}");
     assert!(text.contains("    jev-main:\n"), "{text}");
     assert!(!text.contains("\n  instance:"), "unset: {text}");
     profile.decision.as_mut().unwrap().instance = Some("jev-main".into());
-    let text = serde_yaml::to_string(&profile).unwrap();
+    let text = serde_saphyr::to_string(&profile).unwrap();
     assert!(text.contains("  instance: jev-main\n"), "{text}");
-    let back: Profile = serde_yaml::from_str(&text).unwrap();
+    let back: Profile = serde_saphyr::from_str(&text).unwrap();
     assert_eq!(back.decision, profile.decision);
     // A nulled section is an absent one.
-    let nulled: Profile = serde_yaml::from_str("decision: null\n").unwrap();
+    let nulled: Profile = serde_saphyr::from_str("decision: null\n").unwrap();
     assert!(nulled.decision.is_none());
     // The section is strict: an entry's key spelled at the
     // section level, or a section key inside an entry, is loud.
-    let err = serde_yaml::from_str::<Profile>("decision:\n  api_key: k\n").unwrap_err();
+    let err = serde_saphyr::from_str::<Profile>("decision:\n  api_key: k\n").unwrap_err();
     assert!(format!("{err}").contains("unknown field"), "{err}");
     let err =
-        serde_yaml::from_str::<Profile>("decision:\n  instances:\n    jev:\n      instance: x\n")
+        serde_saphyr::from_str::<Profile>("decision:\n  instances:\n    jev:\n      instance: x\n")
             .unwrap_err();
     assert!(format!("{err}").contains("unknown field"), "{err}");
 }
@@ -892,8 +892,8 @@ fn place_decision_key_prefers_the_store_and_falls_back_to_the_file() {
 #[test]
 fn an_old_host_mcp_map_still_loads_and_never_serializes_again() {
     let yaml = "profiles:\n  personal:\n    mcp_servers:\n      jira:\n        description: Jira\n        command: [uvx, jira-mcp]\n";
-    let settings: Settings = serde_yaml::from_str(yaml).expect("the old shape still loads");
-    let round = serde_yaml::to_string(&settings).unwrap();
+    let settings: Settings = serde_saphyr::from_str(yaml).expect("the old shape still loads");
+    let round = serde_saphyr::to_string(&settings).unwrap();
     assert!(!round.contains("mcp_servers"), "{round}");
 }
 

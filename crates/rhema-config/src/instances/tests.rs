@@ -105,7 +105,7 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
     let profile = Profile {
-        ignored_mcp_servers: serde_yaml::Value::Null,
+        ignored_mcp_servers: serde_json::Value::Null,
         provider: Some("openai".into()),
         instance: Some("proxy".into()),
         instances: BTreeMap::from([(
@@ -147,10 +147,10 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
     // field, every config written before the choice existed,
     // reads as unset.
     let raw = "instances:\n  proxy:\n    provider: openai\n    api: responses\n";
-    let parsed = serde_yaml::from_str::<Profile>(raw).unwrap();
+    let parsed = serde_saphyr::from_str::<Profile>(raw).unwrap();
     assert_eq!(parsed.instances["proxy"].api, Some(ProviderApi::Responses));
     let raw = "instances:\n  proxy:\n    provider: openai\n";
-    let parsed = serde_yaml::from_str::<Profile>(raw).unwrap();
+    let parsed = serde_saphyr::from_str::<Profile>(raw).unwrap();
     assert_eq!(parsed.instances["proxy"].api, None);
 }
 
@@ -233,9 +233,9 @@ fn the_websearch_instance_debug_redacts_the_key() {
 #[test]
 fn a_websearch_entry_round_trips_and_rejects_unknown_fields() {
     let text = "provider: brave\napi_key: k\n";
-    let instance: WebSearchInstance = serde_yaml::from_str(text).unwrap();
+    let instance: WebSearchInstance = serde_saphyr::from_str(text).unwrap();
     assert_eq!(instance.provider, "brave");
-    let err = serde_yaml::from_str::<WebSearchInstance>("provider: brave\napi: nope\n");
+    let err = serde_saphyr::from_str::<WebSearchInstance>("provider: brave\napi: nope\n");
     assert!(err.is_err(), "unknown keys are loud");
 }
 
@@ -293,20 +293,20 @@ fn the_decision_instance_debug_redacts_the_key_only() {
 #[test]
 fn a_decision_entry_round_trips_and_rejects_unknown_fields() {
     let text = "provider: clef\nmodel: clef-flash\naccount_id: acc\n";
-    let instance: DecisionInstance = serde_yaml::from_str(text).unwrap();
+    let instance: DecisionInstance = serde_saphyr::from_str(text).unwrap();
     assert_eq!(instance.provider, "clef");
     assert_eq!(instance.model.as_deref(), Some("clef-flash"));
     assert_eq!(instance.account_id.as_deref(), Some("acc"));
-    let err = serde_yaml::from_str::<DecisionInstance>("provider: jev\napi: nope\n");
+    let err = serde_saphyr::from_str::<DecisionInstance>("provider: jev\napi: nope\n");
     assert!(err.is_err(), "unknown keys are loud");
     // An instance without the new fields, every config written
     // before the section existed, reads as unset.
-    let bare: DecisionInstance = serde_yaml::from_str("provider: jev\n").unwrap();
+    let bare: DecisionInstance = serde_saphyr::from_str("provider: jev\n").unwrap();
     assert_eq!(bare.model, None);
     assert_eq!(bare.account_id, None);
     assert_eq!(bare.base_url, None);
     let routed: DecisionInstance =
-        serde_yaml::from_str("provider: jev\nbase_url: http://localhost:30000\n").unwrap();
+        serde_saphyr::from_str("provider: jev\nbase_url: http://localhost:30000\n").unwrap();
     assert_eq!(routed.base_url.as_deref(), Some("http://localhost:30000"));
 }
 
@@ -318,15 +318,15 @@ bwrap:
   host: none
   network: false
 ";
-    let instance: SandboxInstance = serde_yaml::from_str(raw).expect("the instance parses");
+    let instance: SandboxInstance = serde_saphyr::from_str(raw).expect("the instance parses");
     let posture = instance.bwrap.as_ref().expect("the posture is stored");
     assert_eq!(posture.host.as_deref(), Some("none"));
     assert_eq!(posture.network, Some(false));
-    let back = serde_yaml::to_string(&instance).expect("the instance writes");
+    let back = serde_saphyr::to_string(&instance).expect("the instance writes");
     assert!(back.contains("host: none"), "{back}");
     assert!(back.contains("network: false"), "{back}");
     // The section's kind-only form carries the same block.
-    let section: SandboxSettings = serde_yaml::from_str(
+    let section: SandboxSettings = serde_saphyr::from_str(
         "\
 kind: bwrap
 bwrap:
@@ -339,14 +339,14 @@ bwrap:
         Some("rw")
     );
     // A typo is refused at the schema, not silently ignored.
-    assert!(serde_yaml::from_str::<BwrapSettings>("host: ro\ncaps: all\n").is_err());
+    assert!(serde_saphyr::from_str::<BwrapSettings>("host: ro\ncaps: all\n").is_err());
 }
 
 // ---- upstream routing -------------------------------------
 
 #[test]
 fn upstream_routing_round_trips_and_stays_off_the_wire_when_empty() {
-    let routing: UpstreamRouting = serde_yaml::from_str(
+    let routing: UpstreamRouting = serde_saphyr::from_str(
         "only: [anthropic]\norder: [google-vertex]\nignore: [deepinfra]\nallow_fallbacks: false\n",
     )
     .expect("the routing parses");
@@ -364,13 +364,13 @@ fn upstream_routing_round_trips_and_stays_off_the_wire_when_empty() {
     // An empty object asks the aggregator nothing, so it is not sent.
     assert!(UpstreamRouting::default().provider_object().is_none());
     // The empty lists never serialize: the stored YAML stays short.
-    let stored = serde_yaml::to_string(&routing).expect("the routing stores");
+    let stored = serde_saphyr::to_string(&routing).expect("the routing stores");
     assert!(!stored.contains("[]"), "{stored}");
 }
 
 #[test]
 fn a_stored_instance_carries_its_upstream_routing() {
-    let instance: ProviderInstance = serde_yaml::from_str(
+    let instance: ProviderInstance = serde_saphyr::from_str(
         "provider: openrouter\napi_key: k\nupstream:\n  only: [anthropic]\n  allow_fallbacks: false\n",
     )
     .expect("the instance parses");
@@ -384,8 +384,8 @@ fn a_stored_instance_carries_its_upstream_routing() {
     );
     // A config written before the field existed still loads.
     let old: ProviderInstance =
-        serde_yaml::from_str("provider: openrouter\napi_key: k\n").expect("the old config loads");
+        serde_saphyr::from_str("provider: openrouter\napi_key: k\n").expect("the old config loads");
     assert!(old.upstream.is_none());
     // A typo inside the routing fails loudly, not silently unset.
-    assert!(serde_yaml::from_str::<UpstreamRouting>("pinned: anthropic").is_err());
+    assert!(serde_saphyr::from_str::<UpstreamRouting>("pinned: anthropic").is_err());
 }

@@ -29,7 +29,9 @@ blake3 = "1"
 # Async traits must stay object-safe (dyn ModelProvider, dyn ToolResolver)
 async-trait = "0.1"
 # Config file format (flat scalar fields; see crates/rhema-config)
-serde_yaml = "0.9"
+# serde_yaml is unmaintained; serde-saphyr is the pure-Rust successor
+# this tree moved to.
+serde-saphyr = "3"
 # Test runtime
 tokio = { version = "1", features = ["macros", "rt"] }
 # Hinnant's civil-date algorithms: the one home of days-since-epoch

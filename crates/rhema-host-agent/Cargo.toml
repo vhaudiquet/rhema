@@ -39,7 +39,7 @@ minijinja = { workspace = true }
 # The environment report's probe inventory (environment.yaml): the
 # report's data parsed once at first use
 serde = { workspace = true }
-serde_yaml = { workspace = true }
+serde-saphyr = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 # Days since the Unix epoch to (year, month, day), Hinnant's

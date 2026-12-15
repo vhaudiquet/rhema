@@ -261,7 +261,7 @@ impl SettingsDocument {
             }
             Err(err) => return Err(err.into()),
         };
-        Ok(serde_yaml::from_str(&raw)?)
+        Ok(serde_saphyr::from_str(&raw)?)
     }
 
     /// [`Settings::save_to`] over the whole file: the same `0700`
@@ -275,7 +275,7 @@ impl SettingsDocument {
         if let Some(parent) = path.as_ref().parent() {
             private_dir(parent)?;
         }
-        let yaml = serde_yaml::to_string(document)?;
+        let yaml = serde_saphyr::to_string(document)?;
         private_write_atomic(path.as_ref(), yaml.as_bytes())?;
         Ok(())
     }
