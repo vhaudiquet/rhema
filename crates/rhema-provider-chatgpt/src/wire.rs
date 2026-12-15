@@ -13,12 +13,11 @@
 //!   sent: on GPT-6.2 and later the backend appends it after `input`
 //!   and bills it uncached on every request, while a developer message
 //!   sits inside the cacheable prefix.
-//! - From GPT-5.6 onward the request asks for implicit prompt caching
-//!   (`prompt_cache_options.mode = "implicit"`) and marks the
-//!   developer message's `input_text` block with an explicit
-//!   `prompt_cache_breakpoint`, so the reusable instructions (and the
-//!   tools before them) are written to the cache. Earlier models get
-//!   neither field.
+//! - Caching stays on the backend's implicit defaults: the request
+//!   sends no `prompt_cache_options` and no `prompt_cache_breakpoint`,
+//!   because the ChatGPT backend rejects those fields on models such
+//!   as GPT-6.2 Sol. Placing the system prompt first in `input` is
+//!   what puts it inside the cached prefix.
 //! - `ChatParams::top_p`, `ChatParams::stop`, and
 //!   `ChatParams::max_tokens` have no field this flow accepts and are
 //!   ignored: SIWC rejects `max_output_tokens`, `temperature`, `top_p`,
@@ -94,10 +93,9 @@ use serde_json::{Value, json};
 
 /// Builds the Responses API body for one turn.
 pub fn request_body(req: &ModelRequest) -> ResponsesRequest {
-    let cache_controls = supports_prompt_cache_controls(&req.params.model);
     ResponsesRequest {
         model: req.params.model.clone(),
-        input: input_items(req, cache_controls),
+        input: input_items(req),
         tools: tools(req),
         tool_choice: "auto",
         parallel_tool_calls: true,
@@ -109,22 +107,7 @@ pub fn request_body(req: &ModelRequest) -> ResponsesRequest {
         // server, so a conversation's prefix stays warm. Absent, the
         // backend routes on its own prompt identity.
         prompt_cache_key: req.params.session_id.clone(),
-        prompt_cache_options: cache_controls.then_some(PromptCacheOptions { mode: "implicit" }),
     }
-}
-
-/// Whether the model accepts the GPT-5.6-and-later prompt cache
-/// controls. Parses the leading `gpt-<major>.<minor>` version; other
-/// model families stay on the implicit defaults.
-fn supports_prompt_cache_controls(model: &str) -> bool {
-    let Some(rest) = model.strip_prefix("gpt-") else {
-        return false;
-    };
-    let version = rest.split('-').next().unwrap_or(rest);
-    let mut parts = version.split('.');
-    let major: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let minor: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    major > 5 || (major == 5 && minor >= 6)
 }
 
 /// The request the ChatGPT backend answers.
@@ -153,17 +136,6 @@ pub struct ResponsesRequest {
     /// caller has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
-    /// Prompt cache mode, sent on GPT-5.6 and later.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt_cache_options: Option<PromptCacheOptions>,
-}
-
-/// The Responses `prompt_cache_options` object.
-#[derive(Debug, Clone, Serialize)]
-pub struct PromptCacheOptions {
-    /// `implicit` keeps the backend's implicit breakpoint and also
-    /// honors the explicit one on the developer message.
-    pub mode: &'static str,
 }
 
 /// The Responses `reasoning` object.
@@ -196,17 +168,13 @@ fn system_prompt(req: &ModelRequest) -> Option<String> {
 
 /// The conversation's input items, in order, led by the developer
 /// message carrying the system prompt.
-fn input_items(req: &ModelRequest, cache_controls: bool) -> Vec<Value> {
+fn input_items(req: &ModelRequest) -> Vec<Value> {
     let mut items = Vec::new();
     if let Some(text) = system_prompt(req) {
-        let mut block = json!({"type": "input_text", "text": text});
-        if cache_controls {
-            block["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
-        }
         items.push(json!({
             "type": "message",
             "role": "developer",
-            "content": [block],
+            "content": [{"type": "input_text", "text": text}],
         }));
     }
     for message in &req.messages {
@@ -1044,10 +1012,15 @@ mod tests {
         assert!(body.reasoning.is_none());
         // No conversation key named, nothing sent.
         assert!(body.prompt_cache_key.is_none());
-        // Earlier models get no GPT-5.6 cache control fields.
-        assert!(body.prompt_cache_options.is_none());
         let wire = serde_json::to_value(&body).unwrap();
         assert!(wire.get("instructions").is_none(), "{wire}");
+        assert!(wire.get("prompt_cache_options").is_none(), "{wire}");
+        assert!(
+            wire["input"][0]["content"][0]
+                .get("prompt_cache_breakpoint")
+                .is_none(),
+            "{wire}"
+        );
     }
 
     #[test]
@@ -1079,45 +1052,36 @@ mod tests {
     }
 
     #[test]
-    fn modern_models_mark_the_developer_message_as_a_cache_breakpoint() {
-        let mut req = request();
-        req.params.model = "gpt-6.3-astra".into();
-        let body = request_body(&req);
-        assert_eq!(
-            body.prompt_cache_options
-                .as_ref()
-                .map(|options| options.mode),
-            Some("implicit")
-        );
-        assert_eq!(
-            body.input[0],
-            json!({
-                "type": "message",
-                "role": "developer",
-                "content": [{
-                    "type": "input_text",
-                    "text": "be terse",
-                    "prompt_cache_breakpoint": {"mode": "explicit"},
-                }],
-            })
-        );
-        let wire = serde_json::to_value(&body).unwrap();
-        assert_eq!(wire["prompt_cache_options"], json!({"mode": "implicit"}));
-        assert_eq!(
-            wire["input"][0]["content"][0]["prompt_cache_breakpoint"],
-            json!({"mode": "explicit"})
-        );
-        assert!(wire.get("instructions").is_none(), "{wire}");
-    }
-
-    #[test]
-    fn prompt_cache_controls_start_at_gpt_5_6() {
-        assert!(!supports_prompt_cache_controls("gpt-5.1-codex"));
-        assert!(!supports_prompt_cache_controls("gpt-5.5"));
-        assert!(supports_prompt_cache_controls("gpt-5.6"));
-        assert!(supports_prompt_cache_controls("gpt-6"));
-        assert!(supports_prompt_cache_controls("gpt-6.3-astra"));
-        assert!(!supports_prompt_cache_controls("o3"));
+    fn modern_models_send_no_explicit_cache_controls() {
+        for model in ["gpt-5.6", "gpt-6.2-sol", "gpt-6.3-astra"] {
+            let mut req = request();
+            req.params.model = model.into();
+            let body = request_body(&req);
+            assert_eq!(
+                body.input[0],
+                json!({
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "be terse",
+                    }],
+                }),
+                "{model}"
+            );
+            let wire = serde_json::to_value(&body).unwrap();
+            assert!(
+                wire.get("prompt_cache_options").is_none(),
+                "{model}: {wire}"
+            );
+            assert!(
+                wire["input"][0]["content"][0]
+                    .get("prompt_cache_breakpoint")
+                    .is_none(),
+                "{model}: {wire}"
+            );
+            assert!(wire.get("instructions").is_none(), "{model}: {wire}");
+        }
     }
 
     #[test]

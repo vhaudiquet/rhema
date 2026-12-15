@@ -114,7 +114,7 @@ async fn a_turn_streams_through_the_sse_decoder_with_the_bearer() {
 }
 
 #[tokio::test]
-async fn modern_models_send_developer_instructions_and_cache_controls() {
+async fn modern_models_send_developer_instructions_without_cache_controls() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/responses"))
@@ -131,7 +131,7 @@ async fn modern_models_send_developer_instructions_and_cache_controls() {
         system: Some("be terse".into()),
         messages: vec![Message::text(Role::User, "say hello")],
         tools: vec![],
-        params: ChatParams::new("gpt-6.3-astra"),
+        params: ChatParams::new("gpt-6.2-sol"),
     };
     let mut sink = Collector(vec![]);
     provider(&server.uri(), credential("access", None, 4_102_444_800))
@@ -144,14 +144,13 @@ async fn modern_models_send_developer_instructions_and_cache_controls() {
     let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert!(body.get("instructions").is_none(), "{body}");
     assert!(body.get("prompt_cache_key").is_none(), "{body}");
-    assert_eq!(
-        body["prompt_cache_options"],
-        serde_json::json!({"mode": "implicit"})
-    );
+    assert!(body.get("prompt_cache_options").is_none(), "{body}");
     assert_eq!(body["input"][0]["role"], "developer");
-    assert_eq!(
-        body["input"][0]["content"][0]["prompt_cache_breakpoint"],
-        serde_json::json!({"mode": "explicit"})
+    assert!(
+        body["input"][0]["content"][0]
+            .get("prompt_cache_breakpoint")
+            .is_none(),
+        "{body}"
     );
 }
 
