@@ -29,6 +29,9 @@ rhema-bash = { path = "../rhema-bash", version = "0.5.3", default-features = fal
 rhema-core = { path = "../rhema-core", version = "0.5.3" }
 rhema-skills = { path = "../rhema-skills", version = "0.5.3" }
 async-trait = { workspace = true }
+base64 = "0.23"
+bytes = "1"
+futures-core = "0.3"
 serde = { workspace = true }
 # The protocol tests pin the wire's JSON
 serde_json = { workspace = true }

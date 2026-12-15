@@ -261,8 +261,12 @@ impl Sandbox for HttpSandbox {
                 let ack: Ack = self.post(SEED, &body).await?;
                 ack_result(ack)
             }
-            WorkspaceSeed::Tarball { name, tar_gz } => {
-                let body = SeedBody::open(tar_gz, name.clone())?;
+            WorkspaceSeed::Tarball { .. } | WorkspaceSeed::TarballFile { .. } => {
+                // Either shape stages to a file first: the base64
+                // decode streams into the stage file, and the body
+                // reads it as it crosses the wire.
+                let (tar_gz, name) = rhema_sandbox::stage_seed_tarball(seed)?;
+                let body = SeedBody::open(&tar_gz, name)?;
                 let url = format!("{}/{session}{SEED}", self.base, session = self.session);
                 let (status, reply) = self.transport.post_stream(&url, &self.token, body).await?;
                 if !(200..300).contains(&status) {
@@ -707,10 +711,10 @@ mod tests {
         let stage = tempfile::tempdir().expect("tempdir");
         let tarball = stage.path().join("repo.tar.gz");
         std::fs::write(&tarball, b"hi").expect("the fixture tarball is staged");
-        sbx.seed(&WorkspaceSeed::Tarball {
-            name: "repo.tar.gz".into(),
-            tar_gz: tarball,
-        })
+        sbx.seed(&WorkspaceSeed::TarballFile {
+                name: "repo.tar.gz".into(),
+                tar_gz: tarball,
+            })
         .await
         .expect("the tarball seed lands");
         let git = requests.recv().await.expect("the git seed arrives");

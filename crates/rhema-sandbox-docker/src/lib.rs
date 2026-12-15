@@ -252,8 +252,11 @@ impl Sandbox for DockerSandbox {
                 // Direct argv, no shell: the URL needs no quoting.
                 self.run_host_seed(&["git", "clone", url, "."]).await
             }
-            WorkspaceSeed::Tarball { tar_gz, .. } => {
-                let bytes = std::fs::read(tar_gz).map_err(|err| {
+            WorkspaceSeed::Tarball { .. } | WorkspaceSeed::TarballFile { .. } => {
+                // Either shape stages to a file first; the put's
+                // buffer is the daemon API's, not a second decode.
+                let (tar_gz, _guard) = rhema_sandbox::stage_seed_tarball(seed)?;
+                let bytes = std::fs::read(&tar_gz).map_err(|err| {
                     SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
                 })?;
                 // Staged through the file route, unpacked at the root
@@ -654,7 +657,7 @@ mod tests {
         assert!(status.success(), "the fixture tarball is built");
         let (sandbox, dir) = sandbox();
         sandbox
-            .seed(&WorkspaceSeed::Tarball {
+            .seed(&WorkspaceSeed::TarballFile {
                 name: "packed.tar.gz".into(),
                 tar_gz: archive.clone(),
             })

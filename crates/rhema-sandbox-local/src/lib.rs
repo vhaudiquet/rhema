@@ -34,6 +34,7 @@ use rhema_sandbox::exec_util::{self, STAGING};
 use rhema_sandbox::fsroot::FsRoot;
 use rhema_sandbox::{
     OutputOnly, RunOutcome, RunRequest, Sandbox, SandboxError, ToolProgress, WorkspaceSeed,
+    stage_seed_tarball,
 };
 
 /// The argv one exec runs after the timeout prefix, the seam a
@@ -204,14 +205,22 @@ impl Sandbox for LocalSandbox {
                 self.run_seed(format!("git clone {} .", exec_util::shquote(url)))
                     .await
             }
-            WorkspaceSeed::Tarball { tar_gz, .. } => {
-                let bytes = std::fs::read(tar_gz).map_err(|err| {
-                    SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
-                })?;
-                // Staged through the file route, unpacked through the
+            WorkspaceSeed::Tarball { .. } | WorkspaceSeed::TarballFile { .. } => {
+                // Either shape stages to a file first: an in-memory
+                // seed decodes as it lands, a file seed passes
+                // through, and neither sits in memory decoded.
+                let (tar_gz, _guard) = crate::stage_seed_tarball(seed)?;
+                // Copied through the file route, unpacked through the
                 // exec route, the same caps and budget every other
-                // call gets.
-                self.write_file(&format!("/{STAGING}"), &bytes).await?;
+                // call gets. The copy streams: the tarball never
+                // rounds through memory whole.
+                let staged = format!("/{STAGING}");
+                let mapped = self.root.map(&staged)?;
+                tokio::fs::copy(&tar_gz, &mapped)
+                    .await
+                    .map_err(|err| {
+                        SandboxError::Failed(format!("cannot stage the seed tarball: {err}"))
+                    })?;
                 let unpacked = self.run_seed(format!("tar -xzf {STAGING}")).await;
                 // The staging file is not workspace content; a leftover
                 // one is harmless, so its removal is best-effort.
@@ -626,7 +635,7 @@ mod tests {
         assert!(status.success(), "the fixture tarball is built");
         let (sandbox, dir) = sandbox();
         sandbox
-            .seed(&WorkspaceSeed::Tarball {
+            .seed(&WorkspaceSeed::TarballFile {
                 name: "packed.tar.gz".into(),
                 tar_gz: archive.clone(),
             })

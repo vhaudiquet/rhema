@@ -48,12 +48,14 @@ pub use rhema_bash::exec::budget_secs;
 pub mod exec_util;
 #[cfg(feature = "spawn")]
 pub mod fsroot;
+pub mod ingest;
 pub mod kit;
 #[cfg(feature = "mock")]
 pub mod mock;
 pub mod protocol;
 pub mod seed;
 pub mod shared;
+pub mod staging;
 
 pub use adapter::ShellSandbox;
 #[cfg(feature = "spawn")]
@@ -66,6 +68,7 @@ pub use rhema_bash::exec::{RunOutcome, RunRequest};
 pub use rhema_core::{OutputOnly, ToolProgress};
 pub use seed::seed_workspace;
 pub use shared::InstanceLock;
+pub use staging::{StageGuard, stage_seed_tarball};
 
 use std::sync::atomic::AtomicBool;
 
@@ -79,11 +82,22 @@ pub enum WorkspaceSeed {
     /// `git clone <url> .` into the workspace root, the repository
     /// becomes the workspace.
     GitClone(String),
+    /// A gzipped tarball held in memory, base64-encoded, unpacked at
+    /// the workspace root. The transports stage it through a
+    /// streaming decode, so the payload is copied once (into a stage
+    /// file) rather than held decoded beside its encoding; the
+    /// caller's own copy is the caller's to make.
+    Tarball {
+        /// A file name for the upload, diagnostics only.
+        name: String,
+        /// The tarball's bytes, base64.
+        tar_gz_base64: String,
+    },
     /// A gzipped tarball on this host's disk, unpacked at the
     /// workspace root. The path is the seeder's own: the transport
-    /// reads it and carries the bytes, so a large seed never sits in
+    /// reads it as it crosses the wire, so a large seed never sits in
     /// memory as a whole.
-    Tarball {
+    TarballFile {
         /// A file name for the upload, diagnostics only.
         name: String,
         /// The tarball's file, read from the seeder's host.

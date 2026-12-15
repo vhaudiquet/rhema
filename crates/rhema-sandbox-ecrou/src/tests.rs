@@ -1040,10 +1040,10 @@ async fn seeding_from_a_tarball_unpacks_into_the_root() {
     assert!(status.success(), "the fixture tarball is built");
     let (sandbox, dir) = sandbox();
     sandbox
-        .seed(&WorkspaceSeed::Tarball {
-            name: "packed.tar.gz".into(),
-            tar_gz: archive.clone(),
-        })
+        .seed(&WorkspaceSeed::TarballFile {
+                name: "packed.tar.gz".into(),
+                tar_gz: archive.clone(),
+            })
         .await
         .expect("the unpack lands");
     assert_eq!(

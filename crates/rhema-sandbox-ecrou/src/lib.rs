@@ -253,8 +253,11 @@ impl Sandbox for EcrouSandbox {
         // The workspace is host fs: the seed needs no machine.
         match seed {
             WorkspaceSeed::GitClone(url) => self.run_host_seed(&["git", "clone", url, "."]).await,
-            WorkspaceSeed::Tarball { tar_gz, .. } => {
-                let bytes = std::fs::read(tar_gz).map_err(|err| {
+            WorkspaceSeed::Tarball { .. } | WorkspaceSeed::TarballFile { .. } => {
+                // Either shape stages to a file first; the API's
+                // buffer is the platform's, not a second decode.
+                let (tar_gz, _guard) = rhema_sandbox::stage_seed_tarball(seed)?;
+                let bytes = std::fs::read(&tar_gz).map_err(|err| {
                     SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
                 })?;
                 self.write_file(&format!("/{STAGING}"), &bytes).await?;

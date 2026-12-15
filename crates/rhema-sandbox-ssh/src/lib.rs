@@ -485,8 +485,11 @@ impl Sandbox for SshSandbox {
                     _ => Err(remote_failure(code, &stderr)),
                 }
             }
-            WorkspaceSeed::Tarball { tar_gz, .. } => {
-                let file = tokio::fs::File::open(tar_gz).await.map_err(|err| {
+            WorkspaceSeed::Tarball { .. } | WorkspaceSeed::TarballFile { .. } => {
+                // Either shape stages to a file first; the file
+                // streams through the exec channel's stdin.
+                let (tar_gz, _guard) = rhema_sandbox::stage_seed_tarball(seed)?;
+                let file = tokio::fs::File::open(&tar_gz).await.map_err(|err| {
                     SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
                 })?;
                 // `tar -C` needs its target to exist; `git clone`
@@ -1354,7 +1357,7 @@ mod tests {
         let remote = format!("{}-tar", sandbox.workspace);
         let sandbox = sandbox.with_workspace(remote.clone());
         sandbox
-            .seed(&WorkspaceSeed::Tarball {
+            .seed(&WorkspaceSeed::TarballFile {
                 name: "packed.tar.gz".to_owned(),
                 tar_gz: tarball.clone(),
             })

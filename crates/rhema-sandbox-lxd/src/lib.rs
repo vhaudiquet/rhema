@@ -488,8 +488,11 @@ impl Sandbox for LxdSandbox {
                         .await
                 }
             },
-            WorkspaceSeed::Tarball { tar_gz, .. } => {
-                let bytes = std::fs::read(tar_gz).map_err(|err| {
+            WorkspaceSeed::Tarball { .. } | WorkspaceSeed::TarballFile { .. } => {
+                // Either shape stages to a file first; the push's
+                // buffer is the daemon API's, not a second decode.
+                let (tar_gz, _guard) = rhema_sandbox::stage_seed_tarball(seed)?;
+                let bytes = std::fs::read(&tar_gz).map_err(|err| {
                     SandboxError::Failed(format!("cannot read the seed tarball: {err}"))
                 })?;
                 // Staged through the file route, unpacked at the root.
@@ -997,7 +1000,7 @@ mod tests {
         let seed = dir.path().join("seed.tar.gz");
         std::fs::write(&seed, &tar.stdout).expect("the seed tarball is staged");
         sandbox
-            .seed(&WorkspaceSeed::Tarball {
+            .seed(&WorkspaceSeed::TarballFile {
                 name: "seed.tar.gz".into(),
                 tar_gz: seed,
             })
