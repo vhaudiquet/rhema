@@ -451,6 +451,14 @@ impl HostAgent {
         self.agent.system()
     }
 
+    /// The transcript's shared mirror, when the transcript is on: a
+    /// checkpoint hook reads its live counters and committed sections
+    /// while a turn runs, when the agent's own methods are off on the
+    /// task. `None` with the transcript off.
+    pub fn transcript_mirror(&self) -> Option<Arc<Mutex<rhema_transcript::Transcript>>> {
+        self.transcript.clone()
+    }
+
     /// The transcript's compaction benchmark snapshot, request
     /// counts, flushes, block size, and the providers' own prompt-cache
     /// hit rate, when the transcript is on. `None` with it off.

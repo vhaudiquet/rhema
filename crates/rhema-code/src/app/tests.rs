@@ -2058,6 +2058,83 @@ fn the_saved_usage_survives_a_save_and_resume_round_trip() {
 }
 
 #[test]
+fn a_startup_resumed_session_keeps_its_saved_accounting() {
+    let saved_stats = rhema_transcript::TranscriptStats {
+        requests: 4,
+        input_tokens: 900,
+        cached_input_tokens: 600,
+        output_tokens: 90,
+        ..rhema_transcript::TranscriptStats::default()
+    };
+    let last_turn = Usage {
+        cost_usd: None,
+        input_tokens: 30,
+        output_tokens: 6,
+        cached_input_tokens: 12,
+    };
+    let mut session = Session::default();
+    session
+        .history
+        .push(Message::text(Role::User, "earlier work"));
+    session.cost_usd = 2.5;
+    crate::sessions::UsageStats {
+        transcript: Some(saved_stats),
+        transcript_sections: None,
+        last_turn: Some(last_turn),
+    }
+    .write_into(&mut session);
+
+    let h = harness(Some("k"), Some("m-a"), session);
+    assert_eq!(h.app.session_cost, 2.5);
+    assert_eq!(h.app.usage, Some(last_turn));
+    let (exported, _) = h.app.export_session().unwrap();
+    assert_eq!(exported.cost_usd, 2.5);
+    let stats = crate::sessions::UsageStats::from_session(&exported).unwrap();
+    assert_eq!(stats.transcript, Some(saved_stats));
+    assert_eq!(stats.last_turn, Some(last_turn));
+}
+
+#[test]
+fn the_turn_submission_checkpoint_carries_stats_last_turn_and_cost() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    let baseline = rhema_transcript::TranscriptStats {
+        requests: 2,
+        input_tokens: 500,
+        cached_input_tokens: 300,
+        output_tokens: 40,
+        ..rhema_transcript::TranscriptStats::default()
+    };
+    h.app
+        .agent
+        .as_mut()
+        .unwrap()
+        .carry_transcript_stats(&baseline);
+    let last_turn = Usage {
+        cost_usd: None,
+        input_tokens: 12,
+        output_tokens: 3,
+        cached_input_tokens: 4,
+    };
+    h.app.usage = Some(last_turn);
+    h.app.session_cost = 0.75;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    h.app.session_file = Some(path.clone());
+
+    let mut agent = h.app.agent.take().unwrap();
+    assert!(
+        h.app.begin_turn_submission(&mut agent, "hello").is_some(),
+        "the submission ledger accepted the turn"
+    );
+
+    let saved = rhema_host_agent::HostAgent::load_session_from(&path).unwrap();
+    assert_eq!(saved.cost_usd, 0.75);
+    let stats = crate::sessions::UsageStats::from_session(&saved).unwrap();
+    assert_eq!(stats.transcript, Some(baseline));
+    assert_eq!(stats.last_turn, Some(last_turn));
+}
+
+#[test]
 fn a_turn_on_a_resumed_session_extends_the_saved_counters() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     let mut session = Session::default();

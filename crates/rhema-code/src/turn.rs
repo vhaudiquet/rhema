@@ -23,13 +23,17 @@ use rhema_submissions::{Outcome, SubmissionId};
 /// the picker's whole answer past this.
 const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A sink that forwards every engine event to the UI loop.
+/// A sink that forwards every engine event to the UI loop, folding the
+/// usage it carries into the shared checkpoint accounting first.
 struct ChannelSink {
     tx: UnboundedSender<UiEvent>,
+    accounting: crate::sessions::CheckpointAccounting,
+    pricing: Option<rhema_provider::Pricing>,
 }
 
 impl EventSink for ChannelSink {
     fn emit(&mut self, event: Event<'_>) {
+        crate::sessions::record_event_accounting(&self.accounting, self.pricing, &event);
         // A closed channel means the UI is gone; drop the event rather
         // than aborting the stream mid-turn.
         let _ = self.tx.send(UiEvent::Engine(OwnedEvent::from(&event)));
@@ -109,14 +113,69 @@ impl Prompt {
 /// `steer`'s receiver travels inside that event, so a message sent in
 /// the finishing race is buffered there, never lost.
 pub fn spawn_turn(
-    mut agent: HostAgent,
+    agent: HostAgent,
     prompt: Prompt,
     save: Option<PathBuf>,
     submission: Option<SubmissionId>,
     cancel: watch::Receiver<bool>,
-    mut steer: Receiver<String>,
+    steer: Receiver<String>,
     events: UnboundedSender<UiEvent>,
 ) -> JoinHandle<()> {
+    let accounting = crate::sessions::CheckpointAccounting::from_session(agent.session());
+    spawn_turn_with_accounting(
+        agent,
+        prompt,
+        TurnOptions {
+            save,
+            submission,
+            cancel,
+            steer,
+            events,
+            accounting,
+            pricing: None,
+        },
+    )
+}
+
+/// The channels and accounting a spawned turn runs with.
+pub struct TurnOptions {
+    /// Where to checkpoint the session, when it persists.
+    pub save: Option<PathBuf>,
+    /// The submission ledger entry to settle, when one exists.
+    pub submission: Option<SubmissionId>,
+    /// The UI's cancel watch.
+    pub cancel: watch::Receiver<bool>,
+    /// Messages that interrupt the current turn and run next.
+    pub steer: Receiver<String>,
+    /// The UI event channel.
+    pub events: UnboundedSender<UiEvent>,
+    /// Shared checkpoint accounting.
+    pub accounting: crate::sessions::CheckpointAccounting,
+    /// Pricing for the active model, when known.
+    pub pricing: Option<rhema_provider::Pricing>,
+}
+
+/// [`spawn_turn`] with the UI's live accounting and the current model's
+/// pricing card, so every stream-boundary and final checkpoint carries
+/// the session's cost, last-turn usage, and transcript counters.
+pub fn spawn_turn_with_accounting(
+    mut agent: HostAgent,
+    prompt: Prompt,
+    options: TurnOptions,
+) -> JoinHandle<()> {
+    let TurnOptions {
+        save,
+        submission,
+        cancel,
+        mut steer,
+        events,
+        accounting,
+        pricing,
+    } = options;
+    let transcript_mirror = agent.transcript_mirror();
+    let writer = save.clone().map(|path| {
+        crate::sessions::CheckpointWriter::new(path, accounting.clone(), transcript_mirror.clone())
+    });
     // Commit at every stream boundary: when the session persists to a
     // file, the engine hands it over before each request (the prompt
     // durable before tokens are spent), after the assistant message
@@ -124,9 +183,10 @@ pub fn spawn_turn(
     // committed intent, the next turn's revive closes it), and after
     // each step's results, a death mid-turn, mid-first-stream
     // included, leaves a resumable file instead of no record at all.
-    if let Some(path) = save.clone() {
+    if let Some(writer) = writer.clone() {
         agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-            crate::sessions::write_session(&path, session)
+            writer
+                .save(session)
                 .map_err(|err| rhema_core::CommitError(err.to_string()))
         })));
     }
@@ -150,7 +210,11 @@ pub fn spawn_turn(
         }
     });
     tokio::spawn(async move {
-        let mut sink = ChannelSink { tx: events.clone() };
+        let mut sink = ChannelSink {
+            tx: events.clone(),
+            accounting: accounting.clone(),
+            pricing,
+        };
         // The images ride the first turn only: a steered nudge is a
         // sentence, and `text_with_images` with none folds to the plain
         // text message. A retry consumes no input at all; the flag
@@ -242,8 +306,8 @@ pub fn spawn_turn(
                 // committed intent (a call without its result) in the
                 // file, the next turn's revive closes exactly that, so it
                 // is a resume input now, not a half-finished write.
-                if let Some(path) = &save {
-                    let _ = crate::sessions::write_session(path, agent.session());
+                if let Some(writer) = &writer {
+                    let _ = writer.save(agent.session());
                 }
                 let _ = events.send(UiEvent::TurnFinished {
                     agent: Box::new(agent),
@@ -257,8 +321,8 @@ pub fn spawn_turn(
                 // turn.
                 rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
                 settle_submission(&mut agent, submission.as_ref(), Outcome::Cancelled);
-                if let Some(path) = &save {
-                    let _ = crate::sessions::write_session(path, agent.session());
+                if let Some(writer) = &writer {
+                    let _ = writer.save(agent.session());
                 }
                 let _ = events.send(UiEvent::TurnCancelled {
                     agent: Box::new(agent),
@@ -1077,6 +1141,184 @@ mod mock_tests {
         let raw = std::fs::read_to_string(&save).unwrap();
         assert!(raw.contains("\"history\""), "checkpoint written");
         drop(cancel);
+    }
+
+    /// A provider that returns one tool call with real token usage and
+    /// emits the streaming tally first, like a wire provider does.
+    struct ToolCallWithUsage {
+        usage: Usage,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for ToolCallWithUsage {
+        async fn complete(
+            &self,
+            _req: ModelRequest,
+            sink: &mut dyn EventSink,
+        ) -> Result<ModelOutput, ProviderError> {
+            sink.emit(rhema_core::Event::Usage(self.usage));
+            Ok(ModelOutput {
+                message: Message {
+                    annotations: Default::default(),
+                    role: Role::Assistant,
+                    content: vec![Content::ToolCall(ToolCall {
+                        id: "mid_1".into(),
+                        name: "bash".into(),
+                        args: json!({ "command": "sleep 1" }),
+                        provider_data: serde_json::Value::Null,
+                    })],
+                },
+                stop_reason: StopReason::ToolUse,
+                usage: self.usage,
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mid_turn_checkpoint_carries_usage_stats_and_cost() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (cancel, cancelled) = watch_cancel();
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("session.json");
+        let tool_usage = Usage {
+            cost_usd: None,
+            input_tokens: 1_000,
+            output_tokens: 200,
+            cached_input_tokens: 700,
+        };
+        let seeded_last_turn = Usage {
+            cost_usd: Some(0.5),
+            input_tokens: 40,
+            output_tokens: 8,
+            cached_input_tokens: 12,
+        };
+        let accounting = crate::sessions::CheckpointAccounting::new(
+            1.25,
+            crate::sessions::UsageStats {
+                transcript: None,
+                transcript_sections: None,
+                last_turn: Some(seeded_last_turn),
+            },
+        );
+        let agent = HostAgent::new(HostAgentConfig::new(
+            Arc::new(ToolCallWithUsage { usage: tool_usage }),
+            "test-model",
+            std::env::temp_dir(),
+            rhema_host_agent::AllowAll,
+        ))
+        .unwrap();
+        let (_steer_tx, steered) = tokio::sync::mpsc::channel(crate::app::STEER_QUEUE_CAP);
+        spawn_turn_with_accounting(
+            agent,
+            Prompt::text("hi"),
+            TurnOptions {
+                save: Some(save.clone()),
+                submission: None,
+                cancel: cancelled,
+                steer: steered,
+                events: tx,
+                accounting,
+                pricing: None,
+            },
+        );
+
+        // Wait for the commit-before-execute checkpoint, which lands
+        // after the assistant's tool call and before the tool runs.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !std::fs::read_to_string(&save)
+                .map(|raw| raw.contains("mid_1"))
+                .unwrap_or(false)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the mid-turn commit hook never wrote the tool call");
+
+        let saved = HostAgent::load_session_from(&save).unwrap();
+        assert!(
+            !saved.usage_stats.is_null(),
+            "the mid-turn checkpoint carries a usage_stats blob"
+        );
+        let stats = crate::sessions::UsageStats::from_session(&saved).unwrap();
+        let transcript = stats.transcript.expect("transcript counters landed");
+        assert_eq!(transcript.requests, 1);
+        assert_eq!(transcript.input_tokens, 1_000);
+        assert_eq!(transcript.cached_input_tokens, 700);
+        assert_eq!(transcript.output_tokens, 200);
+        assert_eq!(stats.last_turn, Some(tool_usage));
+        assert!((saved.cost_usd - 1.25).abs() < 1e-9);
+
+        cancel.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rx.recv().await.expect("turn task still alive") {
+                    UiEvent::TurnCancelled { .. } | UiEvent::TurnFinished { .. } => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the turn task never ended after the cancel");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_completed_turn_checkpoint_carries_stats_last_turn_and_priced_cost() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, cancelled) = watch_cancel();
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("session.json");
+        let usage = Usage {
+            cost_usd: None,
+            input_tokens: 1_000_000,
+            output_tokens: 500_000,
+            cached_input_tokens: 400_000,
+        };
+        let agent = HostAgent::new(HostAgentConfig::new(
+            Arc::new(rhema_core::MockProvider::new([ModelOutput {
+                message: Message::text(Role::Assistant, "priced answer"),
+                stop_reason: StopReason::EndTurn,
+                usage,
+            }])),
+            "test-model",
+            std::env::temp_dir(),
+            rhema_host_agent::AllowAll,
+        ))
+        .unwrap();
+        let (_steer_tx, steered) = tokio::sync::mpsc::channel(crate::app::STEER_QUEUE_CAP);
+        let pricing = rhema_provider::Pricing {
+            input_per_mtok: 1.0,
+            output_per_mtok: 2.0,
+            cached_input_per_mtok: Some(0.25),
+        };
+        spawn_turn_with_accounting(
+            agent,
+            Prompt::text("hi"),
+            TurnOptions {
+                save: Some(save.clone()),
+                submission: None,
+                cancel: cancelled,
+                steer: steered,
+                events: tx,
+                accounting: crate::sessions::CheckpointAccounting::default(),
+                pricing: Some(pricing),
+            },
+        );
+        let mut transcript = Transcript::new();
+        let (_agent, result) = drive_turn_for_test(&mut rx, &mut transcript).await;
+        assert!(result.is_ok());
+
+        let saved = HostAgent::load_session_from(&save).unwrap();
+        // 600k uncached input at $1/M, 400k cached at $0.25/M, 500k
+        // output at $2/M.
+        assert!((saved.cost_usd - 1.7).abs() < 1e-9, "{}", saved.cost_usd);
+        let stats = crate::sessions::UsageStats::from_session(&saved).unwrap();
+        let transcript = stats.transcript.expect("transcript counters landed");
+        assert_eq!(transcript.requests, 1);
+        assert_eq!(transcript.input_tokens, 1_000_000);
+        assert_eq!(transcript.cached_input_tokens, 400_000);
+        assert_eq!(transcript.output_tokens, 500_000);
+        assert_eq!(stats.last_turn, Some(usage));
     }
 
     #[tokio::test(flavor = "multi_thread")]

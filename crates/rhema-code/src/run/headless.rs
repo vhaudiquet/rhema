@@ -14,6 +14,9 @@ pub(crate) struct HeadlessSink {
     /// The intent the status shows: the prompt's first line until a
     /// tool call names a more specific one.
     msg: Option<String>,
+    /// The shared accounting every checkpoint stamps in while the
+    /// turn runs.
+    accounting: crate::sessions::CheckpointAccounting,
 }
 
 impl HeadlessSink {
@@ -28,6 +31,7 @@ impl HeadlessSink {
 impl EventSink for HeadlessSink {
     fn emit(&mut self, event: ModelEvent<'_>) {
         use std::io::Write;
+        crate::sessions::record_event_accounting(&self.accounting, None, &event);
         match event {
             ModelEvent::TextDelta(delta) => {
                 print!("{delta}");
@@ -524,6 +528,18 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     // covers the whole headless run.
     crate::paste::migrate(&mut session.history);
     let mut agent = HostAgent::from_session(agent_config, session)?;
+    // A resumed session's usage accounting continues into the fresh
+    // mirror, so the checkpoints keep reading as one run.
+    if let Some(saved) = crate::sessions::UsageStats::from_session(agent.session()) {
+        if let Some(transcript) = &saved.transcript {
+            agent.carry_transcript_stats(transcript);
+        }
+        if let Some(sections) = &saved.transcript_sections {
+            agent.adopt_transcript_sections(sections.clone());
+        }
+    }
+    let accounting = crate::sessions::CheckpointAccounting::from_session(agent.session());
+    let transcript_mirror = agent.transcript_mirror();
 
     // The checkpoint, opt-in headless: when `--save` names a file, the
     // engine hands the session over at every stream boundary, before
@@ -531,24 +547,33 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     // first tool runs, after each step's results, so a crash or a kill
     // mid-round, mid-stream included, leaves a resumable file there,
     // which the next `--resume`'s revive closes, instead of no record at
-    // all.
+    // all. Every checkpoint carries the accounting the turn has reached.
     let save = args.save.clone();
+    let writer = save.as_ref().map(|path| {
+        crate::sessions::CheckpointWriter::new(
+            path.clone(),
+            accounting.clone(),
+            transcript_mirror.clone(),
+        )
+    });
     if let Some(path) = &save {
         // The checkpoint's pixels live beside it, not in the history:
         // the agent externalizes what a tool staged at each commit.
         agent.set_blob_store(Some(std::sync::Arc::new(
             rhema_session_store_file::DirBlobs::for_session(path),
         )));
-        // `PathStore` creates the parent `0700` on the first commit, so
-        // `--save` into a fresh `.rhema/runs/` needs no setup step.
-        let store = PathStore::new(path);
+    }
+    if let Some(writer) = writer.clone() {
         agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-            store.save(session).map_err(Into::into)
+            writer
+                .save(session)
+                .map_err(|err| rhema_core::CommitError(err.to_string()))
         })));
     }
 
     let mut sink = HeadlessSink {
         msg: Some(first_line(&prompt)),
+        accounting: accounting.clone(),
     };
     let outcome: Result<_, anyhow::Error> = match agent.turn(prompt, &mut sink).await {
         Ok(output) if output.stop_reason == rhema_core::StopReason::ToolUse => {
@@ -566,8 +591,8 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
             // Checkpoint after the completed turn: the file's freshest
             // complete state, the stream commits already brought it
             // here, this re-writes it with the final usage attached.
-            if let Some(path) = &save
-                && let Err(err) = PathStore::new(path).save(agent.session())
+            if let Some(writer) = &writer
+                && let Err(err) = writer.save(agent.session())
             {
                 eprintln!("warning: the session was not checkpointed: {err}");
             }
@@ -606,10 +631,17 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
             let path = save
                 .clone()
                 .unwrap_or_else(|| failed_checkpoint_path(&workspace));
+            let writer = writer.clone().unwrap_or_else(|| {
+                crate::sessions::CheckpointWriter::new(
+                    path.clone(),
+                    accounting.clone(),
+                    transcript_mirror.clone(),
+                )
+            });
             // The note goes to stderr: stdout is exactly the reply, and
             // a pipe reading this run would otherwise find a status line
             // glued to the end of the model's answer.
-            match PathStore::new(&path).save(agent.session()) {
+            match writer.save(agent.session()) {
                 Ok(()) => eprintln!(
                     "· checkpoint: the partial session is at {} (resume with --resume {})",
                     path.display(),

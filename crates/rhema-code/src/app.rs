@@ -169,6 +169,12 @@ pub struct App {
     /// and the background subagents' steps both count. Calls on
     /// unpriced models add nothing.
     pub session_cost: f64,
+    /// The shared accounting the turn task's commit hook and final
+    /// checkpoint read while the agent is away: the UI thread writes
+    /// cost and usage into it as events land, the turn task prices its
+    /// own steps and streams as they emit, and every checkpoint stamps
+    /// the latest copy.
+    pub(crate) accounting: crate::sessions::CheckpointAccounting,
     /// The last turn's error, shown in the status line until the next
     /// submit.
     pub error: Option<String>,
@@ -587,7 +593,8 @@ impl App {
                 Ok(changes) => {
                     if !changes.is_empty()
                         && let Some(path) = &checkpoint
-                        && let Err(err) = crate::sessions::write_session(path, &session)
+                        && let Err(err) =
+                            crate::sessions::write_session_keeping_accounting(path, &session)
                     {
                         eprintln!(
                             "rhema-code: warning: the reconciled session was not saved: {err}"
@@ -602,6 +609,8 @@ impl App {
                 }
             }
         }
+        let startup_saved = crate::sessions::UsageStats::from_session(&session);
+        let startup_cost = session.cost_usd;
         let transcript = Transcript::from_history(&session.history);
         // The MCP config belongs to the sandbox, not the host profile:
         // a mounted sandbox's store reads the shared runtime root, the
@@ -688,6 +697,21 @@ impl App {
                 _ => Screen::Chat,
             }
         };
+        if let Some(saved) = &startup_saved
+            && let Some(agent) = agent.as_mut()
+        {
+            if let Some(transcript) = &saved.transcript {
+                agent.carry_transcript_stats(transcript);
+            }
+            if let Some(sections) = &saved.transcript_sections {
+                agent.adopt_transcript_sections(sections.clone());
+            }
+        }
+        let startup_usage = startup_saved.as_ref().and_then(|saved| saved.last_turn);
+        let accounting = crate::sessions::CheckpointAccounting::new(
+            startup_cost,
+            startup_saved.unwrap_or_default(),
+        );
         let config_disabled_mcp = setup.config.disabled_mcp_servers.clone();
         let mut app = Self {
             mcp,
@@ -733,9 +757,10 @@ impl App {
             turn: TurnState::idle(),
             transcript,
             transcript_epoch: 1,
-            usage: None,
+            usage: startup_usage,
             transcript_stats: None,
-            session_cost: 0.0,
+            session_cost: startup_cost,
+            accounting,
             error: None,
             retryable: false,
             confirm_quit: false,

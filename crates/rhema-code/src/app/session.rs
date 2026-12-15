@@ -41,6 +41,8 @@ impl App {
         if let Some(agent) = self.agent.as_mut() {
             agent.reset_transcript_stats();
         }
+        self.accounting
+            .replace(self.session_cost, crate::sessions::UsageStats::default());
         match backup {
             Some(Err(err)) => self.transcript.push_notice(&format!(
                 "conversation cleared; the old one was not saved: {err}"
@@ -180,35 +182,74 @@ impl App {
     /// origin when this session was resumed. A session of notices alone
     /// (a switch, a decline) has nothing resumable and saves nothing.
     pub fn export_session(&self) -> Option<(Session, Option<PathBuf>)> {
-        let mut session = match &self.agent {
-            Some(agent) => agent.session().clone(),
-            None => self.session.clone(),
+        let source = match &self.agent {
+            Some(agent) => agent.session(),
+            None => &self.session,
         };
         // The accounting rides with the save: a resumed session's
         // footer continues where this one ended, and its Usage page
         // keeps this run's numbers.
-        session.cost_usd = self.session_cost;
-        crate::sessions::UsageStats {
-            transcript: self
-                .agent
-                .as_ref()
-                .and_then(HostAgent::transcript_stats)
-                .or(self.transcript_stats),
-            // The compaction rides with the counters: the resumed
-            // session adopts the sections instead of re-summarizing.
-            transcript_sections: self
-                .agent
-                .as_ref()
-                .map(HostAgent::transcript_sections)
-                .filter(|sections| !sections.is_empty()),
-            last_turn: self.usage,
-        }
-        .write_into(&mut session);
+        let session = self.stamped_checkpoint(source, None);
         if session.history.is_empty() {
             None
         } else {
             Some((session, self.session_file.clone()))
         }
+    }
+
+    /// The accounting a save carries: the live agent's transcript
+    /// counters when it has one, the last captured counters otherwise,
+    /// and the last turn's usage including a step the turn task already
+    /// folded into the shared snapshot.
+    pub(crate) fn usage_stats_for(&self, agent: Option<&HostAgent>) -> crate::sessions::UsageStats {
+        let live = agent.or(self.agent.as_ref());
+        let (_, shared) = self.accounting.snapshot();
+        crate::sessions::UsageStats {
+            transcript: live
+                .and_then(HostAgent::transcript_stats)
+                .or(self.transcript_stats)
+                .or(shared.transcript),
+            // The compaction rides with the counters: the resumed
+            // session adopts the sections instead of re-summarizing.
+            transcript_sections: live
+                .map(HostAgent::transcript_sections)
+                .filter(|sections| !sections.is_empty())
+                .or(shared.transcript_sections),
+            last_turn: self.usage.or(shared.last_turn),
+        }
+    }
+
+    /// A copy of `session` with the current cost and usage accounting
+    /// stamped in, the shape every checkpoint writes.
+    pub(crate) fn stamped_checkpoint(
+        &self,
+        session: &Session,
+        agent: Option<&HostAgent>,
+    ) -> Session {
+        let mut stamped = session.clone();
+        stamped.cost_usd = self.session_cost.max(self.accounting.cost_usd());
+        self.usage_stats_for(agent).write_into(&mut stamped);
+        stamped
+    }
+
+    /// Pushes the UI's current totals into the shared snapshot the
+    /// turn task reads, keeping the higher cost when the task already
+    /// priced a step the UI has not drained yet.
+    pub(crate) fn sync_accounting(&self) {
+        let cost = self.session_cost.max(self.accounting.cost_usd());
+        self.accounting.replace(cost, self.usage_stats_for(None));
+    }
+
+    /// The shared accounting for a turn about to spawn, seeded from the
+    /// UI's live fields and the outgoing agent's transcript mirror.
+    pub(crate) fn turn_accounting(
+        &self,
+        agent: &HostAgent,
+    ) -> crate::sessions::CheckpointAccounting {
+        let cost = self.session_cost.max(self.accounting.cost_usd());
+        self.accounting
+            .replace(cost, self.usage_stats_for(Some(agent)));
+        self.accounting.clone()
     }
 
     /// Opens the resume picker over the sessions saved for this
@@ -421,6 +462,8 @@ impl App {
         // The saved session carries what it spent; the footer continues
         // the story instead of quoting a fresh zero.
         self.session_cost = self.session.cost_usd;
+        let saved_accounting = stats.unwrap_or_default();
+        self.accounting.replace(self.session_cost, saved_accounting);
         self.retryable = false;
         self.chat.scroll = 0;
         self.screen = Screen::Chat;
@@ -494,7 +537,8 @@ impl App {
             Ok(changes) => {
                 if !changes.is_empty()
                     && let Some(path) = self.checkpoint_target()
-                    && let Err(err) = crate::sessions::write_session(&path, session)
+                    && let Err(err) =
+                        crate::sessions::write_session_keeping_accounting(&path, session)
                 {
                     self.transcript
                         .push_notice(&format!("the reconciled session was not saved: {err}"));
@@ -536,8 +580,9 @@ impl App {
             return None;
         }
         self.ensure_checkpoint_target();
+        let stamped = self.stamped_checkpoint(agent.session(), Some(agent));
         if let Some(path) = self.checkpoint_target()
-            && let Err(err) = crate::sessions::write_session(&path, agent.session())
+            && let Err(err) = crate::sessions::write_session(&path, &stamped)
         {
             self.transcript
                 .push_notice(&format!("the turn was not saved: {err}"));
@@ -580,8 +625,9 @@ impl App {
             }
         }
         self.ensure_checkpoint_target();
+        let stamped = self.stamped_checkpoint(agent.session(), Some(agent));
         if let Some(path) = self.checkpoint_target()
-            && let Err(err) = crate::sessions::write_session(&path, agent.session())
+            && let Err(err) = crate::sessions::write_session(&path, &stamped)
         {
             self.transcript
                 .push_notice(&format!("the retry was not saved: {err}"));
@@ -777,8 +823,9 @@ impl App {
         }
         if changed {
             let session = agent.session().clone();
+            let stamped = self.stamped_checkpoint(&session, None);
             if let Some(path) = self.checkpoint_target()
-                && let Err(err) = crate::sessions::write_session(&path, &session)
+                && let Err(err) = crate::sessions::write_session(&path, &stamped)
             {
                 self.transcript
                     .push_notice(&format!("the start was not saved: {err}"));

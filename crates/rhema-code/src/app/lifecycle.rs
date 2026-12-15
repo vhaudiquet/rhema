@@ -266,15 +266,24 @@ impl App {
     /// cannot price adds nothing when the provider reported no bill.
     pub(crate) fn price_step(&mut self, owned: &OwnedEvent) {
         if let OwnedEvent::StepEnd { usage, .. } = owned {
-            if let Some(cost) = usage.cost_usd {
-                self.session_cost += cost;
-            } else if let Some(pricing) = self.current_model_pricing() {
-                self.session_cost += pricing.cost(
-                    u64::from(usage.input_tokens),
-                    u64::from(usage.output_tokens),
-                    u64::from(usage.cached_input_tokens),
-                );
-            }
+            let cost = match usage.cost_usd {
+                Some(cost) => cost,
+                None => self
+                    .current_model_pricing()
+                    .map(|pricing| {
+                        pricing.cost(
+                            u64::from(usage.input_tokens),
+                            u64::from(usage.output_tokens),
+                            u64::from(usage.cached_input_tokens),
+                        )
+                    })
+                    .unwrap_or(0.0),
+            };
+            self.session_cost += cost;
+            // The turn task's sink may already have priced this very
+            // step into the shared snapshot; never let the UI's copy
+            // step the checkpoint's total backwards.
+            self.accounting.raise_cost_to(self.session_cost);
         }
     }
 
@@ -292,16 +301,21 @@ impl App {
             return;
         };
         let spend = handle.take_spend();
+        let mut delta = 0.0;
         for (model, usage) in spend {
             if let Some(cost) = usage.cost_usd {
-                self.session_cost += cost;
+                delta += cost;
             } else if let Some(pricing) = self.model_pricing(&model) {
-                self.session_cost += pricing.cost(
+                delta += pricing.cost(
                     u64::from(usage.input_tokens),
                     u64::from(usage.output_tokens),
                     u64::from(usage.cached_input_tokens),
                 );
             }
+        }
+        if delta != 0.0 {
+            self.session_cost += delta;
+            self.accounting.add_cost(delta);
         }
     }
 
@@ -344,7 +358,10 @@ impl App {
             OwnedEvent::ToolResult { .. } => self.turn.clear_tool_output(),
             // A zero tally is a placeholder frame, not a measurement:
             // keeping the stale figure beats dropping the gauge to 0.
-            OwnedEvent::Usage(usage) if context_tokens(usage) > 0 => self.usage = Some(*usage),
+            OwnedEvent::Usage(usage) if context_tokens(usage) > 0 => {
+                self.usage = Some(*usage);
+                self.accounting.set_last_turn(Some(*usage));
+            }
             OwnedEvent::RetryWait {
                 error,
                 delay,
@@ -386,6 +403,13 @@ impl App {
         self.agent = Some(*agent);
         self.turn.finished();
         self.retryable = false;
+        // The turn task's sink may have recorded a step's tally the UI
+        // never saw as a streaming Usage event; the cancel checkpoint
+        // carries the latest one.
+        if let Some(last) = self.accounting.last_turn() {
+            self.usage = Some(last);
+        }
+        self.sync_accounting();
         self.drain_submission_writes();
         self.drain_deferred_rebuild();
         self.transcript.push_notice("turn cancelled");
@@ -424,17 +448,26 @@ impl App {
         self.transcript_stats = agent.transcript_stats();
         self.agent = Some(*agent);
         self.turn.finished();
+        match &result {
+            Ok(output) if output.usage.input_tokens > 0 || output.usage.output_tokens > 0 => {
+                self.usage = Some(output.usage);
+                self.accounting.set_last_turn(Some(output.usage));
+            }
+            _ => {
+                // A final tally of zeros is a proxy that never wired
+                // usage through, not a free turn: the gauge keeps the
+                // last real figure, the sink's streamed or step tally.
+                if let Some(last) = self.accounting.last_turn() {
+                    self.usage = Some(last);
+                }
+            }
+        }
+        self.sync_accounting();
         self.drain_submission_writes();
         self.drain_deferred_rebuild();
         match result {
             Ok(output) => {
                 self.retryable = false;
-                // A final tally of zeros is a proxy that never wired
-                // usage through, not a free turn: the gauge keeps the
-                // last real figure; pricing already rode the steps.
-                if output.usage.input_tokens > 0 || output.usage.output_tokens > 0 {
-                    self.usage = Some(output.usage);
-                }
                 // Silence is a symptom, not an answer: the usual cause is
                 // a reasoning-only response, a thinking model spending
                 // its whole output budget before any text started, and

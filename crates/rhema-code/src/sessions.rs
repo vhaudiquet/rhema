@@ -12,6 +12,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rhema_core::Session;
@@ -102,6 +103,203 @@ impl UsageStats {
     }
 }
 
+/// The live calibration a checkpoint writer stamps into every saved
+/// session. The UI thread updates the cost as engine events land, while
+/// the turn task updates the turn's streamed tally and step pricing at
+/// the same time; the mutex guards a handful of plain fields and is held
+/// only while copying them, never across an await.
+#[derive(Debug, Clone, Default)]
+pub struct CheckpointAccounting {
+    inner: Arc<Mutex<CheckpointState>>,
+}
+
+/// The fields behind [`CheckpointAccounting`].
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CheckpointState {
+    cost_usd: f64,
+    usage_stats: UsageStats,
+}
+
+impl CheckpointAccounting {
+    /// A shared accounting seeded with the session's existing totals.
+    pub fn new(cost_usd: f64, usage_stats: UsageStats) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(CheckpointState {
+                cost_usd,
+                usage_stats,
+            })),
+        }
+    }
+
+    /// The accounting a session file already carries, defaulting the
+    /// missing pieces so a save from an older file still has a blob.
+    pub fn from_session(session: &Session) -> Self {
+        let usage_stats = UsageStats::from_session(session).unwrap_or_default();
+        Self::new(session.cost_usd, usage_stats)
+    }
+
+    /// The current cost and usage accounting, copied out under the
+    /// lock so a caller serializes without holding it.
+    pub fn snapshot(&self) -> (f64, UsageStats) {
+        let state = self.lock();
+        (state.cost_usd, state.usage_stats.clone())
+    }
+
+    /// The current accumulated cost in USD.
+    pub fn cost_usd(&self) -> f64 {
+        self.lock().cost_usd
+    }
+
+    /// The last finished model call's usage, when one was recorded.
+    pub fn last_turn(&self) -> Option<rhema_core::Usage> {
+        self.lock().usage_stats.last_turn
+    }
+
+    /// Replaces both totals, the conversation boundary (`/clear`,
+    /// `/resume`) a fresh accounting window.
+    pub fn replace(&self, cost_usd: f64, usage_stats: UsageStats) {
+        let mut state = self.lock();
+        state.cost_usd = cost_usd;
+        state.usage_stats = usage_stats;
+    }
+
+    /// Adds one step's or one subagent's priced spend.
+    pub fn add_cost(&self, delta: f64) {
+        if delta != 0.0 {
+            self.lock().cost_usd += delta;
+        }
+    }
+
+    /// Raises the cost to `cost_usd` when the UI's own running total is
+    /// ahead: the sink may already have added a step the UI has not
+    /// processed yet, and both paths can price the same step.
+    pub fn raise_cost_to(&self, cost_usd: f64) {
+        let mut state = self.lock();
+        if cost_usd > state.cost_usd {
+            state.cost_usd = cost_usd;
+        }
+    }
+
+    /// Records the latest model call's usage tally.
+    pub fn set_last_turn(&self, last_turn: Option<rhema_core::Usage>) {
+        self.lock().usage_stats.last_turn = last_turn;
+    }
+
+    /// Records the transcript counters and committed sections.
+    pub fn set_transcript(
+        &self,
+        transcript: Option<rhema_transcript::TranscriptStats>,
+        transcript_sections: Option<Vec<rhema_transcript::Section>>,
+    ) {
+        let mut state = self.lock();
+        state.usage_stats.transcript = transcript;
+        state.usage_stats.transcript_sections = transcript_sections;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CheckpointState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The checkpoint writer the turn task and the headless runner share:
+/// writes the session atomically with the live accounting stamped in.
+#[derive(Debug, Clone)]
+pub struct CheckpointWriter {
+    path: PathBuf,
+    accounting: CheckpointAccounting,
+    transcript: Option<Arc<Mutex<rhema_transcript::Transcript>>>,
+}
+
+impl CheckpointWriter {
+    /// A writer for `path` reading `accounting`, with the agent's live
+    /// transcript mirror when it has one.
+    pub fn new(
+        path: PathBuf,
+        accounting: CheckpointAccounting,
+        transcript: Option<Arc<Mutex<rhema_transcript::Transcript>>>,
+    ) -> Self {
+        Self {
+            path,
+            accounting,
+            transcript,
+        }
+    }
+
+    /// The path this writer checkpoints into.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The session with the current accounting stamped in, ready for
+    /// the atomic write. The transcript mirror wins over the snapshot
+    /// once it holds measurements; a fresh mirror keeps the carried
+    /// counters a resumed session loaded.
+    pub fn stamp(&self, session: &Session) -> Session {
+        let (cost_usd, mut stats) = self.accounting.snapshot();
+        let mut stamped = session.clone();
+        stamped.cost_usd = cost_usd;
+        if let Some(mirror) = &self.transcript {
+            let transcript = mirror
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let live_stats = transcript.stats();
+            let live_sections = transcript.saved_sections();
+            if live_stats != rhema_transcript::TranscriptStats::default()
+                || stats.transcript.is_none()
+            {
+                stats.transcript = Some(live_stats);
+            }
+            if !live_sections.is_empty() || stats.transcript_sections.is_none() {
+                stats.transcript_sections = (!live_sections.is_empty()).then_some(live_sections);
+            }
+        }
+        stats.write_into(&mut stamped);
+        stamped
+    }
+
+    /// Writes the stamped session through the same atomic store the
+    /// other checkpoints use.
+    pub fn save(&self, session: &Session) -> io::Result<()> {
+        write_session(&self.path, &self.stamp(session))
+    }
+}
+
+/// Folds one engine event's usage into the shared accounting while the
+/// turn task emits it: the next stream-boundary checkpoint then carries
+/// the latest tally and priced step without waiting for the UI thread
+/// to drain its channel.
+pub fn record_event_accounting(
+    accounting: &CheckpointAccounting,
+    pricing: Option<rhema_provider::Pricing>,
+    event: &rhema_core::Event<'_>,
+) {
+    match event {
+        rhema_core::Event::Usage(usage) if usage.input_tokens > 0 || usage.output_tokens > 0 => {
+            accounting.set_last_turn(Some(*usage));
+        }
+        rhema_core::Event::StepEnd { usage, .. } => {
+            let cost = usage.cost_usd.unwrap_or_else(|| {
+                pricing
+                    .map(|pricing| {
+                        pricing.cost(
+                            u64::from(usage.input_tokens),
+                            u64::from(usage.output_tokens),
+                            u64::from(usage.cached_input_tokens),
+                        )
+                    })
+                    .unwrap_or(0.0)
+            });
+            accounting.add_cost(cost);
+            if usage.input_tokens > 0 || usage.output_tokens > 0 {
+                accounting.set_last_turn(Some(*usage));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Milliseconds since the epoch; 0 when the clock sits behind the epoch,
 /// which only muddles ordering, never correctness.
 pub fn now_millis() -> u64 {
@@ -144,6 +342,18 @@ pub fn save_session(
 /// target, so a kill mid-write leaves the previous checkpoint whole.
 pub fn write_session(path: &Path, session: &Session) -> io::Result<()> {
     PathStore::new(path).save(session).map_err(to_io)
+}
+
+/// Writes `session` to `path` keeping the accounting it already
+/// carries, only ensuring an older file without a `usage_stats` blob
+/// gains the object shape. Reconciliation runs before a resumed
+/// session's live counters exist, so this is its write.
+pub fn write_session_keeping_accounting(path: &Path, session: &Session) -> io::Result<()> {
+    let mut stamped = session.clone();
+    if stamped.usage_stats.is_null() {
+        UsageStats::default().write_into(&mut stamped);
+    }
+    write_session(path, &stamped)
 }
 
 /// The saved sessions for `workspace`, newest first. A missing directory

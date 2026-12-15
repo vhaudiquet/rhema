@@ -33,7 +33,6 @@ use rhema_acp::AcpOptions;
 use rhema_config::secrets::SecretStore;
 use rhema_core::{Event as ModelEvent, EventSink, Session};
 use rhema_host_agent::HostAgent;
-use rhema_session_store_file::PathStore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::app::Backend;
@@ -44,7 +43,8 @@ use crate::status::{self, Status, Tracker, first_line};
 use crate::store::{ConfigStore, DiskStore};
 use crate::turn::{
     spawn_chatgpt_revocation, spawn_clipboard_grab, spawn_model_fetch, spawn_session_listing,
-    spawn_session_resume, spawn_turn, spawn_update_check, spawn_update_install, spawn_usage_fetch,
+    spawn_session_resume, spawn_turn_with_accounting, spawn_update_check, spawn_update_install,
+    spawn_usage_fetch,
 };
 use crate::{events::UiEvent, ui};
 
@@ -1287,18 +1287,24 @@ fn dispatch(
             app.begin_turn(cancel, steer, None);
             let checkpoint = app.ensure_checkpoint_target();
             let submission = app.begin_turn_submission(&mut agent, &text);
-            spawn_turn(
+            let accounting = app.turn_accounting(&agent);
+            let pricing = app.current_model_pricing();
+            spawn_turn_with_accounting(
                 agent,
                 crate::turn::Prompt::User {
                     text,
                     images,
                     spans,
                 },
-                checkpoint,
-                submission,
-                cancelled,
-                steered,
-                tx.clone(),
+                crate::turn::TurnOptions {
+                    save: checkpoint,
+                    submission,
+                    cancel: cancelled,
+                    steer: steered,
+                    events: tx.clone(),
+                    accounting,
+                    pricing,
+                },
             );
         }
         Effect::RetryTurn => {
@@ -1313,14 +1319,20 @@ fn dispatch(
             app.begin_turn(cancel, steer, None);
             let checkpoint = app.ensure_checkpoint_target();
             let submission = app.retry_turn_submission(&mut agent);
-            spawn_turn(
+            let accounting = app.turn_accounting(&agent);
+            let pricing = app.current_model_pricing();
+            spawn_turn_with_accounting(
                 agent,
                 crate::turn::Prompt::Retry,
-                checkpoint,
-                submission,
-                cancelled,
-                steered,
-                tx.clone(),
+                crate::turn::TurnOptions {
+                    save: checkpoint,
+                    submission,
+                    cancel: cancelled,
+                    steer: steered,
+                    events: tx.clone(),
+                    accounting,
+                    pricing,
+                },
             );
         }
         Effect::SteerTurn(text) => {
