@@ -131,6 +131,12 @@ The add dialog offers **Mistral API** for a pay-as-you-go or plan API key from `
 
 A stored `mistral-vibe` instance still resolves its own key, and `MISTRAL_VIBE_API_KEY` still serves it, but the app no longer offers the Vibe sign-in.
 
+### OpenCode Go
+
+The add dialog offers **OpenCode Go** for a Go, Go Plus, or Go Teams subscription, and **OpenCode** for pay-as-you-go Console credit. Both store an OpenCode Console key and run on `opencode.ai/inference`: Go on `/go/openai/v1`, Console on `/openai/v1`. The instance keeps the key's route in `base_url`, and each conversation sends a stable `x-opencode-session` id so Go routing and prompt caching stay stable across a conversation.
+
+On the Go route the footer shows the plan's shared allowance from `GET /inference/go/v1/usage`, the share left of each window in the form `5h 70% wk 0% mo 50%` (5-hour, weekly, monthly), refreshed after every turn. The Usage page of `/settings` repeats it. The Console route has no such endpoint and shows no allowance badge.
+
 ### Saved sessions
 
 Every conversation checkpoints to disk as turns stream, through the same store ACP and `--save` use (`rhema-session-store-file`): one bare-JSON `Session` per file, written to a private temp file, fsynced, and renamed over the previous checkpoint. A crash mid-turn leaves the last committed boundary, never a half file. `/resume` lists the workspace's saved sessions from `<cache>/rhema/sessions/<encoded-workspace>/`, newest first, and shows each one's opening prompt, age and size. `ctrl-a` widens the list to every workspace, naming each row's workspace on its metadata line; `ctrl-a` again narrows it back. `--resume <file>` reopens a session by path from the command line. `--resume-or-new <file>` does the same and starts a fresh conversation at that path when nothing is there, which is what the terminal's program-resume record carries (see below): a restore must not turn into an error because the file is gone.

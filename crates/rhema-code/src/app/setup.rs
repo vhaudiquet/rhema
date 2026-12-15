@@ -882,9 +882,10 @@ impl Backend {
     /// The backend's subscription allowance, when its provider reports
     /// one: prepaid credit on OpenRouter and DeepSeek, the seat's
     /// premium requests on Copilot, the Coding Plan's 5-hour and weekly
-    /// windows on Z.ai, the Vibe plan's monthly budget on Mistral.
-    /// `Ok(None)` for the providers with no such endpoint, the footer
-    /// just never shows their badge.
+    /// windows on Z.ai, the Vibe plan's monthly budget on Mistral,
+    /// OpenCode Go's 5-hour, weekly, and monthly windows. `Ok(None)`
+    /// for the providers with no such endpoint, and for OpenCode's
+    /// Console route, the footer just never shows their badge.
     pub async fn subscription_usage(&self) -> Result<Option<Allowance>, String> {
         match self {
             Backend::OpenRouter { api_key, .. } => {
@@ -926,13 +927,25 @@ impl Backend {
             Backend::MistralVibe { api_key, base_url } => {
                 mistral_allowance(api_key, base_url.as_deref(), true).await
             }
+            Backend::OpenCode {
+                api_key, base_url, ..
+            } => {
+                let mut provider = rhema_provider_opencode::OpenCodeProvider::new(api_key.clone());
+                if let Some(base_url) = base_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                {
+                    provider = provider.with_base_url(base_url.to_owned());
+                }
+                provider.allowance().await.map_err(|err| err.to_string())
+            }
             // No allowance endpoint to ask: Google keys, local servers,
             // Anthropic, the generic OpenAI-compatible family.
             Backend::Google { .. }
             | Backend::LlamaCpp { .. }
             | Backend::Anthropic { .. }
             | Backend::OpenAi { .. }
-            | Backend::OpenCode { .. }
             | Backend::ChatGpt { .. } => Ok(None),
         }
     }

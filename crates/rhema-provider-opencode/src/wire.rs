@@ -10,8 +10,13 @@
 //! Prices arrive already normalized per million tokens (the same unit
 //! [`Pricing`] spells), so no conversion happens here. Free rows carry
 //! zeros; the provider filters them for plans that cannot serve them.
+//!
+//! Go's usage endpoint (`GET {root}/v1/usage`) reports the shared
+//! allowance as three meters: `rolling` for the 5-hour limit, `weekly`,
+//! and `monthly`, each a used percentage. This module turns them into
+//! the remaining share the badge shows.
 
-use rhema_provider::{ModelCard, Pricing};
+use rhema_provider::{Allowance, ModelCard, Pricing};
 use serde::Deserialize;
 
 /// One page of `GET {base}/models`.
@@ -157,6 +162,71 @@ pub fn is_free(model: &ModelCard) -> bool {
         .is_some_and(|pricing| pricing.input_per_mtok == 0.0 && pricing.output_per_mtok == 0.0)
 }
 
+// --- Allowance: the Go usage endpoint -> normalized ---
+
+/// One `GET {root}/v1/usage` response. Only the meter block the badge
+/// reads is kept; every field defaults so a shape drift maps to no
+/// allowance, never to a wrong figure.
+#[derive(Debug, Default, Deserialize)]
+pub struct WireUsagePage {
+    /// The meter block; `None` when the body is an error envelope.
+    #[serde(default)]
+    pub usage: Option<WireUsage>,
+}
+
+/// The three meters of Go's shared allowance: the 5-hour rolling
+/// window, the weekly one, and the monthly one.
+#[derive(Debug, Default, Deserialize)]
+pub struct WireUsage {
+    /// The 5-hour window; absent when the plan does not meter it.
+    #[serde(default)]
+    pub rolling: Option<WireMeter>,
+    /// The weekly window, resetting Monday at 00:00 UTC.
+    #[serde(default)]
+    pub weekly: Option<WireMeter>,
+    /// The monthly window, resetting on the billing cycle.
+    #[serde(default)]
+    pub monthly: Option<WireMeter>,
+}
+
+/// One meter: the share of the limit already spent. `status` and
+/// `resetsAt` are ignored: `percent` reaching 100 is the same fact the
+/// status spells, and the badge shows the share left, not the reset.
+#[derive(Debug, Default, Deserialize)]
+pub struct WireMeter {
+    /// The share of the limit used, 0-100.
+    #[serde(default)]
+    pub percent: Option<f64>,
+}
+
+/// Go's plan allowance: what is left of each reported meter, the
+/// 5-hour window first, `"5h 70% wk 0% mo 50%"` for the footer's badge.
+/// The windows share one allowance, so they ride as one amount with a
+/// space between them, the same shape Z.ai's windows take. `None` when
+/// the page carries no meter with a percentage.
+pub fn allowance(page: &WireUsagePage) -> Option<Allowance> {
+    let usage = page.usage.as_ref()?;
+    let mut amount = String::new();
+    for (meter, label) in [
+        (&usage.rolling, "5h"),
+        (&usage.weekly, "wk"),
+        (&usage.monthly, "mo"),
+    ] {
+        let Some(percent) = meter.as_ref().and_then(|meter| meter.percent) else {
+            continue;
+        };
+        let left = (100.0 - percent).clamp(0.0, 100.0);
+        if !amount.is_empty() {
+            amount.push(' ');
+        }
+        amount.push_str(&format!("{label} {left:.0}%"));
+    }
+    (!amount.is_empty()).then_some(Allowance {
+        amount,
+        kind: String::new(),
+    })
+}
+
 impl From<WireModel> for ModelCard {
     fn from(model: WireModel) -> Self {
         let supports_vision = vision_of(&model);
@@ -231,6 +301,56 @@ mod tests {
         }))
         .unwrap();
         assert!(!is_free(&ModelCard::from(unpriced)));
+    }
+
+    #[test]
+    fn the_go_usage_turns_used_percentages_into_left_shares() {
+        let page: WireUsagePage = serde_json::from_value(serde_json::json!({
+            "usage": {
+                "rolling": { "status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00.000Z" },
+                "weekly": { "status": "rate-limited", "percent": 100, "resetsAt": "2026-11-23T00:00:00.000Z" },
+                "monthly": { "status": "ok", "percent": 50, "resetsAt": "2026-12-01T00:00:00.000Z" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            allowance(&page),
+            Some(Allowance {
+                amount: "5h 70% wk 0% mo 50%".to_owned(),
+                kind: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_usage_page_reports_only_the_meters_it_carries() {
+        let partial: WireUsagePage = serde_json::from_value(serde_json::json!({
+            "usage": { "rolling": { "percent": 12.6 } }
+        }))
+        .unwrap();
+        assert_eq!(
+            allowance(&partial).unwrap().amount,
+            "5h 87%",
+            "absent windows stay out, a present one is read"
+        );
+
+        let over: WireUsagePage = serde_json::from_value(serde_json::json!({
+            "usage": { "monthly": { "percent": 140 } }
+        }))
+        .unwrap();
+        assert_eq!(
+            allowance(&over).unwrap().amount,
+            "mo 0%",
+            "an overdrawn window clamps at nothing left"
+        );
+
+        let empty: WireUsagePage = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(allowance(&empty), None);
+        let no_percent: WireUsagePage = serde_json::from_value(serde_json::json!({
+            "usage": { "rolling": { "status": "ok" } }
+        }))
+        .unwrap();
+        assert_eq!(allowance(&no_percent), None);
     }
 
     #[test]

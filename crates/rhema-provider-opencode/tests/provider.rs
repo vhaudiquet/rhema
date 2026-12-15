@@ -275,3 +275,89 @@ async fn a_non_2xx_response_keeps_the_status_and_console_message() {
         other => panic!("expected an api error, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn the_go_usage_endpoint_reads_the_three_meters() {
+    let server = MockServer::start().await;
+    let body = serde_json::json!({
+        "usage": {
+            "rolling": { "status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00.000Z" },
+            "weekly": { "status": "rate-limited", "percent": 100, "resetsAt": "2026-11-23T00:00:00.000Z" },
+            "monthly": { "status": "ok", "percent": 50, "resetsAt": "2026-12-01T00:00:00.000Z" }
+        }
+    });
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/usage"))
+        .and(header("authorization", "Bearer oc_sk_test"))
+        .and(header("user-agent", USER_AGENT))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    let base = format!("{}/inference/go/openai/v1", server.uri());
+    let allowance = OpenCodeProvider::new("oc_sk_test")
+        .with_session_id("ses_test")
+        .with_base_url(base)
+        .allowance()
+        .await
+        .expect("the usage page answers")
+        .expect("Go reports an allowance");
+    assert_eq!(allowance.amount, "5h 70% wk 0% mo 50%");
+    assert_eq!(allowance.kind, "");
+}
+
+#[tokio::test]
+async fn the_console_route_asks_no_usage_endpoint() {
+    let server = MockServer::start().await;
+    let base = format!("{}/inference/openai/v1", server.uri());
+    let allowance = OpenCodeProvider::new("oc_sk_test")
+        .with_base_url(base)
+        .allowance()
+        .await
+        .expect("the Console route reports none");
+    assert_eq!(allowance, None);
+    let received = server.received_requests().await.expect("recorded");
+    assert!(received.is_empty(), "no request goes out for Console");
+}
+
+#[tokio::test]
+async fn a_usage_route_the_key_or_plan_lacks_reads_as_no_badge() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/usage"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "type": "error",
+            "error": {
+                "type": "EntitlementError",
+                "message": "OpenCode Go subscription required."
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let base = format!("{}/inference/go/openai/v1", server.uri());
+    let allowance = OpenCodeProvider::new("k")
+        .with_base_url(base)
+        .allowance()
+        .await
+        .expect("a missing Go plan is no badge, not an error");
+    assert_eq!(allowance, None);
+}
+
+#[tokio::test]
+async fn a_usage_5xx_stays_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/usage"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("upstream down"))
+        .mount(&server)
+        .await;
+
+    let base = format!("{}/inference/go/openai/v1", server.uri());
+    let error = OpenCodeProvider::new("k")
+        .with_base_url(base)
+        .allowance()
+        .await
+        .expect_err("a 5xx does not conclude no allowance");
+    assert!(error.to_string().contains("HTTP 500"), "{error}");
+}

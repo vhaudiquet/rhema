@@ -10,6 +10,11 @@
 //! lists the plan's catalog with context windows, modalities, and the
 //! per-MTok prices Console publishes.
 //!
+//! On the Go route, [`OpenCodeProvider::allowance`] reads
+//! `GET {root}/v1/usage`: the shared 5-hour, weekly, and monthly limits,
+//! what is left of each for the frontend's badge. The Console route has
+//! no such endpoint and reports no allowance.
+//!
 //! Two base URLs matter:
 //! - [`DEFAULT_BASE_URL`]: pay-as-you-go from the Console balance.
 //! - [`GO_BASE_URL`]: the Go, Go Plus, and Go Teams subscription.
@@ -40,13 +45,13 @@ use rhema_core::event::EventSink;
 use rhema_core::output::ModelOutput;
 use rhema_core::provider::{ModelProvider, ProviderError};
 use rhema_core::request::ModelRequest;
-use rhema_provider::{ModelCard, ModelListing};
+use rhema_provider::{Allowance, ModelCard, ModelListing};
 use rhema_provider_openai_compatible::provider::{
     Api, OpenAiCompatibleProvider, network_error as core_network_error,
 };
 use rhema_provider_openai_compatible::wire::WireErrorBody;
 
-use crate::wire::{WireModelsPage, is_free, is_text};
+use crate::wire::{WireModelsPage, WireUsagePage, is_free, is_text};
 
 /// The pay-as-you-go Console base, versioned path included.
 pub const DEFAULT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
@@ -246,6 +251,50 @@ impl OpenCodeProvider {
             .collect())
     }
 
+    /// The Go plan's shared usage limits, what the footer's badge
+    /// shows: `GET {root}/v1/usage` with the same key the completions
+    /// carry. `Ok(None)` on the Console (pay-as-you-go) route, whose
+    /// base names no Go root and serves no such endpoint, so a Console
+    /// login never shows a Go figure. A key the Go route refuses (401,
+    /// 403), or a route the deployment does not serve (404), reads as
+    /// no badge instead of a per-turn error; a 5xx or a malformed body
+    /// stays an error.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ProviderError::Network`]/[`ProviderError::Timeout`]
+    /// when the transport fails, and [`ProviderError::Api`] on a 5xx
+    /// answer or a malformed usage page.
+    pub async fn allowance(&self) -> Result<Option<Allowance>, ProviderError> {
+        let Some(url) = go_usage_url(&self.base_url) else {
+            return Ok(None);
+        };
+        let response = self
+            .http
+            .get(url)
+            .headers(self.headers())
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(network_error)?;
+        let status = response.status();
+        if !status.is_success() {
+            // The routes the badge never concludes anything from: a
+            // rejected key, a workspace without Go, or a route the
+            // deployment does not serve. Other failures stay errors.
+            if matches!(status.as_u16(), 401 | 403 | 404) {
+                return Ok(None);
+            }
+            let text = response.text().await.unwrap_or_default();
+            return Err(api_error(status, &text));
+        }
+        let page: WireUsagePage = response.json().await.map_err(|err| ProviderError::Api {
+            message: format!("malformed usage response: {err}"),
+            status: None,
+        })?;
+        Ok(crate::wire::allowance(&page))
+    }
+
     /// The headers every request carries: the bearer key when one is
     /// configured, the conversation id, and the client name.
     fn headers(&self) -> reqwest::header::HeaderMap {
@@ -264,6 +313,16 @@ impl OpenCodeProvider {
         }
         headers
     }
+}
+
+/// The Go usage endpoint under a completion base: the base ends in
+/// `/openai/v1`, and the usage route hangs off the Go root above it
+/// (`{root}/v1/usage`). `None` for the Console route, which serves no
+/// Go limits.
+fn go_usage_url(base_url: &str) -> Option<String> {
+    let root = base_url.trim_end_matches('/').strip_suffix("/openai/v1")?;
+    root.contains("/inference/go")
+        .then(|| format!("{root}/v1/usage"))
 }
 
 /// A header value from the adapter's own constants, or a session id
@@ -459,5 +518,22 @@ mod tests {
     #[test]
     fn go_starts_at_the_go_base() {
         assert_eq!(OpenCodeProvider::go("k").base_url, GO_BASE_URL);
+    }
+
+    #[test]
+    fn only_the_go_route_has_a_usage_url() {
+        assert_eq!(
+            go_usage_url(GO_BASE_URL).as_deref(),
+            Some("https://opencode.ai/inference/go/v1/usage")
+        );
+        assert_eq!(
+            go_usage_url(&format!("{GO_BASE_URL}/")).as_deref(),
+            Some("https://opencode.ai/inference/go/v1/usage")
+        );
+        assert_eq!(go_usage_url(DEFAULT_BASE_URL), None);
+        assert_eq!(
+            go_usage_url("https://example.test/inference/openai/v1"),
+            None
+        );
     }
 }
