@@ -18,6 +18,10 @@
 //! The image cap rides the same view: past `max_view_images` the
 //! oldest images, tail included, become notes naming their message's
 //! zoom id. The text stays whole and the cut never moves for a count.
+//!
+//! A hard request ceiling backs the soft budget: `min(1 MB, input
+//! token limit * 3)` covers the whole rendered request, tail included,
+//! and a mid-turn flush keeps the last user message verbatim.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,13 +41,42 @@ use crate::tree::Range;
 /// one worker provider from seeing a stampede.
 const WORKER_CONCURRENCY: usize = 4;
 
+/// The absolute byte ceiling one rendered request may reach, even when
+/// the model's context window is unknown. It is the backstop behind the
+/// soft [`TranscriptSettings::max_view_bytes`] budget: a runaway turn
+/// that never sees another user message still stops here.
+pub const HARD_REQUEST_BYTES: usize = 1_000_000;
+
+/// The conservative bytes-per-token ratio the hard ceiling prices a
+/// known model window at. The code's own token estimate is four bytes
+/// per token; three leaves room for the system prompt, tool
+/// definitions, output tokens, and tokenizer error.
+const HARD_REQUEST_BYTES_PER_TOKEN: u64 = 3;
+
+/// The fixed opening text of the compaction block. Kept beside its
+/// footer so the planner can price a rendered block without building
+/// the whole string on every step.
+const BLOCK_HEADER: &str = "<transcript>\n\
+             The blocks below cover this conversation's older messages,\n\
+             oldest first. Each block is headed `id+n|`: the n messages\n\
+             from index id on, condensed. zoom(id, n) returns those n\n\
+             messages whole; long output is cut and the note names the\n\
+             `at` to resume at. The messages after the blocks are\n\
+             recent; they are whole. Images past this request's limit\n\
+             are replaced by a note naming their zoom id.\n\n";
+
+/// The block's closing tag.
+const BLOCK_FOOTER: &str = "</transcript>";
+
 /// The view's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TranscriptSettings {
-    /// The byte budget a request's messages aim for. The transcript
-    /// engages only past it, below, requests pass through
+    /// The soft byte budget a request's messages aim for. The
+    /// transcript engages only past it, below, requests pass through
     /// byte-identical, and the current turn may exceed it: the tail is
-    /// never cut.
+    /// never cut by this budget. The hard request ceiling below can
+    /// cut the tail when the model window would otherwise reject the
+    /// request.
     pub max_view_bytes: usize,
     /// The bytes one section's messages aim for: the summarizer
     /// worker's input bound, and the granularity compaction works at.
@@ -65,8 +98,32 @@ pub struct TranscriptSettings {
     /// count, so the cap is its own bound. Past it, [`Transcript::render`]
     /// drops the oldest images and leaves a note naming the message's
     /// zoom id; the text stays whole and the cut never moves for images.
-    /// The tail's text keeps its exception, its images do not.
+    /// The tail's text keeps its soft-budget exception, its images do
+    /// not.
     pub max_view_images: usize,
+    /// The model's advertised input token limit, when the catalog
+    /// knows it. `None` leaves the hard ceiling at the absolute
+    /// [`HARD_REQUEST_BYTES`] backstop; `Some(limit)` prices it at
+    /// `min(HARD_REQUEST_BYTES, (limit - output reserve) * 3)`.
+    pub input_token_limit: Option<u64>,
+}
+
+impl TranscriptSettings {
+    /// The hard byte ceiling for one rendered request: `None` keeps
+    /// the absolute backstop, and a known input limit prices the window
+    /// at [`HARD_REQUEST_BYTES_PER_TOKEN`] bytes per token after any
+    /// output reserve the request sets. The result never exceeds
+    /// [`HARD_REQUEST_BYTES`].
+    pub fn hard_request_bytes(&self, max_tokens: Option<u32>) -> usize {
+        let cap = HARD_REQUEST_BYTES as u64;
+        let bytes = match self.input_token_limit {
+            Some(limit) => limit
+                .saturating_sub(u64::from(max_tokens.unwrap_or(0)))
+                .saturating_mul(HARD_REQUEST_BYTES_PER_TOKEN),
+            None => cap,
+        };
+        bytes.min(cap) as usize
+    }
 }
 
 impl Default for TranscriptSettings {
@@ -83,6 +140,7 @@ impl Default for TranscriptSettings {
             // Generous against the strictest vision adapters, tight
             // against the per-request rejection thresholds.
             max_view_images: 10,
+            input_token_limit: None,
         }
     }
 }
@@ -243,17 +301,21 @@ pub struct TranscriptStats {
     pub usage: UsageBreakdown,
 }
 
-/// Drops the oldest `drop` images from a rendered view, indexing the
-/// notes by `first_id`, the log id of `messages[0]`. The pixels stay in
-/// the log; the note names the `zoom` call that brings them back.
-/// Returns the number dropped.
-fn drop_view_images(messages: &mut [Message], first_id: usize, drop: usize) -> usize {
+/// Drops the oldest `drop` images from a rendered view. Each message's
+/// parallel `ids` entry carries its log id, or `None` for a synthetic
+/// block; the note names that id so `zoom` brings the pixels back from
+/// the log. Returns the number dropped.
+fn drop_view_images(messages: &mut [Message], ids: &[Option<usize>], drop: usize) -> usize {
     let mut left = drop;
-    for (offset, message) in messages.iter_mut().enumerate() {
+    for (message, id) in messages.iter_mut().zip(ids) {
         if left == 0 {
             break;
         }
-        let id = first_id + offset;
+        // A synthetic block carries no images; only whole log messages
+        // answer to the cap.
+        let Some(id) = *id else {
+            continue;
+        };
         // A message carries either bare image parts (a user's paste) or
         // a tool result's images, not both; count the bare ones so the
         // first dropped image can write one note for the group.
@@ -310,6 +372,21 @@ fn drop_view_images(messages: &mut [Message], first_id: usize, drop: usize) -> u
 fn image_drop_note(count: usize, id: usize) -> String {
     let noun = if count == 1 { "image" } else { "images" };
     format!("[{count} {noun} dropped to fit this request; zoom({id}, 1) to reopen]")
+}
+
+/// The wire bytes one tool definition costs the request, the same
+/// account the usage shares use.
+fn tool_spec_bytes(spec: &ToolSpec) -> usize {
+    spec.name.len() + spec.description.len() + spec.parameters.to_string().len()
+}
+
+/// The bytes of one whole rendered request: the system prompt, the
+/// tool definitions, and every message the transcript sends. The hard
+/// ceiling is enforced on this figure, after the view has been built.
+pub fn request_bytes(system: Option<&str>, tools: &[ToolSpec], messages: &[Message]) -> usize {
+    system.map_or(0, str::len)
+        + tools.iter().map(tool_spec_bytes).sum::<usize>()
+        + messages.iter().map(summary::message_bytes).sum::<usize>()
 }
 
 impl TranscriptStats {
@@ -849,8 +926,7 @@ impl Transcript {
         // The tool definitions ride the request's tools array; they
         // are input every step, and they share the calls' row.
         for spec in tools {
-            shares.tool_defs +=
-                spec.name.len() + spec.description.len() + spec.parameters.to_string().len();
+            shares.tool_defs += tool_spec_bytes(spec);
         }
         for message in messages {
             for content in &message.content {
@@ -956,24 +1032,50 @@ impl Transcript {
         true
     }
 
-    /// The flush planner: decides whether the budget is breached, and
-    /// if so moves the cut and commits the new sections, extractive
-    /// stand-ins first, returning the summaries a [`Summarizer`]
-    /// should upgrade. Between flushes this touches nothing: the block
-    /// is append-only by construction.
+    /// The hard byte ceiling for one rendered request, priced from
+    /// [`TranscriptSettings::input_token_limit`] when known.
+    pub fn hard_request_bytes(&self, max_tokens: Option<u32>) -> usize {
+        self.settings.hard_request_bytes(max_tokens)
+    }
+
+    /// The model's advertised input token limit, when the catalog
+    /// supplied one.
+    pub fn input_token_limit(&self) -> Option<u64> {
+        self.settings.input_token_limit
+    }
+
+    /// The flush planner: decides whether the soft budget or the hard
+    /// request ceiling is breached, and if so moves the cut and commits
+    /// the new sections, extractive stand-ins first, returning the
+    /// summaries a [`Summarizer`] should upgrade. Between flushes this
+    /// touches nothing: the block is append-only by construction.
     ///
     /// Called under the mirror's lock with `observe` already applied;
-    /// never blocks and never calls a model.
+    /// never blocks and never calls a model. The decorator's form,
+    /// [`Self::plan_flush_for`], also subtracts the request's system
+    /// prompt and tool definitions from the hard ceiling.
     pub fn plan_flush(&mut self) -> Vec<PendingSummary> {
+        self.plan_flush_for(0, None)
+    }
+
+    /// [`Self::plan_flush`] with the bytes outside the transcript's
+    /// message list and the request's output reserve included in the
+    /// hard ceiling.
+    pub fn plan_flush_for(
+        &mut self,
+        overhead_bytes: usize,
+        max_tokens: Option<u32>,
+    ) -> Vec<PendingSummary> {
         self.sync_sizes();
         let len = self.log.len();
         let tail_start = self.tail_index();
+        let initial_cut = self.cut;
 
-        // The byte budget's say: where the budget breaches, the cut
-        // overshoots to half the allowance, so flushes, the only
+        // The soft byte budget's say: where the budget breaches, the
+        // cut overshoots to half the allowance, so flushes, the only
         // prefix breaks, stay far apart. Below the budget it says
         // nothing. The walk stops at the cut, the block never
-        // un-commits.
+        // un-commits. The tail stays whole under this budget.
         let mut byte_target = self.cut;
         if self.total_bytes > self.settings.max_view_bytes {
             let tail_bytes = self.bytes(tail_start, len);
@@ -1004,17 +1106,74 @@ impl Transcript {
             }
         }
 
+        // The hard request ceiling's say: the tail is not exempt once
+        // the whole rendered request would pass the model's window.
+        // Leave a recent suffix of at most half the ceiling, then
+        // verify the actual rendered size because section digests and
+        // pinned skill bodies grow the block too.
+        let hard_limit = self
+            .settings
+            .hard_request_bytes(max_tokens)
+            .saturating_sub(overhead_bytes);
+        let hard_breached = self.rendered_message_bytes() > hard_limit;
+        let mut target = byte_target;
+        if hard_breached {
+            let suffix_allowance = hard_limit / 2;
+            let mut c_new = len;
+            let mut suffix = 0usize;
+            while c_new > self.cut {
+                let cost = self.sizes[c_new - 1];
+                if suffix + cost > suffix_allowance {
+                    break;
+                }
+                suffix += cost;
+                c_new -= 1;
+            }
+            if c_new == self.cut && self.cut < len {
+                c_new = len;
+            }
+            target = target.max(c_new);
+        }
+
         // Only bytes move the cut. The image cap is render's: it
         // drops the oldest images from the view, tail included, and
         // never sends the turn's working text into a digest.
-        let mut c_new = byte_target;
+        let mut c_new = target;
         let mut pending = Vec::new();
         if c_new > self.cut {
-            while c_new < tail_start && self.log[c_new].role == Role::Tool {
+            while c_new < len && self.log[c_new].role == Role::Tool {
                 c_new += 1;
             }
-            pending = self.extend_sections(self.cut, c_new);
+            pending.extend(self.extend_to(c_new));
             self.cut = c_new;
+        }
+
+        // The estimate above prices the block's section text, but a
+        // new section's digest or a pinned body can still push the
+        // rendered request past the ceiling. Move the cut forward by
+        // at least the overshoot until the actual view fits, or the
+        // band is empty and only the block remains.
+        if hard_breached {
+            while self.rendered_message_bytes() > hard_limit && self.cut < len {
+                let excess = self
+                    .rendered_message_bytes()
+                    .saturating_sub(hard_limit)
+                    .max(1);
+                let mut next = self.cut;
+                let mut removed = 0usize;
+                while next < len && removed < excess {
+                    removed += self.sizes[next];
+                    next += 1;
+                }
+                while next < len && self.log[next].role == Role::Tool {
+                    next += 1;
+                }
+                pending.extend(self.extend_to(next));
+                self.cut = next;
+            }
+        }
+
+        if self.cut > initial_cut {
             self.stats.flushes += 1;
             pending.extend(self.consolidate());
         }
@@ -1049,7 +1208,11 @@ impl Transcript {
         self.stats.log_content = self.content;
         let len = self.log.len();
         let tail_start = self.tail_index();
-        let whole_images: usize = self.images[self.cut..].iter().sum();
+        let split = self.active_user_section();
+        let whole_images: usize = match split {
+            Some((_, user)) => self.images[user] + self.images[self.cut..].iter().sum::<usize>(),
+            None => self.images[self.cut..].iter().sum(),
+        };
         self.stats.view_images = whole_images;
         let drop = whole_images.saturating_sub(self.settings.max_view_images);
         if self.cut == 0 && drop == 0 {
@@ -1057,30 +1220,59 @@ impl Transcript {
             self.stats.pass_through += 1;
             return None;
         }
+        let user_bytes = split.map_or(0, |(_, user)| self.sizes[user]);
+        let user_tokens = split.map_or(0, |(_, user)| self.tokens[user]);
         self.stats.log_messages = len;
         self.stats.sectioned_messages = self.cut;
         self.stats.sections = self.sections.len();
-        self.stats.block_bytes = self.block_bytes();
+        self.stats.block_bytes = match split {
+            Some((index, _)) => self
+                .sections
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, section)| section.view_bytes())
+                .sum(),
+            None => self.block_bytes(),
+        };
         self.stats.block_tokens = summary::text_tokens(self.stats.block_bytes);
-        self.stats.band_bytes = self.bytes(self.cut, len);
-        self.stats.band_tokens = self.tokens_between(self.cut, len);
-        self.stats.tail_bytes = self.bytes(tail_start, len);
-        self.stats.tail_tokens = self.tokens_between(tail_start, len);
+        self.stats.band_bytes = self.bytes(self.cut, len) + user_bytes;
+        self.stats.band_tokens = self.tokens_between(self.cut, len) + user_tokens;
+        self.stats.tail_bytes = self.bytes(tail_start, len) + user_bytes;
+        self.stats.tail_tokens = self.tokens_between(tail_start, len) + user_tokens;
         self.stats.viewed += 1;
 
-        let mut out = Vec::with_capacity(len - self.cut + usize::from(self.cut > 0));
-        if self.cut > 0 {
+        let mut out = Vec::with_capacity(len - self.cut + 2);
+        let mut ids: Vec<Option<usize>> = Vec::with_capacity(len - self.cut + 2);
+        if let Some((index, user)) = split {
+            // Keep the last user message verbatim between the two
+            // halves of the block: the section that stood in for it is
+            // skipped, so the instruction carries no digest.
+            if index > 0 {
+                out.push(Message::text(
+                    Role::User,
+                    self.block_text_for(&self.sections[..index]),
+                ));
+                ids.push(None);
+            }
+            out.push(self.log[user].clone());
+            ids.push(Some(user));
+            if index + 1 < self.sections.len() {
+                out.push(Message::text(
+                    Role::User,
+                    self.block_text_for(&self.sections[index + 1..]),
+                ));
+                ids.push(None);
+            }
+        } else if self.cut > 0 {
             out.push(Message::text(Role::User, self.block_text()));
+            ids.push(None);
         }
-        out.extend(self.log[self.cut..].iter().cloned());
-        // The block carries no images, so the notes' ids start at the
-        // cut: the band and tail are the log from there on.
-        let dropped = if self.cut == 0 {
-            drop_view_images(&mut out, 0, drop)
-        } else {
-            let (_, rest) = out.split_at_mut(1);
-            drop_view_images(rest, self.cut, drop)
-        };
+        for id in self.cut..len {
+            out.push(self.log[id].clone());
+            ids.push(Some(id));
+        }
+        let dropped = drop_view_images(&mut out, &ids, drop);
         debug_assert_eq!(dropped, drop, "the image cache and the log disagree");
         self.stats.view_images = whole_images.saturating_sub(dropped);
         self.stats.dropped_images = dropped as u64;
@@ -1090,24 +1282,88 @@ impl Transcript {
     /// The compaction block's text: the header, every section, the
     /// closing tag. Only a view with sections carries it.
     fn block_text(&self) -> String {
-        let mut text = String::from(
-            "<transcript>\n\
-             The blocks below cover this conversation's older messages,\n\
-             oldest first. Each block is headed `id+n|`: the n messages\n\
-             from index id on, condensed. zoom(id, n) returns those n\n\
-             messages whole; long output is cut and the note names the\n\
-             `at` to resume at. The messages after the blocks are\n\
-             recent; they are whole. Images past this request's limit\n\
-             are replaced by a note naming their zoom id.\n\n",
-        );
-        for section in &self.sections {
+        self.block_text_for(&self.sections)
+    }
+
+    /// One block's text over `sections`, with the shared header and
+    /// closing tag. A split around the verbatim last user message
+    /// emits two blocks with the same framing.
+    fn block_text_for(&self, sections: &[Section]) -> String {
+        let mut text = String::from(BLOCK_HEADER);
+        for section in sections {
             text.push_str(&format!(
                 "{}+{}|\n{}\n\n",
                 section.range.id, section.range.n, section.text
             ));
         }
-        text.push_str("</transcript>");
+        text.push_str(BLOCK_FOOTER);
         text
+    }
+
+    /// The rendered bytes of one block over `sections`, without
+    /// building the string.
+    fn block_text_len(&self, sections: &[Section]) -> usize {
+        BLOCK_HEADER.len()
+            + BLOCK_FOOTER.len()
+            + sections
+                .iter()
+                .map(|section| {
+                    section.range.id.to_string().len()
+                        + section.range.n.to_string().len()
+                        + 5
+                        + section.text.len()
+                })
+                .sum::<usize>()
+    }
+
+    /// The bytes render would send for the messages, the block text
+    /// included. Used by the hard-ceiling planner before committing a
+    /// cut; image notes are not priced, so the estimate is conservative
+    /// by at most the drop notes' length.
+    fn rendered_message_bytes(&self) -> usize {
+        let len = self.log.len();
+        match self.active_user_section() {
+            Some((index, user)) => {
+                let mut bytes = self.sizes[user];
+                if index > 0 {
+                    bytes += self.block_text_len(&self.sections[..index]);
+                }
+                if index + 1 < self.sections.len() {
+                    bytes += self.block_text_len(&self.sections[index + 1..]);
+                }
+                bytes + self.bytes(self.cut, len)
+            }
+            None => {
+                let block = if self.cut > 0 {
+                    self.block_text_len(&self.sections)
+                } else {
+                    0
+                };
+                block + self.bytes(self.cut, len)
+            }
+        }
+    }
+
+    /// The last user message's index in the log, if any.
+    fn last_user_index(&self) -> Option<usize> {
+        self.log
+            .iter()
+            .rposition(|message| message.role == Role::User)
+    }
+
+    /// When the cut has passed the last user message, its own
+    /// one-message section in `sections`: the render split that puts
+    /// the original message back verbatim between the two block halves.
+    fn active_user_section(&self) -> Option<(usize, usize)> {
+        let user = self.last_user_index()?;
+        if self.cut <= user {
+            return None;
+        }
+        let range = Range { id: user, n: 1 };
+        self.sections
+            .iter()
+            .position(|section| section.range == range)
+            .map(|index| (index, user))
     }
 
     /// The last user message's index, clamped to the cut: the tail is
@@ -1115,11 +1371,7 @@ impl Transcript {
     /// assistant-only history, and everything from the cut on is the
     /// tail.
     fn tail_index(&self) -> usize {
-        let user = self
-            .log
-            .iter()
-            .rposition(|message| message.role == Role::User)
-            .unwrap_or(self.log.len());
+        let user = self.last_user_index().unwrap_or(self.log.len());
         user.max(self.cut)
     }
 
@@ -1161,6 +1413,28 @@ impl Transcript {
                 add_message_content(&mut self.content, message);
             }
         }
+    }
+
+    /// Extends the block from `self.cut` through `end`, splitting at
+    /// the last user message when the cut crosses it. The one-message
+    /// user section is what lets `render` put the original instruction
+    /// back verbatim between the two block halves. Returns one pending
+    /// summary per new section.
+    fn extend_to(&mut self, end: usize) -> Vec<PendingSummary> {
+        let start = self.cut;
+        if end <= start {
+            return Vec::new();
+        }
+        if let Some(user) = self.last_user_index()
+            && start <= user
+            && user < end
+        {
+            let mut pending = self.extend_sections(start, user);
+            pending.extend(self.extend_sections(user, user + 1));
+            pending.extend(self.extend_sections(user + 1, end));
+            return pending;
+        }
+        self.extend_sections(start, end)
     }
 
     /// Sections `[start, end)` into the block: chunks at message
@@ -1263,9 +1537,19 @@ impl Transcript {
     fn consolidate(&mut self) -> Vec<PendingSummary> {
         let mut pending = Vec::new();
         while self.sections.len() >= 2 && self.block_bytes() > self.settings.max_block_bytes {
+            // Never merge the live last-user section: render splits
+            // the block around its exact range to put the original
+            // instruction back verbatim. A later user message moves
+            // the split, and the section is ordinary again.
+            let protected = self.active_user_section().map(|(index, _)| index);
+            let Some(index) = (0..self.sections.len() - 1)
+                .find(|index| Some(*index) != protected && Some(index + 1) != protected)
+            else {
+                break;
+            };
             let range = Range {
-                id: self.sections[0].range.id,
-                n: self.sections[0].range.n + self.sections[1].range.n,
+                id: self.sections[index].range.id,
+                n: self.sections[index].range.n + self.sections[index + 1].range.n,
             };
             let messages = match range
                 .id
@@ -1284,7 +1568,7 @@ impl Transcript {
             // the digest so the block never loses a skill's text. The
             // model fill re-appends them again at commit.
             let mut pinned: Vec<String> = Vec::new();
-            for old in [&self.sections[0], &self.sections[1]] {
+            for old in [&self.sections[index], &self.sections[index + 1]] {
                 for name in &old.pinned {
                     if pinned.contains(name) {
                         continue;
@@ -1303,9 +1587,9 @@ impl Transcript {
                     }
                 }
             }
-            self.sections.drain(..2);
+            self.sections.drain(index..index + 2);
             self.sections.insert(
-                0,
+                index,
                 Section {
                     range,
                     text,
@@ -1313,17 +1597,30 @@ impl Transcript {
                     pinned,
                 },
             );
-            // The union is the block's first section: nothing sits
-            // before it to resolve references against. An earlier
-            // merge's handoff is superseded, its section gone, so the
-            // fill keeps only the last union instead of one snapshot
-            // per step of the walk.
-            pending.clear();
+            // A union has no immediately preceding section to resolve
+            // references against when it sits first; a merge deeper
+            // in the block keeps the section before it. The newest
+            // union's handoff supersedes earlier ones for sections
+            // already gone.
+            let context = if index == 0 {
+                None
+            } else {
+                self.sections[index - 1].text.clone().into()
+            };
+            pending.retain_mut(|summary| {
+                if summary.section == index || summary.section == index + 1 {
+                    return false;
+                }
+                if summary.section > index + 1 {
+                    summary.section -= 1;
+                }
+                true
+            });
             pending.push(PendingSummary {
-                section: 0,
+                section: index,
                 range,
                 messages: compact::summary_messages(messages),
-                context: None,
+                context,
             });
             self.stats.consolidations += 1;
         }
@@ -1386,16 +1683,45 @@ impl ModelProvider for TranscriptView {
         mut req: rhema_core::ModelRequest,
         sink: &mut dyn EventSink,
     ) -> Result<ModelOutput, ProviderError> {
-        // Plan under the lock: move the cut, commit stand-ins. Never
-        // a model call, never an await here.
-        let pending = {
+        let overhead = req.system.as_deref().map_or(0, str::len)
+            + req.tools.iter().map(tool_spec_bytes).sum::<usize>();
+        let max_tokens = req.params.max_tokens;
+        // Plan and render under one lock: move the cut, commit
+        // stand-ins, build the view. Never a model call, never an
+        // await here.
+        let (pending, view, hard_limit) = {
             let mut transcript = self
                 .transcript
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             transcript.observe(&req.messages);
-            transcript.plan_flush()
+            let pending = transcript.plan_flush_for(overhead, max_tokens);
+            let view = transcript.render();
+            let hard_limit = transcript.hard_request_bytes(max_tokens);
+            (pending, view, hard_limit)
         };
+        if let Some(messages) = view {
+            req.messages = messages;
+        }
+        // The ceiling covers the whole rendered request, not only the
+        // messages: compaction can shrink messages but never the
+        // system prompt or tool definitions.
+        let sent_bytes = request_bytes(req.system.as_deref(), &req.tools, &req.messages);
+        if sent_bytes > hard_limit {
+            let message_bytes = sent_bytes.saturating_sub(overhead);
+            let detail = if overhead >= hard_limit {
+                format!(
+                    "the system prompt and tool definitions alone use {overhead} bytes, leaving no room for messages"
+                )
+            } else {
+                format!(
+                    "{overhead} bytes are the system prompt and tool definitions and {message_bytes} bytes are messages"
+                )
+            };
+            return Err(ProviderError::InvalidRequest(format!(
+                "request is {sent_bytes} bytes against the transcript hard ceiling of {hard_limit} bytes ({detail}); reduce them or use a model with a larger context window"
+            )));
+        }
         // The fill runs after this request, outside it and outside the
         // lock: the request goes out now with the extractive
         // stand-ins, and the upgrades commit under the mirror's lock
@@ -1405,16 +1731,6 @@ impl ModelProvider for TranscriptView {
             && !pending.is_empty()
         {
             Self::spawn_worker_fill(Arc::clone(worker), Arc::clone(&self.transcript), pending);
-        }
-        let view = {
-            let mut transcript = self
-                .transcript
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            transcript.render()
-        };
-        if let Some(messages) = view {
-            req.messages = messages;
         }
         {
             let mut transcript = self

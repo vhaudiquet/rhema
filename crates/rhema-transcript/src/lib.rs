@@ -30,8 +30,8 @@ pub mod zoom;
 
 pub use compact::{ModelSummarizer, PendingSummary, Section, SectionOrigin, Summarizer};
 pub use view::{
-    LogContent, SkillText, Transcript, TranscriptSettings, TranscriptStats, TranscriptView,
-    UsageBreakdown, WorkerOutcome,
+    HARD_REQUEST_BYTES, LogContent, SkillText, Transcript, TranscriptSettings, TranscriptStats,
+    TranscriptView, UsageBreakdown, WorkerOutcome, request_bytes,
 };
 pub use zoom::{ZOOM_MAX_BYTES, Zoom};
 

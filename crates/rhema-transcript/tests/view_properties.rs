@@ -87,6 +87,7 @@ fn settings() -> TranscriptSettings {
         // The image cap is render's now; these generated messages
         // carry no images, so it stays inert here.
         max_view_images: 2,
+        input_token_limit: None,
     }
 }
 

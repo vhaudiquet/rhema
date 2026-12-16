@@ -402,6 +402,7 @@ impl App {
         // the mask now, not at the next rebuild.
         self.sync_vision_verdict();
         self.sync_thinking_verdict();
+        self.sync_transcript_limit();
         Ok(adopted)
     }
 
@@ -659,6 +660,7 @@ impl App {
                 // masks or unmasks to match it.
                 self.sync_vision_verdict();
                 self.sync_thinking_verdict();
+                self.sync_transcript_limit();
                 // The failure lists outlive the screen: a bootstrap fetch
                 // usually lands on the chat, and the picker opened later
                 // still has to say which providers are unavailable.
@@ -1089,6 +1091,40 @@ impl App {
         }
     }
 
+    /// A catalog landed: when the running model's known context window
+    /// changes the transcript's hard request ceiling, rebuild the live
+    /// agent so the ceiling follows the card. A model whose window
+    /// still leaves the absolute backstop unchanged does not rebuild.
+    pub(crate) fn sync_transcript_limit(&mut self) {
+        if self.options.no_transcript {
+            return;
+        }
+        let Some(window) = self.current_context_window() else {
+            return;
+        };
+        let wanted = rhema_transcript::TranscriptSettings {
+            input_token_limit: Some(window),
+            ..Default::default()
+        }
+        .hard_request_bytes(None);
+        if self
+            .agent
+            .as_ref()
+            .and_then(HostAgent::transcript_hard_request_bytes)
+            == Some(wanted)
+        {
+            return;
+        }
+        if self.agent.is_none() && !self.turn.running {
+            // Nothing built to update, and no build in flight to
+            // defer: the next agent reads the card itself.
+            return;
+        }
+        if let Err(error) = self.rebuild_live_agent(false) {
+            self.push_notice(&error);
+        }
+    }
+
     /// Builds an agent over `session` with the current model and flags.
     /// The wire's registry handle rides beside the agent: a rebuilt
     /// agent carries a fresh registry, and the UI must read that one.
@@ -1126,6 +1162,13 @@ impl App {
             &self.jobs_tag,
         );
         agent_config.supports_vision = supports_vision;
+        // The same card sizes the transcript's hard request ceiling:
+        // a known input token limit prices the window at three bytes
+        // per token after any output reserve, under the absolute
+        // backstop.
+        if let Some(settings) = agent_config.transcript.as_mut() {
+            settings.input_token_limit = self.current_context_window();
+        }
         // The same card clamps the reasoning effort at request time: a
         // level the model does not advertise moves to the nearest it
         // does, so the wire never asks for one the provider may reject.

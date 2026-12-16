@@ -5,9 +5,9 @@
 > **Framework grounding:** SPEC.md §4 (the engine clones `session.history`
 > into every request), §6 (the Session is the durable record; the driver
 > may checkpoint it at any step boundary).
-> **One-line promise:** every request stays inside a byte budget at any
-> session length, without deleting a message from the durable log and
-> without a single model call.
+> **One-line promise:** every request stays inside a hard byte ceiling
+> at any session length, without deleting a message from the durable
+> log and without a single model call.
 
 ---
 
@@ -93,12 +93,12 @@ Given the log `[0, N)`, the budget `B` (bytes of UTF-8 counted over text
 blocks, tool-call arguments, and tool-result content):
 
 1. **The tail.** Let `u` be the index of the last `User` message. The
-   messages `[u, N)` go in whole, the image cap aside. The model must
-   see its instructions, and a turn mid-flight holds the file contents
-   and errors it is working from. The tail's text is never bounded: a single turn larger
-   than `B` sends oversized, because the alternative is sending a
-   request the turn cannot continue from. Its images answer to the
-   image cap below, the one bound that reaches the tail.
+   messages `[u, N)` go in whole under the soft budget, the image cap
+   aside. The model must see its instructions, and a turn mid-flight
+   holds the file contents and errors it is working from. The soft
+   budget leaves the tail unbounded; the hard request ceiling (§3b)
+   wins when one turn grows past the model's window. Its images answer
+   to the image cap below.
 2. **The recent past.** Walk `i = u - 1` downward. While message `i`
    fits in the remaining budget, it goes whole. The first message that
    does not fit ends the whole band.
@@ -134,9 +134,10 @@ Sectioned images do not vanish either: the digest counts them
 counts what the last request carried, `dropped_images` what it
 dropped.
 
-**Engagement.** Below `B` total request bytes and under the image
-cap, the view is the log, byte-identical: the decorator is a
-pass-through and small sessions cannot tell the feature exists.
+**Engagement.** Below `B` total request bytes, below the hard request
+ceiling, and under the image cap, the view is the log, byte-identical:
+the decorator is a pass-through and small sessions cannot tell the
+feature exists.
 `zoom` is advertised whenever the transcript is enabled, below the
 threshold too, it reads the log, which exists regardless.
 
@@ -144,8 +145,9 @@ threshold too, it reads the log, which exists regardless.
 two requests that differ only by appended messages the view's text
 differs only at its end, with one exception: the image cap can replace
 an older image with a note when a new one pushes the count past its
-bound. The cut moves only at flushes (§3a), never per step; the block
-sits left of every per-step change and is append-only between flushes.
+bound. The cut moves only at flushes (§3a, §3b), never per step; the
+block sits left of every per-step change and is append-only between
+flushes.
 The prefix a prompt cache holds stays valid across the whole stretch
 between flushes, as long as the vendor's own TTL does.
 
@@ -253,6 +255,51 @@ into the fresh mirror (`HostAgent::carry_transcript_stats`,
 across resumes; /clear zeroes them. A session saved before the blob
 existed resumes with none.
 
+## 3b. The hard request ceiling
+
+The soft budget (`max_view_bytes`, default 256 000) never cuts the
+tail. A single agentic turn can append assistant and tool messages for
+minutes without producing another `User` message, so the tail anchor
+never moves and the request grows past the model's context window. The
+hard request ceiling is the backstop that wins over the tail rule.
+
+**The number.** `HARD_REQUEST_BYTES` is 1 000 000 bytes. When the
+model's catalog card is known, the ceiling is
+`min(1_000_000, (input_token_limit - output_reserve) * 3)`. Three
+bytes per token is deliberately tighter than the code's own estimate
+of four: the gap pays for the system prompt, tool definitions, output
+tokens, and tokenizer error. `output_reserve` is the request's
+`max_tokens` when set, zero otherwise. An unknown model window keeps
+the 1 MB backstop.
+
+**The whole request.** The ceiling covers the system prompt, every
+tool definition, and the rendered messages after compaction.
+`TranscriptView::complete` subtracts the system and tool bytes before
+planning, then measures the whole rendered request again before
+sending. Compaction cannot shrink the system prompt or tool
+definitions; when those alone cannot fit, or the last user message or
+pinned content leaves no room, the decorator returns
+`ProviderError::InvalidRequest` naming the ceiling, the outside bytes,
+and the message bytes instead of forwarding a request the provider
+will reject.
+
+**The mid-turn flush.** When the rendered messages exceed the hard
+ceiling, the cut moves past the last user message, leaving a recent
+suffix of at most half the ceiling, and the sections covering the
+older part of the current turn join the block. The cut moves only on
+this breach and the planner then verifies the rendered size, moving
+further if a digest or a pinned skill body grew the block. Tool-call
+and result pairs stay on one side of the cut and every section
+boundary, the same rule as §3a.
+
+**The verbatim user message.** Passing the last user message would
+normally bury it in a section digest. Instead the flush gives it its
+own one-message section, and `render` skips that section, emitting the
+original message whole between two block halves. The instruction
+stays in its original position and exact form, and `zoom` still reads
+the log. Consolidation never merges that live section; once a newer
+user message moves the anchor, it becomes an ordinary section.
+
 ## 4. The `zoom` tool
 
 ```
@@ -298,22 +345,26 @@ no seam of their own: the prompt travels with them in place, and the
 frontend's span annotation is display-only, so stubs, whole messages,
 and `zoom` output all show the text the model saw.
 
-The view travels as one synthetic `Role::User` message, `<transcript>`
-tagged, prepended to the whole band. Every adapter family already
-merges consecutive same-role turns (the Anthropic wire `push_turn`, the
-Gemini content merge; OpenAI-compatible servers accept the sequence), so
-the synthetic message before the turn's user message is wire-safe. The
+The view travels as synthetic `Role::User` message(s), `<transcript>`
+tagged, prepended to the whole band, or one on each side of the last
+user message when the hard ceiling's mid-turn flush split the block
+around it (§3b). Every adapter family already merges consecutive
+same-role turns (the Anthropic wire `push_turn`, the Gemini content
+merge; OpenAI-compatible servers accept the sequence), so the
+synthetic messages beside the turn's user message are wire-safe. The
 log's own ordering on the wire is otherwise untouched, and no
 `provider_data` is invented: dropped messages drop their markers, and
-the cut adjustment of §3.3 keeps every still-present result paired with
-its still-present call.
+the cut adjustment of §3.3 keeps every still-present result paired
+with its still-present call.
 
 ## 6. Wiring
 
 `HostAgentConfig::transcript: Option<TranscriptSettings>`, set by
 default (`new` carries `Some(default)`); `None` is the off switch.
-`TranscriptSettings` carries `max_view_bytes` (default 256 000). With it
-set, `HostAgent::new`:
+`TranscriptSettings` carries `max_view_bytes` (default 256 000) and
+`input_token_limit` (the catalog card's prompt window when known;
+`rhema-code` fills it at agent build and rebuild time). With it set,
+`HostAgent::new`:
 
 1. wraps the provider: `attach(inner, settings)`;
 2. overlays the `zoom` resolver over the existing resolver chain (a
@@ -334,10 +385,15 @@ preview that omitted it would not be what turns send.
 
 1. **The session is never mutated by the transcript.** Everything
    derived recomputes from requests.
-2. **Below the byte budget and the image cap, requests are
-   byte-identical** to the unwrapped provider's.
-3. **The tail's text is whole and the last user message is present**
-   in every request; its images may be the oldest the cap drops.
+2. **Below the byte budget, the hard ceiling, and the image cap,
+   requests are byte-identical** to the unwrapped provider's.
+3. **The last user message is present verbatim** in every request,
+   and the tail's text is whole under the soft budget; a hard-ceiling
+   flush sections older parts of the current turn and keeps the last
+   user message whole outside the sections. Its images may be the
+   oldest the cap drops. A request whose system prompt and tools plus
+   the irreducible messages exceed the hard ceiling fails with
+   `InvalidRequest` instead of going out.
 4. **A summarizer call never blocks, delays, or fails a request.**
    Without one, the extractive fill is a pure function and the
    transcript makes no model calls; with one, the fill runs in a
@@ -455,6 +511,15 @@ preview that omitted it would not be what turns send.
   `max_view_images`, tail included, notes each message with its zoom
   id, and never moves the cut for a count; `dropped_images` reports
   the last request's drops. The band-only cap it replaced came before.
+- **Landed, 2026-12-16:** the hard request ceiling (§3b):
+  `min(1 MB, (input_token_limit - output reserve) * 3)` when the model
+  card is known, 1 MB otherwise; enforced on the whole rendered
+  request including system prompt and tool definitions; a mid-turn
+  flush that cuts the tail, keeps the last user message verbatim
+  between two block halves, keeps tool pairs together, and errors with
+  `InvalidRequest` when the irreducible request cannot fit. `rhema-code`
+  fills `input_token_limit` from the catalog card and rebuilds when a
+  landed catalog changes the effective ceiling.
 - **ACP and claw opt-ins** for the summarizer, and a `rhema-config`
   profile key naming the worker model.
 - **Subagent runs pin nothing yet**: `rhema-subagents` attaches each

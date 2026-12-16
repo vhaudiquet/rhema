@@ -468,6 +468,17 @@ impl HostAgent {
             .map(|mirror| mirror.lock().expect("transcript lock poisoned").stats())
     }
 
+    /// The hard byte ceiling the transcript enforces on one rendered
+    /// request, when the transcript is on. `None` with it off.
+    pub fn transcript_hard_request_bytes(&self) -> Option<usize> {
+        self.transcript.as_ref().map(|mirror| {
+            mirror
+                .lock()
+                .expect("transcript lock poisoned")
+                .hard_request_bytes(None)
+        })
+    }
+
     /// Folds a saved session's benchmark counters into the transcript
     /// mirror, when the transcript is on: a resumed session's stats
     /// keep reading as one run, pre-resume requests included. No-op

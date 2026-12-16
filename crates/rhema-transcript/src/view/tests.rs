@@ -1549,3 +1549,192 @@ struct NoopSink;
 impl EventSink for NoopSink {
     fn emit(&mut self, _event: rhema_core::Event<'_>) {}
 }
+
+// --- the hard request ceiling ---
+
+/// One user message followed by many tool rounds and no further user
+/// message: the runaway turn that makes the tail uncuttable under the
+/// soft budget alone.
+fn runaway_history(rounds: usize) -> Vec<Message> {
+    let mut messages = vec![Message::text(Role::User, "keep going")];
+    for i in 0..rounds {
+        messages.extend(call_round(&format!("c{i}"), 8));
+    }
+    messages
+}
+
+#[test]
+fn hard_request_bytes_prices_known_windows_with_the_output_reserve() {
+    let mut settings = TranscriptSettings::default();
+    assert_eq!(settings.hard_request_bytes(None), 1_000_000);
+    settings.input_token_limit = Some(128_000);
+    assert_eq!(settings.hard_request_bytes(None), 384_000);
+    assert_eq!(settings.hard_request_bytes(Some(32_000)), 288_000);
+    settings.input_token_limit = Some(200_000);
+    assert_eq!(settings.hard_request_bytes(None), 600_000);
+    settings.input_token_limit = Some(1_048_576);
+    assert_eq!(settings.hard_request_bytes(None), 1_000_000);
+}
+
+#[test]
+fn the_hard_ceiling_cuts_a_runaway_tail_and_keeps_the_user_verbatim() {
+    let mut transcript = Transcript::new(TranscriptSettings {
+        max_view_bytes: 10_000_000,
+        input_token_limit: Some(10_000), // 30 000 byte hard ceiling
+        ..TranscriptSettings::default()
+    });
+    let messages = runaway_history(50);
+    let view = transcript.view(&messages).expect("the hard ceiling binds");
+    assert!(transcript.cut > 0);
+    assert_eq!(transcript.stats().flushes, 1);
+
+    // The whole rendered message list fits the hard ceiling.
+    let rendered: usize = view.iter().map(summary::message_bytes).sum();
+    assert!(rendered <= 30_000, "rendered {rendered} bytes");
+
+    // The last user message is the original, not a digest.
+    let user = Message::text(Role::User, "keep going");
+    assert_eq!(view[0], user);
+    assert_eq!(
+        view.iter().filter(|message| **message == user).count(),
+        1,
+        "the user message appears once, verbatim"
+    );
+    assert!(
+        summary::render_message(&view[1]).starts_with("<transcript>"),
+        "the current turn's sectioned work follows the user message"
+    );
+
+    // Every pair in the whole band survives together, and no section
+    // opens on a tool result.
+    let carried_calls: HashSet<String> = view
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|c| match c {
+            rhema_core::Content::ToolCall(call) => Some(call.id.clone()),
+            _ => None,
+        })
+        .collect();
+    for message in &view {
+        for content in &message.content {
+            if let rhema_core::Content::ToolResult(result) = content {
+                assert!(
+                    carried_calls.contains(&result.id),
+                    "orphan result {} in the view",
+                    result.id
+                );
+            }
+        }
+    }
+    let mut at = 0;
+    for section in &transcript.sections {
+        assert_eq!(section.range.id, at, "sections tile the cut");
+        at += section.range.n;
+        let first = transcript.range(section.range).unwrap().first().unwrap();
+        assert_ne!(first.role, Role::Tool, "section {:?}", section.range);
+    }
+    assert_eq!(at, transcript.cut);
+}
+
+#[tokio::test]
+async fn the_decorator_errors_when_the_system_prompt_alone_breaks_the_ceiling() {
+    let recording = Arc::new(Recording(StdMutex::new(Vec::new())));
+    let transcript = Arc::new(Mutex::new(Transcript::new(TranscriptSettings {
+        input_token_limit: Some(1_000), // 3 000 byte hard ceiling
+        ..TranscriptSettings::default()
+    })));
+    let view = TranscriptView::new(recording.clone(), transcript);
+    let req = rhema_core::ModelRequest {
+        system: Some("s".repeat(4_000)),
+        messages: vec![Message::text(Role::User, "hi")],
+        tools: Vec::new(),
+        params: rhema_core::ChatParams::new("m"),
+    };
+    let mut sink = NoopSink;
+    let err = view.complete(req, &mut sink).await.unwrap_err();
+    let ProviderError::InvalidRequest(message) = err else {
+        panic!("expected InvalidRequest, got {err:?}");
+    };
+    assert!(message.contains("hard ceiling"), "{message}");
+    assert!(message.contains("system prompt"), "{message}");
+    assert!(
+        recording.0.lock().unwrap().is_empty(),
+        "the request never reached the provider"
+    );
+}
+
+#[tokio::test]
+async fn the_decorator_counts_system_tools_and_output_reserve_against_the_ceiling() {
+    let recording = Arc::new(Recording(StdMutex::new(Vec::new())));
+    let transcript = Arc::new(Mutex::new(Transcript::new(TranscriptSettings {
+        max_view_bytes: 10_000_000,
+        input_token_limit: Some(10_000), // 30 000 byte hard ceiling
+        ..TranscriptSettings::default()
+    })));
+    let view = TranscriptView::new(recording.clone(), transcript);
+    let system = "s".repeat(10_000);
+    let tools = vec![rhema_core::ToolSpec::new(
+        "bash",
+        "t".repeat(5_000),
+        serde_json::json!({ "type": "object" }),
+    )];
+    let mut params = rhema_core::ChatParams::new("m");
+    params.max_tokens = Some(1_000); // leaves (10 000 - 1 000) * 3 = 27 000
+    let req = rhema_core::ModelRequest {
+        system: Some(system.clone()),
+        messages: runaway_history(50),
+        tools: tools.clone(),
+        params,
+    };
+    let mut sink = NoopSink;
+    view.complete(req, &mut sink).await.unwrap();
+
+    let seen = recording.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let sent = request_bytes(Some(&system), &tools, &seen[0]);
+    assert!(sent <= 27_000, "sent {sent} bytes");
+    let rendered_messages: usize = seen[0].iter().map(summary::message_bytes).sum();
+    assert!(rendered_messages <= 27_000 - 15_000);
+}
+
+#[test]
+fn a_mid_turn_flush_keeps_older_history_sections_left_of_the_verbatim_user() {
+    let mut transcript = Transcript::new(TranscriptSettings {
+        max_view_bytes: 10_000_000,
+        input_token_limit: Some(10_000), // 30 000 byte hard ceiling
+        ..TranscriptSettings::default()
+    });
+    let mut messages = vec![Message::text(Role::User, "older request")];
+    messages.extend(call_round("old0", 4));
+    messages.extend(call_round("old1", 4));
+    messages.push(Message::text(Role::User, "the live request"));
+    for i in 0..30 {
+        messages.extend(call_round(&format!("live{i}"), 8));
+    }
+    let view = transcript.view(&messages).expect("the hard ceiling binds");
+    let live_user = messages
+        .iter()
+        .position(|message| message.role == Role::User)
+        .and_then(|_| {
+            messages
+                .iter()
+                .rposition(|message| message.role == Role::User)
+        })
+        .unwrap();
+    let exact = messages[live_user].clone();
+    let at = view
+        .iter()
+        .position(|message| *message == exact)
+        .expect("the live user message is verbatim in the view");
+    assert!(at > 0, "the older history sits left of it");
+    assert!(
+        summary::render_message(&view[at - 1]).starts_with("<transcript>"),
+        "the older block precedes the verbatim user message"
+    );
+    assert!(
+        summary::render_message(&view[at + 1]).starts_with("<transcript>"),
+        "the mid-turn block follows it"
+    );
+    let rendered: usize = view.iter().map(summary::message_bytes).sum();
+    assert!(rendered <= 30_000, "rendered {rendered} bytes");
+}
