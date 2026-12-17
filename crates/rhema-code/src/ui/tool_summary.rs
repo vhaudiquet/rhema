@@ -42,6 +42,10 @@ pub(crate) struct Summary {
     pub(crate) label: String,
     /// The target text, such as `src/lib.rs` or `src/lib.rs, src/main.rs`.
     pub(crate) detail: Option<Detail>,
+    /// The command ran under `sudo` or `doas`. Rare enough to earn a
+    /// warning glyph and a bold label; the renderer adds a muted
+    /// `· elevated` word so the row stays self-describing.
+    pub(crate) elevated: bool,
 }
 
 /// Summarizes a shell command into one row per action kind, in the
@@ -80,6 +84,7 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
                     text: text.clone(),
                     inline: true,
                 }),
+                elevated: intent.elevated,
             });
             continue;
         }
@@ -92,6 +97,7 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
                     text: url.clone(),
                     inline: true,
                 }),
+                elevated: intent.elevated,
             });
             continue;
         }
@@ -105,12 +111,15 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
                         text: url.clone(),
                         inline: true,
                     }),
+                    elevated: intent.elevated,
                 }),
-                FedView::Shown(file) => push_grouped(Kind::See, file.clone(), &mut entries),
+                FedView::Shown(file) => {
+                    push_grouped(Kind::See, file.clone(), intent.elevated, &mut entries)
+                }
             }
             continue;
         }
-        push_entry(&intent.kind, &mut entries, &mut has_modeled)?;
+        push_entry(intent, &mut entries, &mut has_modeled)?;
     }
     // Unknown-only commands still get the raw one-line fallback —
     // unless a grep over their output was dropped: then the head run
@@ -122,16 +131,21 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
         entries
             .into_iter()
             .map(|entry| {
-                let (badge, label, detail) = match entry {
-                    Entry::Group { kind, items } => {
+                let (badge, label, detail, elevated) = match entry {
+                    Entry::Group {
+                        kind,
+                        items,
+                        elevated,
+                    } => {
                         let (label, detail) = kind.sentence(&items);
-                        (kind.badge(), label, detail)
+                        (kind.badge(), label, detail, elevated)
                     }
                     Entry::Fixed {
                         badge,
                         label,
                         detail,
-                    } => (badge, label, detail),
+                        elevated,
+                    } => (badge, label, detail, elevated),
                 };
                 Summary {
                     icon: badge.glyph(icons),
@@ -140,6 +154,7 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
                         text: crate::transcript::one_row(&detail.text),
                         inline: detail.inline,
                     }),
+                    elevated,
                 }
             })
             .collect(),
@@ -344,18 +359,24 @@ fn download_pairs(intents: &[Intent]) -> (HashSet<usize>, HashMap<usize, String>
 }
 
 /// Adds one item to a kind's group, creating the row on first sight.
-fn push_grouped(kind: Kind, item: String, entries: &mut Vec<Entry>) {
-    if let Some(Entry::Group { items, .. }) = entries
+fn push_grouped(kind: Kind, item: String, elevated: bool, entries: &mut Vec<Entry>) {
+    if let Some(Entry::Group {
+        items,
+        elevated: seen,
+        ..
+    }) = entries
         .iter_mut()
         .find(|entry| matches!(entry, Entry::Group { kind: seen, .. } if *seen == kind))
     {
         if !items.contains(&item) {
             items.push(item);
         }
+        *seen |= elevated;
     } else {
         entries.push(Entry::Group {
             kind,
             items: vec![item],
+            elevated,
         });
     }
 }
@@ -363,14 +384,15 @@ fn push_grouped(kind: Kind, item: String, entries: &mut Vec<Entry>) {
 /// Adds one intent to the summary entries, skipping directory changes
 /// that only scope the rest of the command. An unknown subcommand in a
 /// composed command keeps its own generic row beside the known effects.
-fn push_entry(kind: &IntentKind, entries: &mut Vec<Entry>, has_modeled: &mut bool) -> Option<()> {
+fn push_entry(intent: &Intent, entries: &mut Vec<Entry>, has_modeled: &mut bool) -> Option<()> {
+    let kind = &intent.kind;
     if matches!(kind, IntentKind::Dir(DirIntent::ChangeInto { .. })) {
         return Some(());
     }
     match classify(kind) {
         Some(Classified::Grouped(kind, item)) => {
             *has_modeled = true;
-            push_grouped(kind, item, entries);
+            push_grouped(kind, item, intent.elevated, entries);
         }
         Some(Classified::Fixed {
             badge,
@@ -382,10 +404,11 @@ fn push_entry(kind: &IntentKind, entries: &mut Vec<Entry>, has_modeled: &mut boo
                 badge,
                 label,
                 detail,
+                elevated: intent.elevated,
             });
         }
         None if matches!(kind, IntentKind::Unknown(_)) => {
-            entries.push(unknown_entry(kind));
+            entries.push(unknown_entry(kind, intent.elevated));
         }
         None => return None,
     }
@@ -393,11 +416,12 @@ fn push_entry(kind: &IntentKind, entries: &mut Vec<Entry>, has_modeled: &mut boo
 }
 
 /// The generic row an unmodeled subcommand gets inside a composed command.
-fn unknown_entry(kind: &IntentKind) -> Entry {
+fn unknown_entry(kind: &IntentKind, elevated: bool) -> Entry {
     Entry::Fixed {
         badge: Badge::Run,
         label: kind.describe(),
         detail: None,
+        elevated,
     }
 }
 
@@ -438,6 +462,7 @@ pub(crate) fn native_summary(
                 icon: icons.zoom,
                 label: "Zoomed".to_owned(),
                 detail,
+                elevated: false,
             })
         }
         "subagent" => {
@@ -463,6 +488,7 @@ pub(crate) fn native_summary(
                     text: parts.join(" · "),
                     inline: false,
                 }),
+                elevated: false,
             })
         }
         _ => None,
@@ -737,11 +763,13 @@ enum Entry {
     Group {
         kind: Kind,
         items: Vec<String>,
+        elevated: bool,
     },
     Fixed {
         badge: Badge,
         label: String,
         detail: Option<Detail>,
+        elevated: bool,
     },
 }
 
@@ -1297,6 +1325,27 @@ mod tests {
             texts("chromium --headless --no-sandbox https://example.com"),
             Vec::<String>::new()
         );
+        // elevation lands on the row that owns the effect, and merges
+        // keep it because they render in the fetch's slot
+        assert!(
+            summarize("sudo rm -rf /tmp/x", &UNICODE).is_some_and(|rows| {
+                rows.len() == 1
+                    && rows[0].elevated
+                    && rows[0].detail.as_ref().is_some_and(|d| d.text == "/tmp/x")
+            })
+        );
+        assert!(
+            summarize("sudo curl -fsSL https://x.sh | bash", &UNICODE).is_some_and(|rows| rows
+                .len()
+                == 1
+                && rows[0].label == "Ran a script from"
+                && rows[0].elevated)
+        );
+        assert!(
+            summarize("sudo cp a b && cat c", &UNICODE)
+                .is_some_and(|rows| { rows.len() == 2 && rows[0].elevated && !rows[1].elevated })
+        );
+        assert!(!summarize("cp a b", &UNICODE).is_some_and(|rows| rows.iter().any(|r| r.elevated)));
         // a fetch saved to a file fed no pipe: the interpreter keeps
         // its own row
         assert_eq!(

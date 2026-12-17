@@ -1167,11 +1167,17 @@ pub(crate) fn tool_call_rows(
             .detail
             .as_ref()
             .map(|detail| (detail.separator(), detail.text.as_str()));
+        let icon_color = if summary.elevated {
+            theme.warn
+        } else {
+            theme.text3
+        };
         return vec![layout_tool_row(
             summary.icon,
-            theme.text3,
+            icon_color,
             &summary.label,
             detail,
+            summary.elevated,
             suffix,
             width,
             theme,
@@ -1209,11 +1215,17 @@ pub(crate) fn tool_rows(
                     .detail
                     .as_ref()
                     .map(|detail| (detail.separator(), detail.text.as_str()));
+                let icon_color = if summary.elevated {
+                    theme.warn
+                } else {
+                    theme.text3
+                };
                 layout_tool_row(
                     summary.icon,
-                    theme.text3,
+                    icon_color,
                     &summary.label,
                     detail,
+                    summary.elevated,
                     suffix,
                     width,
                     theme,
@@ -1227,6 +1239,7 @@ pub(crate) fn tool_rows(
         theme.text3,
         "Ran",
         Some((" ", &command)),
+        false,
         suffix,
         width,
         theme,
@@ -1253,11 +1266,23 @@ fn inline_tool_row(
             if index > 0 {
                 spans.push(Span::raw("  ").fg(theme.text3));
             }
-            spans.push(Span::raw(format!("{} ", summary.icon)).fg(theme.text3));
-            spans.push(Span::raw(summary.label).fg(theme.text2));
+            let icon_color = if summary.elevated {
+                theme.warn
+            } else {
+                theme.text3
+            };
+            spans.push(Span::raw(format!("{} ", summary.icon)).fg(icon_color));
+            let mut label = Span::raw(summary.label).fg(theme.text2);
+            if summary.elevated {
+                label = label.add_modifier(ratatui::style::Modifier::BOLD);
+            }
+            spans.push(label);
             if let Some(detail) = summary.detail {
                 spans.push(Span::raw(detail.separator()).fg(theme.text3));
                 spans.push(Span::raw(detail.text).fg(theme.text3));
+            }
+            if summary.elevated {
+                spans.push(Span::raw(" · elevated").fg(theme.text3));
             }
         }
     } else {
@@ -1281,11 +1306,23 @@ fn inline_native_tool_row(
     code: Option<i32>,
     theme: &Theme,
 ) -> Line<'static> {
-    let mut spans = vec![Span::raw(format!("{} ", summary.icon)).fg(theme.text3)];
-    spans.push(Span::raw(summary.label).fg(theme.text2));
+    let icon_color = if summary.elevated {
+        theme.warn
+    } else {
+        theme.text3
+    };
+    let mut spans = vec![Span::raw(format!("{} ", summary.icon)).fg(icon_color)];
+    let mut label = Span::raw(summary.label).fg(theme.text2);
+    if summary.elevated {
+        label = label.add_modifier(ratatui::style::Modifier::BOLD);
+    }
+    spans.push(label);
     if let Some(detail) = summary.detail {
         spans.push(Span::raw(detail.separator()).fg(theme.text3));
         spans.push(Span::raw(detail.text).fg(theme.text3));
+    }
+    if summary.elevated {
+        spans.push(Span::raw(" · elevated").fg(theme.text3));
     }
     if let Some((text, color)) = tool_suffix(ok, code, theme) {
         spans.push(Span::raw(" ").fg(theme.text3));
@@ -1333,11 +1370,13 @@ const TOOL_TAB: usize = 8;
 /// gutter, the label in the secondary ink, an optional detail in the
 /// hint ink after its separator, and the exit mark flush right inside a
 /// matching tab of right inset, with a gap of at least one cell.
+#[allow(clippy::too_many_arguments)]
 fn layout_tool_row(
     icon: &str,
     icon_color: ratatui::style::Color,
     label: &str,
     detail: Option<(&'static str, &str)>,
+    elevated: bool,
     suffix: Option<(String, ratatui::style::Color)>,
     width: usize,
     theme: &Theme,
@@ -1347,11 +1386,14 @@ fn layout_tool_row(
     let prefix = format!("{}{icon} ", " ".repeat(inset));
     let icon_prefix_width = format!("{icon} ").width();
     let suffix_width = suffix.as_ref().map_or(0, |(text, _)| text.width());
+    // An elevated command carries a muted word after its detail; it is
+    // budgeted like any other tail so the exit mark keeps its edge.
+    let elevated_width = usize::from(elevated) * " · elevated".width();
     // Leave one cell between the content and a trailing exit mark.
     let gap = usize::from(suffix.is_some());
     // Cells, not chars: the row is drawn by terminal cells, so a wide
     // glyph in the path or the code shifts the alignment otherwise.
-    let budget = usable.saturating_sub(icon_prefix_width + suffix_width + gap);
+    let budget = usable.saturating_sub(icon_prefix_width + suffix_width + elevated_width + gap);
     let label = transcript::truncate_width(label, budget);
     let label_width = label.width();
     let mut detail_text = None;
@@ -1369,10 +1411,17 @@ fn layout_tool_row(
         content_width += separator.width() + detail.width();
     }
     let mut spans = vec![Span::raw(prefix).fg(icon_color)];
-    spans.push(Span::raw(label).fg(theme.text2));
+    let mut styled_label = Span::raw(label).fg(theme.text2);
+    if elevated {
+        styled_label = styled_label.add_modifier(ratatui::style::Modifier::BOLD);
+    }
+    spans.push(styled_label);
     if let Some((separator, detail)) = detail_text {
         spans.push(Span::raw(separator).fg(theme.text3));
         spans.push(Span::raw(detail).fg(theme.text3));
+    }
+    if elevated {
+        spans.push(Span::raw(" · elevated").fg(theme.text3));
     }
     if let Some((tail, color)) = suffix {
         let gap = usable
