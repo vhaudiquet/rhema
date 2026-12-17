@@ -256,12 +256,13 @@ impl MistralProvider {
             .await
     }
 
-    /// The plan's monthly Vibe Code budget, what the footer's badge
-    /// shows (`GET {base}/billing/budget`). `Ok(None)` when the key has
-    /// no Vibe subscription or a dedicated deployment serves no
+    /// The monthly budget this key draws from, what the footer's badge
+    /// shows (`GET {base}/billing/budget`): the API pot a plain key
+    /// spends, the merged pot when a Vibe plan shares one, and a
+    /// Vibe-only plan's remainder as the last resort. `Ok(None)` when
+    /// the key has no budget at all or a dedicated deployment serves no
     /// billing routes: no badge, never a wrong figure. The catalog-less
-    /// `mistral` provider key reads the same route when it carries a
-    /// Vibe plan.
+    /// `mistral` provider key reads the same route.
     ///
     /// # Errors
     ///

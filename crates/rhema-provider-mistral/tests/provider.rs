@@ -485,6 +485,44 @@ async fn the_budget_reads_the_vibe_plan_s_allowance() {
 }
 
 #[tokio::test]
+async fn the_budget_reads_the_api_pot_not_the_vibe_plan() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/billing/budget"))
+        .and(header("authorization", "Bearer vibe-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "vibe_budget": {
+                "usage_percentage": 0.0,
+                "initial_budget": 255.0,
+                "currency": "EUR",
+                "reset_at": "2027-01-01T00:00:00Z"
+            },
+            "api_budget": {
+                "usage_percentage": 4.228894893333333,
+                "initial_budget": 25.5,
+                "currency": "EUR",
+                "reset_at": "2027-01-01T00:00:00Z"
+            },
+            "merged": false,
+            "usage_percentage": 4.228894893333333,
+            "initial_budget": 25.5,
+            "currency": "EUR",
+            "reset_at": "2027-01-01T00:00:00Z"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = MistralProvider::vibe("vibe-key").with_base_url(server.uri());
+    let allowance = provider
+        .allowance()
+        .await
+        .expect("the budget answered")
+        .expect("an api budget is present");
+    assert_eq!(allowance.amount, "\u{20ac}24.42");
+    assert_eq!(allowance.kind, "");
+}
+
+#[tokio::test]
 async fn a_hidden_budget_route_reads_as_no_allowance() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

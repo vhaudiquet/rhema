@@ -138,7 +138,7 @@ async fn live_vibe_clamps_the_effort_and_reads_the_budget() {
             kind: String::new(),
         });
     }
-    println!("vibe allowance: {:?}", result.expect("an allowance"));
+    println!("allowance: {:?}", result.expect("an allowance"));
 
     let mut req = ModelRequest {
         system: None,

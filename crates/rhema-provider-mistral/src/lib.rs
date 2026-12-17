@@ -28,7 +28,7 @@
 //!   an API key
 //! - [`pricing`]: the curated per-MTok price table
 //! - [`wire`]: the model page and its normalization into
-//!   [`ModelCard`](rhema_provider::ModelCard) rows, plus the Vibe plan
+//!   [`ModelCard`](rhema_provider::ModelCard) rows, plus the drawn-on
 //!   budget's [`Allowance`](rhema_provider::Allowance)
 //! - [`provider`]: the transport, the catalog fetch, the reasoning
 //!   effort clamp, and the

@@ -189,17 +189,34 @@ pub fn reasoning_tuning(page: WireModelsPage) -> HashMap<String, ReasoningTuning
     tuning
 }
 
-// --- Billing: the plan's Vibe Code budget -> an account allowance ---
+// --- Billing: the budget this key draws from -> an account allowance ---
 
-/// The `GET /billing/budget` response: the plan's monthly Vibe Code
-/// budget and its API counterpart. Consumer fields, the ones a plain
-/// API key reads, filter down to [`WireBudgetDetail`].
+/// The `GET /billing/budget` response: the monthly budget the key
+/// draws from, a Vibe plan's allowance beside its API counterpart.
+/// The top-level figures are the effective pot, the one a request
+/// actually drains. They are the API budget when the key spends on its
+/// own and the merged pot when the plan and the API share one. Both
+/// per-pot details are [`WireBudgetDetail`]s.
 #[derive(Debug, Clone, Deserialize)]
 pub struct WireBudget {
     /// The Vibe plan's allowance. Absent when the key has no Vibe
     /// subscription or the platform does not publish budgets.
     #[serde(default)]
     pub vibe_budget: Option<WireBudgetDetail>,
+    /// The API allowance: the monthly pot a plain API key spends.
+    /// Absent when the key carries no API budget.
+    #[serde(default)]
+    pub api_budget: Option<WireBudgetDetail>,
+    /// The effective pot's spent share, 0-100. Absent when the
+    /// deployment publishes no top-level envelope.
+    #[serde(default)]
+    pub usage_percentage: Option<f64>,
+    /// The effective pot's whole amount, in its own currency.
+    #[serde(default)]
+    pub initial_budget: Option<f64>,
+    /// The ISO currency code the figures are in (`"EUR"`), when known.
+    #[serde(default)]
+    pub currency: Option<String>,
 }
 
 /// One plan budget: how much of it the month has spent and what the
@@ -216,16 +233,22 @@ pub struct WireBudgetDetail {
 }
 
 /// The budget's remaining spend, `"$12.34"`, in the budget's currency.
-/// `None` when the response names no usable detail, a shape drift maps
-/// to no badge, never to a wrong figure. The amount is money, unit
-/// included, so the kind stays empty: the badge drawn beside it is the
-/// money glyph already.
+/// The effective pot counts first (the top-level envelope, what a
+/// request drains), then the API budget, then the Vibe plan. A plain
+/// API key never shows the plan's euros as its own, and a Vibe-only
+/// deployment still shows its plan's remainder. `None` when the
+/// response names no usable detail, a shape drift maps to no badge,
+/// never to a wrong figure. The amount is money, unit included, so the
+/// kind stays empty: the badge drawn beside it is the money glyph
+/// already.
 pub fn allowance(budget: &WireBudget) -> Option<Allowance> {
-    let vibe = budget.vibe_budget.as_ref()?;
-    // A percentage beyond 100 (pay-as-you-go can overrun the plan) still
-    // reads as nothing left.
-    let left = (vibe.initial_budget * ((100.0 - vibe.usage_percentage) / 100.0)).max(0.0);
-    let amount = match vibe.currency.as_deref() {
+    let pot = effective_budget(budget)
+        .or_else(|| budget.api_budget.clone())
+        .or_else(|| budget.vibe_budget.clone())?;
+    // A percentage beyond 100 (pay-as-you-go can overrun the budget)
+    // still reads as nothing left.
+    let left = (pot.initial_budget * ((100.0 - pot.usage_percentage) / 100.0)).max(0.0);
+    let amount = match pot.currency.as_deref() {
         Some("EUR") => format!("\u{20ac}{left:.2}"),
         Some("USD") => format!("${left:.2}"),
         Some(other) => format!("{left:.2} {other}"),
@@ -235,6 +258,20 @@ pub fn allowance(budget: &WireBudget) -> Option<Allowance> {
         amount,
         kind: String::new(),
     })
+}
+
+/// The response's top-level envelope as a [`WireBudgetDetail`], when it
+/// carries both the whole amount and the spent share; a half-said
+/// envelope is no envelope.
+fn effective_budget(budget: &WireBudget) -> Option<WireBudgetDetail> {
+    match (budget.initial_budget, budget.usage_percentage) {
+        (Some(initial_budget), Some(usage_percentage)) => Some(WireBudgetDetail {
+            usage_percentage,
+            initial_budget,
+            currency: budget.currency.clone(),
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +366,71 @@ mod tests {
         let none: WireBudget =
             serde_json::from_value(serde_json::json!({})).expect("an empty budget parses");
         assert_eq!(allowance(&none), None);
+    }
+
+    #[test]
+    fn the_api_pot_counts_before_the_vibe_plan() {
+        // The live shape: a Vibe plan beside an API budget, the
+        // top-level envelope mirroring the pot a request drains. The
+        // envelope wins over both details.
+        let both: WireBudget = serde_json::from_value(serde_json::json!({
+            "vibe_budget": {
+                "usage_percentage": 0.0,
+                "initial_budget": 255.0,
+                "currency": "EUR",
+                "reset_at": "2027-01-01T00:00:00Z"
+            },
+            "api_budget": {
+                "usage_percentage": 50.0,
+                "initial_budget": 30.0,
+                "currency": "EUR",
+                "reset_at": "2027-01-01T00:00:00Z"
+            },
+            "merged": false,
+            "usage_percentage": 4.228894893333333,
+            "initial_budget": 25.5,
+            "currency": "EUR",
+            "reset_at": "2027-01-01T00:00:00Z"
+        }))
+        .expect("the budget parses");
+        assert_eq!(
+            allowance(&both).map(|a| a.amount),
+            Some("\u{20ac}24.42".to_owned())
+        );
+
+        // No envelope: the API budget still beats the untouched plan.
+        let api_only: WireBudget = serde_json::from_value(serde_json::json!({
+            "vibe_budget": {
+                "usage_percentage": 0.0,
+                "initial_budget": 255.0,
+                "currency": "EUR"
+            },
+            "api_budget": {
+                "usage_percentage": 50.0,
+                "initial_budget": 10.0,
+                "currency": "USD"
+            }
+        }))
+        .expect("the budget parses");
+        assert_eq!(
+            allowance(&api_only).map(|a| a.amount),
+            Some("$5.00".to_owned())
+        );
+
+        // A half-said envelope is no envelope: the API detail answers.
+        let half_said: WireBudget = serde_json::from_value(serde_json::json!({
+            "api_budget": {
+                "usage_percentage": 10.0,
+                "initial_budget": 20.0,
+                "currency": "EUR"
+            },
+            "initial_budget": 20.0
+        }))
+        .expect("the budget parses");
+        assert_eq!(
+            allowance(&half_said).map(|a| a.amount),
+            Some("\u{20ac}18.00".to_owned())
+        );
     }
 
     fn page() -> WireModelsPage {
