@@ -1129,6 +1129,33 @@ fn classify_git(git: &GitIntent, kind: &IntentKind) -> Classified {
         GitIntent::Untrack { target } => Classified::Grouped(Kind::GitUntrack, target.text.clone()),
         GitIntent::Restore { target } => Classified::Grouped(Kind::GitRestore, target.text.clone()),
         GitIntent::Blame { target } => Classified::Grouped(Kind::GitBlame, target.text.clone()),
+        GitIntent::Commit {
+            message,
+            amend,
+            all,
+        } => {
+            // Only the subject renders: a multi-line `-m` read straight
+            // through `one_row` and merged the body into its tail.
+            let base = if *amend {
+                "Amended last commit"
+            } else if *all {
+                "Committed all changes"
+            } else {
+                "Committed changes"
+            };
+            let subject = message
+                .as_deref()
+                .and_then(|message| message.lines().map(str::trim).find(|line| !line.is_empty()));
+            let label = match subject {
+                Some(subject) => format!("{base}: {subject}"),
+                None => base.to_owned(),
+            };
+            Classified::Fixed {
+                badge: Badge::Git,
+                label,
+                detail: None,
+            }
+        }
         _ => Classified::Fixed {
             badge: Badge::Git,
             label: kind.describe(),
@@ -1474,6 +1501,24 @@ mod tests {
             texts("git commit -m 'fix parser'"),
             vec!["Committed changes: fix parser"]
         );
+        assert_eq!(
+            texts(
+                "git commit -m 'mark elevated commands
+
+sudo and doas effects carry their flag'"
+            ),
+            vec!["Committed changes: mark elevated commands"]
+        );
+        // upstream joins repeated -m with " / "; that is one line, keep it
+        assert_eq!(
+            texts("git commit -m 'subject line' -m 'body here'"),
+            vec!["Committed changes: subject line / body here"]
+        );
+        assert_eq!(
+            texts("git commit --amend -m 'reworded subject'"),
+            vec!["Amended last commit: reworded subject"]
+        );
+        assert_eq!(texts("git commit"), vec!["Committed changes"]);
         assert_eq!(
             texts("git diff --staged -- src/lib.rs"),
             vec!["Compared staged changes in src/lib.rs"]
