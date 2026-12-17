@@ -1,4 +1,4 @@
-//! The footer's glyphs: one place for every icon the UI draws, in two
+//! The UI's glyphs: one place for every icon it draws, in two
 //! flavors, plain Unicode that renders in any terminal font, and Nerd
 //! Font glyphs for users who carry the font. Nothing else in the tree
 //! hardcodes an icon.
@@ -24,6 +24,30 @@ pub struct Icons {
     pub vision: &'static str,
     /// The sandbox badge, where the session's `bash` runs.
     pub sandbox: &'static str,
+    /// The read badge, a shell command's read files.
+    pub read: &'static str,
+    /// The write badge, a shell command's written files.
+    pub write: &'static str,
+    /// The edit badge, a shell command's edited files.
+    pub edit: &'static str,
+    /// The remove badge, a shell command's removed files.
+    pub remove: &'static str,
+    /// The transfer badge, copied, moved, or linked files.
+    pub transfer: &'static str,
+    /// The network badge, downloads, uploads, and connections.
+    pub network: &'static str,
+    /// The run badge, shell effects with no file target.
+    pub run: &'static str,
+    /// The git badge, repository actions.
+    pub git: &'static str,
+    /// The search badge, web searches.
+    pub search: &'static str,
+    /// The grep badge, content searches across files.
+    pub grep: &'static str,
+    /// The directory badge, shell commands that list or traverse files.
+    pub directory: &'static str,
+    /// The zoom badge, zooming into older messages.
+    pub zoom: &'static str,
 }
 
 /// The plain set: every glyph renders in any terminal font. The thinking
@@ -33,7 +57,12 @@ pub struct Icons {
 /// arrives as color emoji; the vision badge the fisheye, an eye any font
 /// draws; the sandbox badge a square held in a square, the box bash runs
 /// in. The subagent badge is the delegation sign: `@`, work handed to
-/// another.
+/// another. The tool badges are a lined page for reads, a boxed plus for
+/// writes, a pencil for edits, a circled cross for removals, an arrow for
+/// moves, a down arrow for the network, a chevron for plain runs, a branch
+/// fork for git, a lens for web searches, an almost-equal for content
+/// matches, a blank rectangle for listings, and a circled plus for
+/// zooms.
 pub const UNICODE: Icons = Icons {
     thinking: "⁂",
     context: unicode_gauge,
@@ -44,6 +73,18 @@ pub const UNICODE: Icons = Icons {
     jobs: "▶",
     vision: "◉",
     sandbox: "▣",
+    read: "▤",
+    write: "⊞",
+    edit: "✎",
+    remove: "⊗",
+    transfer: "→",
+    network: "↧",
+    run: "❯",
+    git: "⑂",
+    search: "⌕",
+    grep: "≈",
+    directory: "▭",
+    zoom: "⊕",
 };
 
 /// The Nerd Font set: FontAwesome lightbulb, database, folder, credit
@@ -52,7 +93,9 @@ pub const UNICODE: Icons = Icons {
 /// carry: the FA core block (F000-F385) and the Material Design block
 /// (F0001-F1AF0). The subagent badge is Material's beta sign (F00A1),
 /// present since Nerd Fonts v2.3.0; the old `nf-mdi-*` names and their
-/// F500-FD46 codepoints are the ones v3 dropped.
+/// F500-FD46 codepoints are the ones v3 dropped. The tool badges are
+/// Material's file-document, file-plus, pencil, trash-can, file-move,
+/// download, console, git, magnify, folder, and magnify-plus glyphs.
 pub const NERD: Icons = Icons {
     thinking: "\u{f0eb}",
     context: nerd_gauge,
@@ -63,6 +106,18 @@ pub const NERD: Icons = Icons {
     jobs: "\u{f04b}",
     vision: "\u{f06e}",
     sandbox: "\u{f1b2}",
+    read: "\u{f0219}",
+    write: "\u{f0752}",
+    edit: "\u{f03eb}",
+    remove: "\u{f0a79}",
+    transfer: "\u{f0ab9}",
+    network: "\u{f01da}",
+    run: "\u{f018d}",
+    git: "\u{f02a2}",
+    search: "\u{f0349}",
+    grep: "\u{eb7e}",
+    directory: "\u{f024b}",
+    zoom: "\u{f034b}",
 };
 
 /// Which flavor the footer draws with. Nerd is the default: the
@@ -165,5 +220,30 @@ mod tests {
         // The subagent badge is the Material beta sign in the MD block.
         assert_eq!(Flavor::Unicode.set().subagent, "@");
         assert_eq!(Flavor::Nerd.set().subagent, "\u{f00a1}");
+        // The tool badges are set in both flavors.
+        assert_eq!(Flavor::Unicode.set().read, "▤");
+        assert_eq!(Flavor::Nerd.set().read, "\u{f0219}");
+        assert_eq!(Flavor::Unicode.set().write, "⊞");
+        assert_eq!(Flavor::Nerd.set().write, "\u{f0752}");
+        assert_eq!(Flavor::Unicode.set().edit, "✎");
+        assert_eq!(Flavor::Nerd.set().edit, "\u{f03eb}");
+        assert_eq!(Flavor::Unicode.set().remove, "⊗");
+        assert_eq!(Flavor::Nerd.set().remove, "\u{f0a79}");
+        assert_eq!(Flavor::Unicode.set().transfer, "→");
+        assert_eq!(Flavor::Nerd.set().transfer, "\u{f0ab9}");
+        assert_eq!(Flavor::Unicode.set().network, "↧");
+        assert_eq!(Flavor::Nerd.set().network, "\u{f01da}");
+        assert_eq!(Flavor::Unicode.set().run, "❯");
+        assert_eq!(Flavor::Nerd.set().run, "\u{f018d}");
+        assert_eq!(Flavor::Unicode.set().git, "⑂");
+        assert_eq!(Flavor::Nerd.set().git, "\u{f02a2}");
+        assert_eq!(Flavor::Unicode.set().search, "⌕");
+        assert_eq!(Flavor::Nerd.set().search, "\u{f0349}");
+        assert_eq!(Flavor::Unicode.set().grep, "≈");
+        assert_eq!(Flavor::Nerd.set().grep, "\u{eb7e}");
+        assert_eq!(Flavor::Unicode.set().directory, "▭");
+        assert_eq!(Flavor::Nerd.set().directory, "\u{f024b}");
+        assert_eq!(Flavor::Unicode.set().zoom, "⊕");
+        assert_eq!(Flavor::Nerd.set().zoom, "\u{f034b}");
     }
 }

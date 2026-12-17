@@ -556,6 +556,17 @@ pub(crate) fn onboarding_body(
                     set.jobs,
                     set.vision,
                     set.sandbox,
+                    set.read,
+                    set.write,
+                    set.edit,
+                    set.remove,
+                    set.transfer,
+                    set.network,
+                    set.run,
+                    set.git,
+                    set.search,
+                    set.directory,
+                    set.zoom,
                 ]
                 .join("  ");
                 let line = Line::from(vec![

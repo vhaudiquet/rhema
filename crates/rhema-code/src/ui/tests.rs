@@ -3058,8 +3058,9 @@ mod scroll_tests {
         assert!(!screen.contains("general-purpose (job-1)"), "{screen}");
     }
 
-    /// A subagent call's transcript row reads as delegation: the
-    /// subagent badge, the mark, the subagent and its task's head.
+    /// A subagent call's transcript row reads as delegation in the
+    /// work-log shape: one tab of inset, the subagent badge, action,
+    /// job id, and model, with the prompt left off.
     #[test]
     fn a_subagent_call_renders_as_delegation() {
         let mut app = chat_app();
@@ -3069,20 +3070,56 @@ mod scroll_tests {
         });
         app.transcript.apply(&OwnedEvent::ToolCallArgsDelta {
             id: "c1".into(),
-            delta: r#"{"prompt": "explore"}"#.into(),
+            delta: r#"{"prompt": "explore the repo", "model": "opencode-go/deepseek-v4.1-flash"}"#
+                .into(),
         });
         app.transcript.apply(&OwnedEvent::ToolResult {
             id: "c1".into(),
-            content: "done".into(),
+            content: "started a subagent as job-1 in the background. When its report is announced"
+                .into(),
             is_error: false,
             code: None,
         });
-        let screen = screen_text(&mut app);
-        assert!(screen.contains("explore"), "{screen}");
-        assert!(screen.contains("✓"), "{screen}");
+        let crate::transcript::Line::ToolCall {
+            name,
+            args,
+            ok,
+            code,
+            job_id,
+            ..
+        } = &app.transcript.lines()[0]
+        else {
+            panic!("the subagent call is one tool line");
+        };
+        assert_eq!(
+            job_id.as_deref(),
+            Some("job-1"),
+            "the start result names the job"
+        );
+        let rows = super::pane::tool_call_rows(
+            name,
+            args,
+            *ok,
+            *code,
+            job_id.as_deref(),
+            80,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        let drawn: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(
+            drawn,
+            "        @ Started a subagent · job-1 · opencode-go/deepseek-v4.1-flash"
+        );
+        assert!(
+            !drawn.contains("explore"),
+            "the prompt stays off the row: {drawn}"
+        );
+        assert!(!drawn.contains('✓'), "success is unmarked: {drawn}");
     }
 
-    /// A zoom call's row shows the range it opened.
+    /// A zoom call's row shows the range it opened in the same work-log
+    /// shape, with its own icon and no raw argument dump.
     #[test]
     fn a_zoom_call_renders_its_arguments() {
         let mut app = chat_app();
@@ -3100,9 +3137,100 @@ mod scroll_tests {
             is_error: false,
             code: None,
         });
-        let screen = screen_text(&mut app);
-        assert!(screen.contains("zoom(3, 2)"), "{screen}");
-        assert!(screen.contains("✓"), "{screen}");
+        let crate::transcript::Line::ToolCall {
+            name,
+            args,
+            ok,
+            code,
+            job_id,
+            ..
+        } = &app.transcript.lines()[0]
+        else {
+            panic!("the zoom call is one tool line");
+        };
+        let rows = super::pane::tool_call_rows(
+            name,
+            args,
+            *ok,
+            *code,
+            job_id.as_deref(),
+            80,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        let drawn: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(drawn, "        ⊕ Zoomed · messages 3–4 (2)");
+        assert!(
+            !drawn.contains("zoom("),
+            "the raw call stays off the row: {drawn}"
+        );
+        assert!(!drawn.contains('✓'), "success is unmarked: {drawn}");
+    }
+
+    /// The native rows cover every subagent shape and the zoom paging
+    /// detail, and a failure lands as the same trailing mark as bash.
+    #[test]
+    fn native_tool_rows_cover_their_shapes() {
+        let render = |name: &str, args: &str, ok, code, job_id| {
+            let rows = super::pane::tool_call_rows(
+                name,
+                args,
+                ok,
+                code,
+                job_id,
+                80,
+                &DARK,
+                &crate::icons::UNICODE,
+            );
+            rows.into_iter()
+                .map(|line| {
+                    line.spans
+                        .into_iter()
+                        .map(|span| span.content.into_owned())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            render("subagent", r#"{"id": "job-1"}"#, Some(true), None, None)[0],
+            "        @ Fetched a subagent report · job-1"
+        );
+        assert_eq!(
+            render(
+                "subagent",
+                r#"{"id": "job-1", "prompt": "keep going"}"#,
+                Some(true),
+                None,
+                None
+            )[0],
+            "        @ Sent a follow-up to a subagent · job-1"
+        );
+        assert_eq!(
+            render(
+                "subagent",
+                r#"{"prompt": "explore", "model": "m"}"#,
+                Some(true),
+                None,
+                Some("job-2")
+            )[0],
+            "        @ Started a subagent · job-2 · m"
+        );
+        assert_eq!(
+            render("zoom", r#"{"id": 3}"#, Some(true), None, None)[0],
+            "        ⊕ Zoomed · message 3"
+        );
+        assert_eq!(
+            render(
+                "zoom",
+                r#"{"id": 3, "n": 2, "at": 4096}"#,
+                Some(true),
+                None,
+                None
+            )[0],
+            "        ⊕ Zoomed · messages 3–4 (2) · at 4096"
+        );
+        let failed = render("zoom", r#"{"id": 3}"#, Some(false), None, None)[0].clone();
+        assert!(failed.ends_with('✗'), "the failure mark trails: {failed}");
     }
 
     /// The providers page reports the stored key state: one row per
@@ -4425,12 +4553,12 @@ mod scroll_tests {
         app.transcript
             .apply(&crate::events::OwnedEvent::ToolCallArgsDelta {
                 id: "c1".into(),
-                delta: "{\"command\":\"git status\"}".into(),
+                delta: "{\"command\":\"cargo test\"}".into(),
             });
         app.transcript
             .apply(&crate::events::OwnedEvent::ToolResult {
                 id: "c1".into(),
-                content: "on main".into(),
+                content: "ok".into(),
                 is_error: false,
                 code: Some(0),
             });
@@ -4448,7 +4576,7 @@ mod scroll_tests {
                 .collect::<String>()
         };
         let tool_row = (0..buffer.area.height)
-            .find(|y| row_text(*y).contains("$ git status"))
+            .find(|y| row_text(*y).contains("Ran cargo test"))
             .expect("tool row visible");
         let reply_row = (tool_row..buffer.area.height)
             .find(|y| row_text(*y).contains("gone through"))
@@ -4600,6 +4728,136 @@ mod scroll_tests {
     }
 
     #[test]
+    fn a_bash_call_renders_effect_summaries_with_icons() {
+        let mut app = chat_app();
+        app.transcript.push_user("investigate", Vec::new());
+        app.transcript
+            .apply(&crate::events::OwnedEvent::ToolCallStart {
+                id: "c1".into(),
+                name: "bash".into(),
+            });
+        app.transcript
+            .apply(&crate::events::OwnedEvent::ToolCallArgsDelta {
+                id: "c1".into(),
+                delta: r#"{"command":"cat a.rs b.rs && rm old.rs"}"#.into(),
+            });
+        app.transcript
+            .apply(&crate::events::OwnedEvent::ToolResult {
+                id: "c1".into(),
+                content: "ok".into(),
+                is_error: false,
+                code: Some(0),
+            });
+
+        let screen = draw_screen(&mut app);
+        assert!(
+            screen.contains("▤ Read 2 files · a.rs, b.rs"),
+            "read summary: {screen}"
+        );
+        assert!(
+            screen.contains("⊗ Removed old.rs"),
+            "remove summary: {screen}"
+        );
+        assert!(
+            !screen.contains("Ran cat"),
+            "raw command replaced: {screen}"
+        );
+        assert!(
+            !screen.contains("[0]"),
+            "success hides the exit code: {screen}"
+        );
+    }
+
+    #[test]
+    fn a_bash_summary_row_cuts_and_right_aligns_the_exit_code() {
+        let args = r#"{"command":"cat a b c d e f"}"#;
+        let rows = crate::ui::pane::tool_rows(
+            args,
+            Some(false),
+            Some(1),
+            40,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        assert_eq!(rows.len(), 1);
+        let drawn: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            drawn.starts_with("        ▤ Read 6 files"),
+            "one tab left inset: {drawn:?}"
+        );
+        assert!(drawn.ends_with("[1]"), "{drawn}");
+        let width: usize = rows[0]
+            .spans
+            .iter()
+            .map(|span| span.content.to_string().width())
+            .sum();
+        assert_eq!(
+            width, 32,
+            "one tab right inset before the pane edge: {drawn}"
+        );
+
+        let success = crate::ui::pane::tool_rows(
+            args,
+            Some(true),
+            Some(0),
+            40,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        let drawn: String = success[0]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(!drawn.contains("[0]"), "success hides the code: {drawn}");
+    }
+
+    #[test]
+    fn a_multi_action_bash_call_puts_the_code_on_its_last_row() {
+        let args = r#"{"command":"cat a.rs && rm old.rs"}"#;
+        let rows = crate::ui::pane::tool_rows(
+            args,
+            Some(true),
+            Some(4),
+            60,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        assert_eq!(rows.len(), 2);
+        let first: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        let second: String = rows[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(first.contains("Read a.rs"), "{first}");
+        assert!(!first.contains("[4]"), "code once: {first}");
+        assert!(second.contains("Removed old.rs"), "{second}");
+        assert!(second.trim_end().ends_with("[4]"), "{second}");
+    }
+
+    #[test]
+    fn a_single_file_row_mutes_the_file_after_the_action() {
+        let rows = crate::ui::pane::tool_rows(
+            r#"{"command":"cat a.rs"}"#,
+            Some(true),
+            Some(0),
+            60,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        let line = &rows[0];
+        let label = line
+            .spans
+            .iter()
+            .find(|span| span.content == "Read")
+            .expect("the action label");
+        let file = line
+            .spans
+            .iter()
+            .find(|span| span.content == "a.rs")
+            .expect("the file detail");
+        assert_eq!(label.style.fg, Some(DARK.text2), "action ink");
+        assert_eq!(file.style.fg, Some(DARK.text3), "muted file ink");
+    }
+
+    #[test]
     fn a_tool_row_cuts_at_the_width_and_right_aligns_the_code() {
         let mut app = chat_app();
         app.transcript.push_user("investigate", Vec::new());
@@ -4617,9 +4875,9 @@ mod scroll_tests {
         app.transcript
             .apply(&crate::events::OwnedEvent::ToolResult {
                 id: "c1".into(),
-                content: "ok".into(),
-                is_error: false,
-                code: Some(0),
+                content: "exit code 1".into(),
+                is_error: true,
+                code: Some(1),
             });
 
         let backend = TestBackend::new(60, 24);
@@ -4633,15 +4891,15 @@ mod scroll_tests {
         };
         let row = (0..buffer.area.height)
             .map(row_text)
-            .find(|row| row.trim_start().starts_with("$ ") && row.contains('…'))
+            .find(|row| row.trim_start().starts_with("❯ Ran ") && row.contains('…'))
             .expect("the command cut to the row");
-        assert!(row.trim_end().ends_with("[0]"), "code at the end: {row}");
-        // Flush right: one cell follows the code, the pane's right
-        // text padding. The old char-count math left the code a cell
-        // short for every newline it silently dropped.
-        let code_ends = row.rfind("[0]").unwrap() + "[0]".len();
-        let trailing = buffer.area.width as usize - code_ends;
-        assert_eq!(trailing, 1, "code flush at the text edge: {row}");
+        assert!(row.trim_end().ends_with("[1]"), "code at the end: {row}");
+        // One tab of right inset inside the transcript column, plus the
+        // pane's own right text margins. Count chars, not bytes: the
+        // ellipsis is multi-byte and must not shift the edge.
+        let code_end = row[..row.rfind("[1]").unwrap()].chars().count() + "[1]".len();
+        let trailing = buffer.area.width as usize - code_end;
+        assert_eq!(trailing, 11, "one tab of air after the code: {row}");
     }
 
     #[test]
@@ -4649,15 +4907,57 @@ mod scroll_tests {
         let command = format!("python3 - <<'EOF'\n{}EOF", "print(1)\n".repeat(20));
         // The wire carries the newlines escaped, as JSON requires.
         let args = format!(r#"{{"command": "{}"}}"#, command.replace('\n', "\\n"));
-        let line = crate::ui::pane::tool_row(&args, Some(true), Some(0), 60, &DARK);
+        let line = crate::ui::pane::tool_rows(
+            &args,
+            Some(false),
+            Some(1),
+            60,
+            &DARK,
+            &crate::icons::UNICODE,
+        )
+        .remove(0);
         let drawn: usize = line
             .spans
             .iter()
             .map(|span| span.content.to_string().width())
             .sum();
+        assert_eq!(drawn, 52, "one tab on each side of the row: {line:?}");
+    }
+
+    /// A multi-line command reaches the intent filter with its newlines
+    /// intact. Flattening it first turns the next line's `sed` into an
+    /// operand of the previous `head`, so the row would read `sed`.
+    #[test]
+    fn a_multiline_command_is_summarized_with_its_command_boundaries() {
+        let command = "rg -n 'Kind::ToolRun' crates/rhema-code/src/ui/pane.rs | head -40\nsed -n '720,800p' crates/rhema-code/src/ui/pane.rs\nsed -n '230,330p' crates/rhema-code/src/ui/pane.rs";
+        let args = serde_json::json!({ "command": command }).to_string();
+        let rows = crate::ui::pane::tool_rows(
+            &args,
+            Some(true),
+            Some(0),
+            80,
+            &DARK,
+            &crate::icons::UNICODE,
+        );
+        // the grep keeps its own row, the two seds group under one read
         assert_eq!(
-            drawn, 60,
-            "the code sits at the edge, not left of it: {line:?}"
+            rows.len(),
+            2,
+            "the grep stands alone, the reads group: {rows:?}"
+        );
+        let grep: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            grep.contains("Grepped 'Kind::ToolRun' in crates/rhema-code/src/ui/pane.rs"),
+            "{grep}"
+        );
+        let drawn: String = rows[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            drawn.contains("Read crates/rhema-code/src/ui/pane.rs"),
+            "{drawn}"
+        );
+        assert!(
+            !drawn.contains("sed"),
+            "the next command is not a file: {drawn}"
         );
     }
 
@@ -4665,7 +4965,7 @@ mod scroll_tests {
     fn empty_assistant_noise_between_tools_stays_tight() {
         let mut app = chat_app();
         app.transcript.push_user("investigate", Vec::new());
-        for (id, command) in [("c1", "git status"), ("c2", "git log")] {
+        for (id, command) in [("c1", "cargo test"), ("c2", "cargo build")] {
             app.transcript
                 .apply(&crate::events::OwnedEvent::ToolCallStart {
                     id: id.into(),
@@ -4698,10 +4998,10 @@ mod scroll_tests {
                 .collect::<String>()
         };
         let first = (0..buffer.area.height)
-            .find(|y| row_text(*y).contains("$ git status"))
+            .find(|y| row_text(*y).contains("Ran cargo test"))
             .expect("first tool row visible");
         let second = (first..buffer.area.height)
-            .find(|y| row_text(*y).contains("$ git log"))
+            .find(|y| row_text(*y).contains("Ran cargo build"))
             .expect("second tool row visible");
         // Tool lines sit tight: the model's empty text parts between
         // calls render as nothing.
@@ -4736,7 +5036,7 @@ mod scroll_tests {
         app.transcript
             .apply(&crate::events::OwnedEvent::ToolCallArgsDelta {
                 id: "c1".into(),
-                delta: "{\"command\":\"git status\"}".into(),
+                delta: "{\"command\":\"cargo test\"}".into(),
             });
         // A response behind the call: the result lands on a block that
         // is not the render's tail.
@@ -4744,7 +5044,7 @@ mod scroll_tests {
             .apply(&crate::events::OwnedEvent::TextDelta("meanwhile".into()));
         let before = draw_screen(&mut app);
         assert!(before.contains("investigate"), "{before}");
-        assert!(before.contains("$ git status"), "{before}");
+        assert!(before.contains("Ran cargo test"), "{before}");
         assert!(!before.contains("[1]"), "unresolved: {before}");
         assert_eq!(app.transcript_cache.blocks.len(), 3);
 
@@ -5138,6 +5438,74 @@ fn the_mcp_page_lists_the_servers_and_their_marks() {
         "the empty state nudges at the add row: {text}"
     );
 }
+/// The response bullet marks the turn's closing message only: the
+/// model's mid-turn narration between tool runs goes unmarked, so the
+/// bullet singles out the answer the turn ends on. While a response
+/// streams with no tool call behind it, it may yet close the turn and
+/// keeps the bullet until one lands.
+#[test]
+fn the_response_bullet_marks_the_closing_message() {
+    let theme = DARK;
+    let tool = crate::transcript::Line::ToolCall {
+        id: "1".into(),
+        name: "bash".into(),
+        args: "ls".into(),
+        ok: Some(true),
+        code: Some(0),
+        job_id: None,
+    };
+    let closing_only = |lines: &[crate::transcript::Line]| {
+        let blocks = pane::partition(lines);
+        let mut marked: Vec<usize> = Vec::new();
+        for (index, block) in blocks.iter().enumerate() {
+            if block.kind != pane::Kind::Response {
+                continue;
+            }
+            let (rows, ..) = pane::render_block(lines, block, &theme, 120, &crate::icons::UNICODE);
+            if rows[0]
+                .spans
+                .first()
+                .is_some_and(|span| span.content.contains('●'))
+            {
+                marked.push(index);
+            }
+        }
+        marked
+    };
+
+    // narration, tool run, closing answer: only the last block is marked
+    let lines = vec![
+        crate::transcript::Line::Assistant("Checking the tree first.".into()),
+        tool.clone(),
+        crate::transcript::Line::Assistant("The tree is clean.".into()),
+    ];
+    assert_eq!(closing_only(&lines), vec![2], "only the closer carries it");
+
+    // a lone reply is its own closer
+    let lines = vec![crate::transcript::Line::Assistant("Done.".into())];
+    assert_eq!(closing_only(&lines), vec![0]);
+
+    // a turn that ends on a tool run marks nothing
+    let lines = vec![
+        crate::transcript::Line::Assistant("Running.".into()),
+        tool.clone(),
+    ];
+    assert!(closing_only(&lines).is_empty());
+
+    // a job notification between the narration and the run does not
+    // end the turn: the narration stays unmarked
+    let lines = vec![
+        crate::transcript::Line::Assistant("Watching the job.".into()),
+        crate::transcript::Line::Notification("Background job a finished.".into()),
+        tool,
+    ];
+    assert!(
+        closing_only(&lines).is_empty(),
+        "{:?}",
+        closing_only(&lines)
+    );
+}
+
 /// A session notification renders as its own card: the shared bubble
 /// frame, hugging the left edge, neither the prompt's right rail nor
 /// the response's bullet, and named by the neutral fill, not the
@@ -5152,7 +5520,8 @@ fn a_notification_renders_as_a_left_aligned_card() {
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].kind, pane::Kind::Notification);
     // Wide enough that the sentence fits one padded row whole.
-    let (rows, bubbles, _) = pane::render_block(&lines, &blocks[0], &theme, 200, "r");
+    let (rows, bubbles, _) =
+        pane::render_block(&lines, &blocks[0], &theme, 200, &crate::icons::UNICODE);
     let geometry = bubbles[0];
     assert_eq!(geometry.left, 0, "the card hugs the left edge");
     assert_eq!(geometry.fill, pane::CardFill::Notice);
@@ -5171,7 +5540,7 @@ fn a_notification_renders_as_a_left_aligned_card() {
         "the card carries the line: {flat}"
     );
     // Narrow, the card still frames: the sentence wraps, the glyphs hold.
-    let (narrow, _, _) = pane::render_block(&lines, &blocks[0], &theme, 40, "r");
+    let (narrow, _, _) = pane::render_block(&lines, &blocks[0], &theme, 40, &crate::icons::UNICODE);
     assert!(narrow[0].spans.iter().any(|s| s.content.contains('╭')));
     assert!(narrow.len() > 2, "the body wrapped: {}", narrow.len());
 }
@@ -5218,7 +5587,8 @@ fn a_run_of_notifications_is_one_block_of_stacked_cards() {
     assert_eq!(blocks.len(), 1, "both cards sit in one block");
     assert_eq!(blocks[0].start, 0);
     assert_eq!(blocks[0].end, 2);
-    let (_, bubbles, _) = pane::render_block(&lines, &blocks[0], &theme, 80, "r");
+    let (_, bubbles, _) =
+        pane::render_block(&lines, &blocks[0], &theme, 80, &crate::icons::UNICODE);
     assert_eq!(bubbles.len(), 2, "one card per finish");
     assert!(bubbles.iter().all(|geometry| geometry.left == 0));
 }

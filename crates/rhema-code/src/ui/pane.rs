@@ -262,8 +262,7 @@ pub(crate) fn render_transcript(
         let count = if index < reusable {
             app.transcript_cache.blocks[index].rows.len()
         } else {
-            let (rendered, geoms, links) =
-                render_block(lines, block, theme, width, app.icons.subagent);
+            let (rendered, geoms, links) = render_block(lines, block, theme, width, app.icons);
             let count = rendered.len();
             let cached = CachedBlock {
                 start: block.start,
@@ -663,7 +662,7 @@ pub(crate) fn render_block(
     block: &TranscriptBlock,
     theme: &Theme,
     width: usize,
-    badge: &'static str,
+    icons: &'static crate::icons::Icons,
 ) -> (
     Vec<Line<'static>>,
     Vec<BubbleGeom>,
@@ -673,7 +672,14 @@ pub(crate) fn render_block(
     let range = &lines[block.start..block.end];
     let (raw, raw_links): (Vec<Line<'static>>, Vec<crate::markdown::LinkSpan>) = match block.kind {
         Kind::Response => {
-            // One markdown response, the bullet on its first row.
+            // One markdown response. The bullet marks the turn's
+            // closing message: a response followed by tool runs is the
+            // model's mid-turn narration and goes unmarked, so the
+            // bullet singles out the answer the turn ends on.
+            let closing = !lines[block.end..]
+                .iter()
+                .take_while(|line| !matches!(line, transcript::Line::User { .. }))
+                .any(|line| matches!(line, transcript::Line::ToolCall { .. }));
             let source = range
                 .iter()
                 .filter_map(|line| match line {
@@ -688,7 +694,7 @@ pub(crate) fn render_block(
                 .into_iter()
                 .enumerate()
                 .map(|(index, mut line)| {
-                    if index == 0 {
+                    if index == 0 && closing {
                         line.spans.insert(
                             0,
                             Span::styled("● ", Style::default().fg(theme.accent_text)),
@@ -698,10 +704,12 @@ pub(crate) fn render_block(
                 })
                 .collect();
             // The bullet shifts the first row's cells by its own width.
-            for link in &mut links {
-                if link.row == 0 {
-                    link.start += 2;
-                    link.end += 2;
+            if closing {
+                for link in &mut links {
+                    if link.row == 0 {
+                        link.start += 2;
+                        link.end += 2;
+                    }
                 }
             }
             (rows, links)
@@ -746,12 +754,25 @@ pub(crate) fn render_block(
         Kind::ToolRun => (
             range
                 .iter()
-                .filter_map(|line| match line {
-                    transcript::Line::ToolCall { args, ok, code, .. } if name_is_bash(line) => {
-                        Some(tool_row(args, *ok, *code, width, theme))
-                    }
-                    transcript::Line::ToolCall { .. } => Some(render_line(line, theme, badge)),
-                    _ => None,
+                .flat_map(|line| match line {
+                    transcript::Line::ToolCall {
+                        name,
+                        args,
+                        ok,
+                        code,
+                        job_id,
+                        ..
+                    } => tool_call_rows(
+                        name,
+                        args,
+                        *ok,
+                        *code,
+                        job_id.as_deref(),
+                        width,
+                        theme,
+                        icons,
+                    ),
+                    _ => Vec::new(),
                 })
                 .collect(),
             Vec::new(),
@@ -759,7 +780,7 @@ pub(crate) fn render_block(
         Kind::Notice => (
             range
                 .iter()
-                .map(|line| render_line(line, theme, badge))
+                .map(|line| render_line(line, theme, icons))
                 .collect(),
             Vec::new(),
         ),
@@ -1064,7 +1085,7 @@ fn bubble_edge(
 pub(crate) fn render_line(
     line: &transcript::Line,
     theme: &Theme,
-    badge: &'static str,
+    icons: &'static crate::icons::Icons,
 ) -> Line<'static> {
     match line {
         transcript::Line::User {
@@ -1095,46 +1116,24 @@ pub(crate) fn render_line(
             args,
             ok,
             code,
+            job_id,
             ..
         } => {
-            // A shell call reads as a transcript of what ran: `$ cmd`,
-            // with the exit code trailing in brackets, green for zero,
-            // red for anything else.
+            // A shell call reads as the effects it names when the
+            // filter recognizes the whole command, and as a command
+            // row otherwise; a nonzero exit code trails in brackets in
+            // the error color, and success leaves no mark.
             if name == "bash" {
-                let mut spans = vec![Span::raw("$ ").fg(theme.text2)];
-                spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
-                match code {
-                    Some(0) => spans.push(Span::raw(" [0]").fg(theme.ok)),
-                    Some(n) => spans.push(Span::raw(format!(" [{n}]")).fg(theme.error)),
-                    // No exit code: still running, or rejected without
-                    // reaching a shell.
-                    None if *ok == Some(false) => spans.push(Span::raw(" ✗").fg(theme.error)),
-                    None => {}
-                }
-                return Line::from(spans);
+                return inline_tool_row(args, *ok, *code, theme, icons);
             }
-            // A subagent call reads as delegation: the subagent badge,
-            // the mark, the subagent and what it was asked.
-            if name == "subagent" {
-                let mut spans = vec![Span::raw(format!("{badge} ")).fg(theme.text3)];
-                match ok {
-                    Some(true) => spans.push(Span::raw("✓ ").fg(theme.text3)),
-                    Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
-                    // Still running: keep the mark column aligned.
-                    None => spans.push(Span::raw("  ")),
-                }
-                spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
-                return Line::from(spans);
+            // Native tools share the work-log vocabulary: their icon,
+            // action, and muted detail in one row.
+            if let Some(summary) =
+                super::tool_summary::native_summary(name, args, job_id.as_deref(), icons)
+            {
+                return inline_native_tool_row(summary, *ok, *code, theme);
             }
-            let mut spans = vec![Span::raw("⌁ ").fg(theme.text3)];
-            match ok {
-                Some(true) => spans.push(Span::raw("✓ ").fg(theme.text3)),
-                Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
-                // Still running: keep the mark column aligned.
-                None => spans.push(Span::raw("  ")),
-            }
-            spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
-            Line::from(spans)
+            generic_tool_line(name, args, *ok, theme)
         }
         transcript::Line::Notice(text) => {
             Line::from(Span::raw(text.clone()).fg(theme.info).italic())
@@ -1145,47 +1144,242 @@ pub(crate) fn render_line(
     }
 }
 
-/// Whether a tool line is the live shell tool.
-pub(crate) fn name_is_bash(line: &transcript::Line) -> bool {
-    matches!(line, transcript::Line::ToolCall { name, .. } if name == "bash")
+/// One tool call's rows, built at the terminal's width. Shell calls get
+/// the filter's action summaries, native tools their own icon and
+/// action row, and unrecognized tools the generic fallback.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tool_call_rows(
+    name: &str,
+    args: &str,
+    ok: Option<bool>,
+    code: Option<i32>,
+    job_id: Option<&str>,
+    width: usize,
+    theme: &Theme,
+    icons: &'static crate::icons::Icons,
+) -> Vec<Line<'static>> {
+    if name == "bash" {
+        return tool_rows(args, ok, code, width, theme, icons);
+    }
+    if let Some(summary) = super::tool_summary::native_summary(name, args, job_id, icons) {
+        let suffix = tool_suffix(ok, code, theme);
+        let detail = summary
+            .detail
+            .as_ref()
+            .map(|detail| (detail.separator(), detail.text.as_str()));
+        return vec![layout_tool_row(
+            summary.icon,
+            theme.text3,
+            &summary.label,
+            detail,
+            suffix,
+            width,
+            theme,
+        )];
+    }
+    vec![generic_tool_line(name, args, ok, theme)]
 }
 
-/// One tool-call row, built at the terminal's width: `$ command` with
-/// the exit code flush right. The command ellipsizes to what fits; a
-/// call still running or rejected before a shell has no code to show.
-pub(crate) fn tool_row(
+/// One bash tool call's rows, built at the terminal's width: one row
+/// per effect kind when the filter recognizes the whole command, else
+/// one `❯ Ran command` row. A nonzero exit code rides the last row,
+/// flush right; success, a call still running, and a rejection before a
+/// shell has nothing to show there.
+pub(crate) fn tool_rows(
     args: &str,
     ok: Option<bool>,
     code: Option<i32>,
     width: usize,
     theme: &Theme,
-) -> Line<'static> {
+    icons: &'static crate::icons::Icons,
+) -> Vec<Line<'static>> {
+    let raw = transcript::bash_command(args);
+    let suffix = tool_suffix(ok, code, theme);
+    if let Some(summaries) = raw
+        .as_deref()
+        .and_then(|command| super::tool_summary::summarize(command, icons))
+    {
+        let last = summaries.len().saturating_sub(1);
+        return summaries
+            .into_iter()
+            .enumerate()
+            .map(|(index, summary)| {
+                let suffix = if index == last { suffix.clone() } else { None };
+                let detail = summary
+                    .detail
+                    .as_ref()
+                    .map(|detail| (detail.separator(), detail.text.as_str()));
+                layout_tool_row(
+                    summary.icon,
+                    theme.text3,
+                    &summary.label,
+                    detail,
+                    suffix,
+                    width,
+                    theme,
+                )
+            })
+            .collect();
+    }
     let command = transcript::describe("bash", args);
-    let prefix_width = 2; // "$ "
-    let suffix: Option<(String, ratatui::style::Color)> = match code {
-        Some(0) => Some(("[0]".to_owned(), theme.ok)),
+    vec![layout_tool_row(
+        icons.run,
+        theme.text3,
+        "Ran",
+        Some((" ", &command)),
+        suffix,
+        width,
+        theme,
+    )]
+}
+
+/// The same bash row without a width budget, for previews and notices
+/// that render a line outside the transcript pane.
+fn inline_tool_row(
+    args: &str,
+    ok: Option<bool>,
+    code: Option<i32>,
+    theme: &Theme,
+    icons: &'static crate::icons::Icons,
+) -> Line<'static> {
+    let raw = transcript::bash_command(args);
+    let suffix = tool_suffix(ok, code, theme);
+    let mut spans = Vec::new();
+    if let Some(summaries) = raw
+        .as_deref()
+        .and_then(|command| super::tool_summary::summarize(command, icons))
+    {
+        for (index, summary) in summaries.into_iter().enumerate() {
+            if index > 0 {
+                spans.push(Span::raw("  ").fg(theme.text3));
+            }
+            spans.push(Span::raw(format!("{} ", summary.icon)).fg(theme.text3));
+            spans.push(Span::raw(summary.label).fg(theme.text2));
+            if let Some(detail) = summary.detail {
+                spans.push(Span::raw(detail.separator()).fg(theme.text3));
+                spans.push(Span::raw(detail.text).fg(theme.text3));
+            }
+        }
+    } else {
+        let command = transcript::describe("bash", args);
+        spans.push(Span::raw(format!("{} ", icons.run)).fg(theme.text3));
+        spans.push(Span::raw("Ran ").fg(theme.text2));
+        spans.push(Span::raw(command).fg(theme.text3));
+    }
+    if let Some((text, color)) = suffix {
+        spans.push(Span::raw(" ").fg(theme.text3));
+        spans.push(Span::styled(text, Style::default().fg(color)));
+    }
+    Line::from(spans)
+}
+
+/// A native tool's work-log row without a width budget, for previews
+/// and notices rendered outside the transcript pane.
+fn inline_native_tool_row(
+    summary: super::tool_summary::Summary,
+    ok: Option<bool>,
+    code: Option<i32>,
+    theme: &Theme,
+) -> Line<'static> {
+    let mut spans = vec![Span::raw(format!("{} ", summary.icon)).fg(theme.text3)];
+    spans.push(Span::raw(summary.label).fg(theme.text2));
+    if let Some(detail) = summary.detail {
+        spans.push(Span::raw(detail.separator()).fg(theme.text3));
+        spans.push(Span::raw(detail.text).fg(theme.text3));
+    }
+    if let Some((text, color)) = tool_suffix(ok, code, theme) {
+        spans.push(Span::raw(" ").fg(theme.text3));
+        spans.push(Span::styled(text, Style::default().fg(color)));
+    }
+    Line::from(spans)
+}
+
+/// A tool with no dedicated renderer: its glyph, success or failure
+/// mark, and the generic argument description.
+fn generic_tool_line(name: &str, args: &str, ok: Option<bool>, theme: &Theme) -> Line<'static> {
+    let mut spans = vec![Span::raw("⌁ ").fg(theme.text3)];
+    match ok {
+        Some(true) => spans.push(Span::raw("✓ ").fg(theme.text3)),
+        Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
+        // Still running: keep the mark column aligned.
+        None => spans.push(Span::raw("  ")),
+    }
+    spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
+    Line::from(spans)
+}
+
+/// The trailing failure mark: a nonzero exit code in the error color,
+/// and `✗` for a rejection that never reached a shell. Success is the
+/// unmarked state.
+fn tool_suffix(
+    ok: Option<bool>,
+    code: Option<i32>,
+    theme: &Theme,
+) -> Option<(String, ratatui::style::Color)> {
+    match code {
+        Some(0) => None,
         Some(n) => Some((format!("[{n}]"), theme.error)),
-        // Rejected without reaching a shell: no code exists.
         None if ok == Some(false) => Some(("✗".to_owned(), theme.error)),
         None => None,
-    };
-    // Cells, not chars: the row is drawn by terminal cells, so a wide
-    // glyph in the command or the code shifts the alignment otherwise.
-    // The suffix is bare width, the cell it leaves for the gap is the
-    // budget's +1, counted once.
+    }
+}
+
+/// One tab stop of air on each side of a work-log row. The row
+/// ellipsizes to the inset column, so a long command does not run edge
+/// to edge, and the exit mark lands on the column's right edge.
+const TOOL_TAB: usize = 8;
+
+/// Draws one work-log row: one tab of left inset, the icon in a fixed
+/// gutter, the label in the secondary ink, an optional detail in the
+/// hint ink after its separator, and the exit mark flush right inside a
+/// matching tab of right inset, with a gap of at least one cell.
+fn layout_tool_row(
+    icon: &str,
+    icon_color: ratatui::style::Color,
+    label: &str,
+    detail: Option<(&'static str, &str)>,
+    suffix: Option<(String, ratatui::style::Color)>,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let inset = TOOL_TAB.min(width.saturating_sub(4) / 2);
+    let usable = width.saturating_sub(inset * 2);
+    let prefix = format!("{}{icon} ", " ".repeat(inset));
+    let icon_prefix_width = format!("{icon} ").width();
     let suffix_width = suffix.as_ref().map_or(0, |(text, _)| text.width());
-    let command = transcript::truncate_width(
-        &command,
-        width.saturating_sub(prefix_width + suffix_width + 1),
-    );
-    let mut spans = vec![Span::raw("$ ").fg(theme.text2)];
-    spans.push(Span::raw(command.clone()).fg(theme.text3));
-    if let Some((text, color)) = suffix {
-        let gap = width
-            .saturating_sub(prefix_width + command.width() + suffix_width)
+    // Leave one cell between the content and a trailing exit mark.
+    let gap = usize::from(suffix.is_some());
+    // Cells, not chars: the row is drawn by terminal cells, so a wide
+    // glyph in the path or the code shifts the alignment otherwise.
+    let budget = usable.saturating_sub(icon_prefix_width + suffix_width + gap);
+    let label = transcript::truncate_width(label, budget);
+    let label_width = label.width();
+    let mut detail_text = None;
+    if let Some((separator, detail)) = detail
+        && label_width < budget
+    {
+        let separator_width = separator.width();
+        let room = budget.saturating_sub(label_width + separator_width);
+        if room >= 4 {
+            detail_text = Some((separator, transcript::truncate_width(detail, room)));
+        }
+    }
+    let mut content_width = label_width;
+    if let Some((separator, detail)) = &detail_text {
+        content_width += separator.width() + detail.width();
+    }
+    let mut spans = vec![Span::raw(prefix).fg(icon_color)];
+    spans.push(Span::raw(label).fg(theme.text2));
+    if let Some((separator, detail)) = detail_text {
+        spans.push(Span::raw(separator).fg(theme.text3));
+        spans.push(Span::raw(detail).fg(theme.text3));
+    }
+    if let Some((tail, color)) = suffix {
+        let gap = usable
+            .saturating_sub(icon_prefix_width + content_width + suffix_width)
             .max(1);
         spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(text, Style::default().fg(color)));
+        spans.push(Span::styled(tail, Style::default().fg(color)));
     }
     Line::from(spans)
 }

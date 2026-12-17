@@ -51,6 +51,8 @@ pub enum Line {
         ok: Option<bool>,
         /// The process exit code of command tools; `None` otherwise.
         code: Option<i32>,
+        /// The job id a background `subagent` start result named.
+        job_id: Option<String>,
     },
     /// A session notification: a background job or a subagent finish,
     /// delivered to the model and recorded as its own card, not user
@@ -152,6 +154,7 @@ impl Transcript {
                                     args: call.args.to_string(),
                                     ok: None,
                                     code: None,
+                                    job_id: None,
                                 });
                             }
                             // Results live in Tool-role messages, never in
@@ -167,15 +170,24 @@ impl Transcript {
                 Role::Tool => {
                     for content in &message.content {
                         if let Content::ToolResult(result) = content
-                            && let Some(Line::ToolCall { ok, code, .. }) =
-                                transcript.lines.iter_mut().rev().find(|line| {
-                                    matches!(line, Line::ToolCall {
-                                        id: line_id, ok: None, ..
-                                    } if *line_id == result.id)
-                                })
+                            && let Some(Line::ToolCall {
+                                name,
+                                ok,
+                                code,
+                                job_id,
+                                ..
+                            }) = transcript.lines.iter_mut().rev().find(|line| {
+                                matches!(line, Line::ToolCall {
+                                    id: line_id, ok: None, ..
+                                } if *line_id == result.id)
+                            })
                         {
+                            let named = (name == "subagent" && !result.is_error)
+                                .then(|| result_job_id(&result.content))
+                                .flatten();
                             *ok = Some(!result.is_error);
                             *code = result.code;
+                            *job_id = named;
                         }
                     }
                 }
@@ -261,6 +273,7 @@ impl Transcript {
                     args: String::new(),
                     ok: None,
                     code: None,
+                    job_id: None,
                 });
             }
             OwnedEvent::ToolCallArgsDelta { id, delta } => {
@@ -288,7 +301,10 @@ impl Transcript {
                 }
             }
             OwnedEvent::ToolResult {
-                id, is_error, code, ..
+                id,
+                content,
+                is_error,
+                code,
             } => {
                 // Calls resolve sequentially, but match by id so a late
                 // result cannot mark the wrong line; without a match, the
@@ -315,13 +331,19 @@ impl Transcript {
                 };
                 if let Some(index) = target
                     && let Some(Line::ToolCall {
+                        name,
                         ok,
                         code: line_code,
+                        job_id,
                         ..
                     }) = self.lines.get_mut(index)
                 {
+                    let named = (name == "subagent" && !*is_error)
+                        .then(|| result_job_id(content))
+                        .flatten();
                     *ok = Some(!*is_error);
                     *line_code = *code;
+                    *job_id = named;
                     self.mutated(index);
                 }
             }
@@ -358,6 +380,25 @@ pub(crate) fn one_row(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
+}
+
+/// The job id a background `subagent` start result names: the tool
+/// answers `started a subagent as job-3 in the background...`, and the
+/// row shows that id beside the model. Any other result names none.
+fn result_job_id(content: &str) -> Option<String> {
+    let rest = content.strip_prefix("started a subagent as ")?;
+    rest.split_whitespace().next().map(str::to_owned)
+}
+
+/// The shell command of a bash call with its newlines intact, so the
+/// intent filter sees statement boundaries instead of operands. Display
+/// code flattens the command separately through [`one_row`].
+pub(crate) fn bash_command(args: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(args).ok()?;
+    parsed
+        .get("command")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
 }
 
 /// A human description of a tool call for its transcript line: the built-in
@@ -516,6 +557,7 @@ mod tests {
                 args: "{\"command".into(),
                 ok: Some(true),
                 code: Some(0),
+                job_id: None,
             }]
         );
     }
@@ -550,6 +592,7 @@ mod tests {
                     args: "{\"command\":\"first\"}".into(),
                     ok: None,
                     code: None,
+                    job_id: None,
                 },
                 Line::ToolCall {
                     id: "c2".into(),
@@ -557,6 +600,7 @@ mod tests {
                     args: "{\"command\":\"second\"".into(),
                     ok: None,
                     code: None,
+                    job_id: None,
                 },
             ]
         );
@@ -587,6 +631,7 @@ mod tests {
                     args: String::new(),
                     ok: Some(true),
                     code: Some(0),
+                    job_id: None,
                 },
                 Line::Assistant("after".into()),
             ]
@@ -653,6 +698,62 @@ mod tests {
                 content: vec![Content::ToolResult(
                     rhema_core::ToolResult::success("c1", "file body").with_code(0),
                 )],
+            },
+        ];
+        let rebuilt = Transcript::from_history(&history);
+        assert_eq!(rebuilt.lines(), streamed.lines());
+    }
+
+    /// A background subagent start result names the job it minted, and
+    /// both the live stream and a history rebuild put that id on the
+    /// call's own line.
+    #[test]
+    fn a_subagent_start_result_names_its_job_in_the_line() {
+        let mut streamed = Transcript::new();
+        streamed.apply(&OwnedEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "subagent".into(),
+        });
+        streamed.apply(&OwnedEvent::ToolCallArgsDelta {
+            id: "c1".into(),
+            delta: r#"{"prompt":"explore","model":"m"}"#.into(),
+        });
+        let result = "started a subagent as job-1 in the background. When its report is announced";
+        streamed.apply(&OwnedEvent::ToolResult {
+            id: "c1".into(),
+            content: result.into(),
+            is_error: false,
+            code: None,
+        });
+        assert_eq!(
+            streamed.lines(),
+            &[Line::ToolCall {
+                id: "c1".into(),
+                name: "subagent".into(),
+                args: r#"{"prompt":"explore","model":"m"}"#.into(),
+                ok: Some(true),
+                code: None,
+                job_id: Some("job-1".into()),
+            }]
+        );
+
+        let history = vec![
+            Message {
+                annotations: Default::default(),
+                role: Role::Assistant,
+                content: vec![Content::ToolCall(rhema_core::ToolCall {
+                    id: "c1".into(),
+                    name: "subagent".into(),
+                    args: json!({ "prompt": "explore", "model": "m" }),
+                    provider_data: serde_json::Value::Null,
+                })],
+            },
+            Message {
+                annotations: Default::default(),
+                role: Role::Tool,
+                content: vec![Content::ToolResult(rhema_core::ToolResult::success(
+                    "c1", result,
+                ))],
             },
         ];
         let rebuilt = Transcript::from_history(&history);
@@ -747,6 +848,7 @@ mod tests {
                 args: String::new(),
                 ok: Some(false),
                 code: Some(1),
+                job_id: None,
             }
         );
     }

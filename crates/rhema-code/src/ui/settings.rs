@@ -571,9 +571,10 @@ fn appearance_strip(
             args: r#"{"command": "cargo test -p rhema-code"}"#.to_owned(),
             ok: Some(true),
             code: Some(0),
+            job_id: None,
         },
         theme,
-        icons.subagent,
+        icons,
     ));
 
     // The model's reply: the markdown renderer for the text, the

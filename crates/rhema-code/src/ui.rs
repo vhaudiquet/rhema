@@ -41,6 +41,7 @@ mod settings;
 mod status;
 #[cfg(test)]
 mod tests;
+mod tool_summary;
 
 /// One piece of a prompt card: the sprite that draws there and the
 /// cell rect it covers. The transcript render re-states them every
