@@ -12,7 +12,9 @@
 //! primitive a driver can persist, cancel, or steer around.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::blob::BlobStore;
@@ -142,7 +144,13 @@ impl ToolProgress for CallProgress<'_, '_> {
 /// An `Err` fails the step at the boundary it fired on, the engine never
 /// spends tokens on, or starts a side effect for, a session it could not
 /// commit.
-pub type CommitHook = Box<dyn Fn(&Session) -> Result<(), CommitError> + Send + Sync>;
+pub type CommitHook = Box<
+    dyn for<'a> Fn(
+            &'a Session,
+        ) -> Pin<Box<dyn Future<Output = Result<(), CommitError>> + Send + 'a>>
+        + Send
+        + Sync,
+>;
 
 /// The step engine: a provider, an optional tool resolver, and the fixed
 /// prompt/params it stamps into every request.
@@ -209,7 +217,7 @@ impl Agent {
         // new input included, is committed before the request spends
         // tokens on it. A death mid-stream leaves a file the next start
         // resumes from, instead of a turn that never happened.
-        self.checkpoint(session)?;
+        self.checkpoint(session).await?;
 
         let req = ModelRequest {
             system: self.system.clone(),
@@ -240,7 +248,7 @@ impl Agent {
         if out.stop_reason == StopReason::ToolUse && !call_indices.is_empty() {
             // Commit-before-execute: the intent is durable before the
             // first side effect, or nothing runs.
-            self.checkpoint(session)?;
+            self.checkpoint(session).await?;
             for i in call_indices {
                 let Some(Content::ToolCall(call)) = out.message.content.get(i) else {
                     continue;
@@ -297,7 +305,7 @@ impl Agent {
         // durable before the step is announced complete. A plain step
         // lands here too, so a final answer that never touches a tool is
         // still checkpointed.
-        self.checkpoint(session)?;
+        self.checkpoint(session).await?;
 
         events.emit(Event::StepEnd {
             usage: out.usage,
@@ -310,12 +318,12 @@ impl Agent {
     /// store's inline limit move into the blob store first, then the
     /// driver's commit hook runs. One copy of a screenshot, ever: the
     /// history holds the name from the next save on.
-    fn checkpoint(&self, session: &mut Session) -> Result<(), AgentError> {
+    async fn checkpoint(&self, session: &mut Session) -> Result<(), AgentError> {
         if let Some(store) = &self.blobs {
             crate::blob::externalize(&mut session.history, store);
         }
         match &self.commit {
-            Some(commit) => commit(session).map_err(AgentError::Commit),
+            Some(commit) => commit(session).await.map_err(AgentError::Commit),
             None => Ok(()),
         }
     }

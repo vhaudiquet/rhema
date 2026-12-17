@@ -199,7 +199,7 @@ async fn drive_cut_at_each_commit_reconciles_to_the_right_next_step() {
     let hooked = snapshots.clone();
     agent.set_commit_hook(Some(Box::new(move |session: &Session| {
         hooked.lock().unwrap().push(session.clone());
-        Ok(())
+        Box::pin(async { Ok(()) })
     })));
     let collected = snapshots.clone();
     let mut commit = move |session: &Session| {
@@ -344,7 +344,9 @@ async fn a_failure_is_classed_at_settle_time() {
     // A commit hook that cannot write is permanent: the same failure
     // repeats identically.
     let mut refusing = agent(vec![text_reply("unreachable")]);
-    refusing.set_commit_hook(Some(Box::new(|_| Err(CommitError("disk full".into())))));
+    refusing.set_commit_hook(Some(Box::new(|_| {
+        Box::pin(async { Err(CommitError("disk full".into())) })
+    })));
     let mut session = Session::default();
     let record = turn::submit(&mut session, "go", 1).unwrap();
     let mut commit = ok_commit;

@@ -341,11 +341,21 @@ async fn a_background_run_writes_a_child_session_and_announces_it() {
     assert!(handle.take_starts().is_empty(), "a drain empties the list");
 
     // Wait for the run to settle into the store.
+    // The settled status is the state to wait for, not the final
+    // assistant tail: the hook's last boundary write lands the tail
+    // before the child task settles the record, so the file can show
+    // a finished tail while the record is still `Running`.
     for _ in 0..200 {
         if store
             .load(&child)
             .unwrap()
-            .is_some_and(|session| kind::finished(&session))
+            .map(|session| {
+                snapshot(&session)
+                    .unwrap()
+                    .newest()
+                    .is_some_and(|record| record.status.is_terminal())
+            })
+            .unwrap_or(false)
         {
             break;
         }

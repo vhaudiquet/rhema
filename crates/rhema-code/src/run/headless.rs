@@ -556,9 +556,17 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     }
     if let Some(writer) = writer.clone() {
         agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-            writer
-                .save(session)
-                .map_err(|err| rhema_core::CommitError(err.to_string()))
+            // The save is an await point, not a synchronous stall on
+            // the engine's task: the fsyncs belong on the blocking
+            // pool.
+            let stamped = writer.stamp(session);
+            let writer = writer.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || writer.save_stamped(&stamped))
+                    .await
+                    .map_err(|err| rhema_core::CommitError(err.to_string()))?
+                    .map_err(|err| rhema_core::CommitError(err.to_string()))
+            })
         })));
     }
 

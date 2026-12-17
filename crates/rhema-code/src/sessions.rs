@@ -264,6 +264,14 @@ impl CheckpointWriter {
     pub fn save(&self, session: &Session) -> io::Result<()> {
         write_session(&self.path, &self.stamp(session))
     }
+
+    /// Writes an already-stamped session (a [`Self::stamp`] result)
+    /// through the same atomic store. The turn task splits stamp from
+    /// write so its terminal event never queues behind this save's
+    /// fsyncs: the event names the state, the write lands it.
+    pub fn save_stamped(&self, stamped: &Session) -> io::Result<()> {
+        write_session(&self.path, stamped)
+    }
 }
 
 /// Folds one engine event's usage into the shared accounting while the

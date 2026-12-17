@@ -473,7 +473,21 @@ async fn serve_connection(
                                 .zip(StoreSessionId::new(&*session_id.0).ok());
                             if let Some((store, id)) = commit {
                                 agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                                    store.save(&id, session).map_err(Into::into)
+                                    // A future, not a sync save: the
+                                    // write blocks, and the step must
+                                    // stay droppable at its own
+                                    // checkpoints.
+                                    let store = store.clone();
+                                    let id = id.clone();
+                                    let session = session.clone();
+                                    Box::pin(async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            store.save(&id, &session)
+                                        })
+                                        .await
+                                        .map_err(|err| rhema_core::CommitError(err.to_string()))?
+                                        .map_err(Into::into)
+                                    })
                                 })));
                             }
                             // The turn is a submission before it is a

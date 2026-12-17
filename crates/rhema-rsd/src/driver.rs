@@ -96,11 +96,18 @@ impl SessionContext {
         let lease = self.lease.clone();
         let base = self.session.clone();
         Box::new(move |core| {
+            // A future, not a sync write: the checkpoint blocks, and
+            // the step must stay droppable at its own checkpoints.
+            let dispatcher = dispatcher.clone();
+            let lease = lease.clone();
             let mut session = base.clone();
             session.core = core.clone();
-            dispatcher
-                .checkpoint(&lease, session)
-                .map_err(|err| CommitError(err.to_string()))
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || dispatcher.checkpoint(&lease, session))
+                    .await
+                    .map_err(|err| CommitError(err.to_string()))?
+                    .map_err(|err| CommitError(err.to_string()))
+            })
         })
     }
 }
@@ -221,8 +228,8 @@ mod commit_hook_tests {
     use crate::{DispatcherConfig, FixedClock, VolatileStore};
     use rhema_core::{Message, Role};
 
-    #[test]
-    fn the_commit_hook_persists_the_engine_state_under_the_run_lease() {
+    #[tokio::test]
+    async fn the_commit_hook_persists_the_engine_state_under_the_run_lease() {
         let dispatcher = Arc::new(Dispatcher::new(
             DispatcherConfig::default(),
             Arc::new(FixedClock::new(1_000)),
@@ -240,7 +247,7 @@ mod commit_hook_tests {
         let mut core = rhema_core::Session::default();
         core.history
             .push(Message::text(Role::User, "committed mid-run"));
-        ctx.commit_hook()(&core).unwrap();
+        ctx.commit_hook()(&core).await.unwrap();
 
         // A later holder of the same key resumes with the committed
         // intent: the hook wrote through the store, not into thin air.

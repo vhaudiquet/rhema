@@ -90,7 +90,7 @@ fn rig(provider: Arc<dyn ModelProvider>) -> Rig {
     let hook: CommitHook = Box::new(move |session: &Session| {
         hook_checkpoints.lock().unwrap().push(session.clone());
         hook_committed.notify_one();
-        Ok(())
+        Box::pin(async { Ok(()) })
     });
     let assembly = AgentAssembly {
         model: "claude-sonnet-4-5".into(),

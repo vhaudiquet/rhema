@@ -450,7 +450,7 @@ async fn the_commit_hook_fires_at_every_stream_boundary() {
                 .map(|message| format!("{:?}", message.role))
                 .unwrap_or_else(|| "empty".into());
             hook_log.push(format!("commit:{}:{role}", session.history.len()));
-            Ok(())
+            Box::pin(async { Ok(()) })
         }))
         .build()
         .unwrap();
@@ -509,11 +509,12 @@ async fn a_failing_commit_before_a_tool_fails_the_step_with_nothing_run() {
             // The boundaries decide one by one: the stream's input
             // commits, the call intent, the fire that guards side
             // effects, fails.
-            if session.history.len() >= 2 {
+            let verdict = if session.history.len() >= 2 {
                 Err(CommitError("disk full".into()))
             } else {
                 Ok(())
-            }
+            };
+            Box::pin(async move { verdict })
         }))
         .build()
         .unwrap();

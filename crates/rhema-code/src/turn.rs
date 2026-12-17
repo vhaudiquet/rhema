@@ -2,7 +2,7 @@
 //! runs OFF the UI thread and reports back through the UI event channel.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rhema_core::{Event, EventSink, Image, Message, ModelOutput, Role, Session};
@@ -176,6 +176,12 @@ pub fn spawn_turn_with_accounting(
     let writer = save.clone().map(|path| {
         crate::sessions::CheckpointWriter::new(path, accounting.clone(), transcript_mirror.clone())
     });
+    // The engine hook's in-flight write. A cancel drops the step
+    // future mid-save; the detached blocking task still lands, so the
+    // final checkpoint must wait on it before writing its own
+    // (otherwise the older write could rename over the newer one).
+    // The lock is held only to swap a handle, never across the write.
+    let inflight: InflightCheckpoint = Arc::new(Mutex::new(None));
     // Commit at every stream boundary: when the session persists to a
     // file, the engine hands it over before each request (the prompt
     // durable before tokens are spent), after the assistant message
@@ -184,10 +190,39 @@ pub fn spawn_turn_with_accounting(
     // each step's results, a death mid-turn, mid-first-stream
     // included, leaves a resumable file instead of no record at all.
     if let Some(writer) = writer.clone() {
+        let inflight = inflight.clone();
         agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-            writer
-                .save(session)
-                .map_err(|err| rhema_core::CommitError(err.to_string()))
+            // The save is an await point, not a synchronous stall: two
+            // fsyncs can queue behind a journal commit for seconds on
+            // a loaded disk, and while the step sits inside a sync
+            // save, the cancel watch around it cannot fire. The write
+            // itself runs on the blocking pool, and dropping this
+            // future mid-await leaves that write running — the slot
+            // keeps its handle for the final checkpoint's ordering.
+            let stamped = writer.stamp(session);
+            let writer = writer.clone();
+            let task = tokio::task::spawn_blocking(move || writer.save_stamped(&stamped));
+            // The slot owns a mirror task (the terminal checkpoint
+            // awaits it for ordering); this future mirrors the same
+            // completion, so a drop here abandons only the mirror,
+            // never the write.
+            let (done, done_rx) = tokio::sync::oneshot::channel();
+            let mirror = tokio::spawn(async move {
+                let outcome = match task.await {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(err)) => Err(rhema_core::CommitError(err.to_string())),
+                    Err(err) => Err(rhema_core::CommitError(err.to_string())),
+                };
+                let _ = done.send(outcome);
+            });
+            if let Ok(mut slot) = inflight.lock() {
+                *slot = Some(mirror);
+            }
+            Box::pin(async move {
+                done_rx
+                    .await
+                    .map_err(|err| rhema_core::CommitError(err.to_string()))?
+            })
         })));
     }
     // The cancel flag the executor polls is an atomic, the UI's is a
@@ -306,14 +341,23 @@ pub fn spawn_turn_with_accounting(
                 // committed intent (a call without its result) in the
                 // file, the next turn's revive closes exactly that, so it
                 // is a resume input now, not a half-finished write.
-                if let Some(writer) = &writer {
-                    let _ = writer.save(agent.session());
-                }
+                let stamped = writer.as_ref().map(|writer| writer.stamp(agent.session()));
+                let pending = inflight.lock().ok().and_then(|mut slot| slot.take());
                 let _ = events.send(UiEvent::TurnFinished {
                     agent: Box::new(agent),
                     result: result.map_err(|err| err.to_string()),
                     steer,
                 });
+                // The event is out. The final write follows any
+                // in-flight commit write (a dropped step left it
+                // running), and the task holds until both land: a
+                // process exiting on the event resumes from this file.
+                if let Some(pending) = pending {
+                    let _ = pending.await;
+                }
+                if let Some(task) = spawn_terminal_checkpoint(writer.as_ref(), stamped) {
+                    let _ = task.await;
+                }
             }
             None => {
                 // The drop can land between a committed tool call and its
@@ -321,17 +365,52 @@ pub fn spawn_turn_with_accounting(
                 // turn.
                 rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
                 settle_submission(&mut agent, submission.as_ref(), Outcome::Cancelled);
-                if let Some(writer) = &writer {
-                    let _ = writer.save(agent.session());
-                }
+                let stamped = writer.as_ref().map(|writer| writer.stamp(agent.session()));
+                let pending = inflight.lock().ok().and_then(|mut slot| slot.take());
                 let _ = events.send(UiEvent::TurnCancelled {
                     agent: Box::new(agent),
                     steer,
                 });
+                // The event is out. The final write follows any
+                // in-flight commit write (a dropped step left it
+                // running), and the task holds until both land: a
+                // process exiting on the event resumes from this file.
+                if let Some(pending) = pending {
+                    let _ = pending.await;
+                }
+                if let Some(task) = spawn_terminal_checkpoint(writer.as_ref(), stamped) {
+                    let _ = task.await;
+                }
             }
         }
     })
 }
+
+/// The chain's final checkpoint, off the event loop: a save is two
+/// fsyncs, and on a loaded disk a journal commit parks whoever waits
+/// behind it for seconds — too long for the terminal event to queue
+/// there (the Esc path then feels dead; a CI runner's 5s test window
+/// expires while the write spins). Stamp after the settlement, hand
+/// the durable write to the blocking pool. The caller sends the
+/// terminal event first and only then awaits the handle: the event
+/// carries the agent in memory, so nothing reads the file to learn
+/// the turn's end, and the task still ends with the file on disk (a
+/// process exiting on the event resumes from it).
+fn spawn_terminal_checkpoint(
+    writer: Option<&crate::sessions::CheckpointWriter>,
+    stamped: Option<Session>,
+) -> Option<JoinHandle<std::io::Result<()>>> {
+    let writer = writer?.clone();
+    let stamped = stamped?;
+    Some(tokio::task::spawn_blocking(move || {
+        writer.save_stamped(&stamped)
+    }))
+}
+
+/// The engine hook's in-flight write, shared with the terminal path:
+/// the handle is the mirror task's, and only its completion is
+/// awaited, never its result.
+type InflightCheckpoint = Arc<Mutex<Option<JoinHandle<()>>>>;
 
 /// Settles the chain's record at its end, warning on stderr when the
 /// transition is refused: the session is still the truth either way.
@@ -641,6 +720,45 @@ mod mock_tests {
         }
     }
 
+    /// The terminal event now leads its checkpoint (see
+    /// `spawn_terminal_checkpoint`), so a read right after the event
+    /// races the blocking-pool write — and the commit-hook saves make
+    /// the file parse long before the final one lands. `ready` tells
+    /// this poll when the file carries the state under test; the
+    /// store renames the file in complete, so a clean parse is the
+    /// whole save.
+    async fn wait_for_saved_session(
+        save: &std::path::PathBuf,
+        ready: impl Fn(&Session) -> bool,
+    ) -> Session {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(session) = HostAgent::load_session_from(save)
+                    && ready(&session)
+                {
+                    return session;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the terminal checkpoint never landed")
+    }
+
+    /// A `ready` for the settlement tests: the file's ledger record
+    /// for `id` has reached `status`.
+    fn settled_as(
+        id: &SubmissionId,
+        status: rhema_submissions::Status,
+    ) -> impl Fn(&Session) -> bool + '_ {
+        move |session| {
+            rhema_submissions::snapshot(session)
+                .ok()
+                .and_then(|snapshot| snapshot.get(id).map(|record| record.status == status))
+                .unwrap_or(false)
+        }
+    }
+
     fn watch_cancel() -> (watch::Sender<bool>, watch::Receiver<bool>) {
         watch::channel(false)
     }
@@ -816,7 +934,8 @@ mod mock_tests {
         let (_agent, result) = drive_turn_for_test(&mut rx, &mut transcript).await;
         assert!(result.is_ok());
 
-        let saved = HostAgent::load_session_from(&save).unwrap();
+        let saved =
+            wait_for_saved_session(&save, settled_as(&id, rhema_submissions::Status::Done)).await;
         let snapshot = rhema_submissions::snapshot(&saved).unwrap();
         let record = snapshot.get(&id).expect("the chain's record survived");
         assert_eq!(record.status, rhema_submissions::Status::Done);
@@ -854,7 +973,8 @@ mod mock_tests {
         let (_agent, result) = drive_turn_for_test(&mut rx, &mut transcript).await;
         assert!(result.is_err(), "the network death fails the chain");
 
-        let saved = HostAgent::load_session_from(&save).unwrap();
+        let saved =
+            wait_for_saved_session(&save, settled_as(&id, rhema_submissions::Status::Failed)).await;
         let snapshot = rhema_submissions::snapshot(&saved).unwrap();
         let record = snapshot.get(&id).expect("the chain's record survived");
         assert_eq!(record.status, rhema_submissions::Status::Failed);
@@ -917,7 +1037,8 @@ mod mock_tests {
         let (_agent, result) = drive_turn_for_test(&mut rx, &mut transcript).await;
         assert!(result.is_err(), "the rejected key fails the chain");
 
-        let mut saved = HostAgent::load_session_from(&save).unwrap();
+        let mut saved =
+            wait_for_saved_session(&save, settled_as(&id, rhema_submissions::Status::Failed)).await;
         let snapshot = rhema_submissions::snapshot(&saved).unwrap();
         let record = snapshot.get(&id).expect("the chain's record survived");
         assert_eq!(record.status, rhema_submissions::Status::Failed);
@@ -966,7 +1087,9 @@ mod mock_tests {
             }
         }
 
-        let saved = HostAgent::load_session_from(&save).unwrap();
+        let saved =
+            wait_for_saved_session(&save, settled_as(&id, rhema_submissions::Status::Cancelled))
+                .await;
         let snapshot = rhema_submissions::snapshot(&saved).unwrap();
         assert_eq!(
             snapshot.get(&id).unwrap().status,
@@ -1138,8 +1261,16 @@ mod mock_tests {
         let mut transcript = Transcript::new();
         let (_agent, result) = drive_turn_for_test(&mut rx, &mut transcript).await;
         assert!(result.is_ok());
-        let raw = std::fs::read_to_string(&save).unwrap();
-        assert!(raw.contains("\"history\""), "checkpoint written");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !std::fs::read_to_string(&save)
+                .map(|raw| raw.contains("\"history\""))
+                .unwrap_or(false)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the final checkpoint never landed");
         drop(cancel);
     }
 
@@ -1308,7 +1439,8 @@ mod mock_tests {
         let (_agent, result) = drive_turn_for_test(&mut rx, &mut transcript).await;
         assert!(result.is_ok());
 
-        let saved = HostAgent::load_session_from(&save).unwrap();
+        let saved =
+            wait_for_saved_session(&save, |session| (session.cost_usd - 1.7).abs() < 1e-9).await;
         // 600k uncached input at $1/M, 400k cached at $0.25/M, 500k
         // output at $2/M.
         assert!((saved.cost_usd - 1.7).abs() < 1e-9, "{}", saved.cost_usd);

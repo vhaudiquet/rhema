@@ -8,9 +8,10 @@ use crate::{Meta, SessionId, StoreError};
 ///
 /// Object-safe and thread-safe, so a frontend holds `Arc<dyn
 /// SessionStore>` and a backend is chosen at compile time. Every method
-/// is synchronous: the engine's [`rhema_core::CommitHook`] is called
-/// inside a step, and a backend that blocks there is the existing deal.
-/// Backends must not spawn their own work.
+/// is synchronous and blocking: the engine's [`rhema_core::CommitHook`]
+/// is called inside a step and awaits it from the blocking pool, so a
+/// backend that blocks is the existing deal. Backends must not spawn
+/// their own work.
 ///
 /// Absence is not failure: `load` of a never-saved id is `Ok(None)`,
 /// `delete` of one is `Ok(false)`, and a store that has never been

@@ -200,9 +200,19 @@ impl ChildRun {
         let store = self.store.clone();
         let child = self.child.clone();
         Box::new(move |session: &Session| {
-            store
-                .save(&child, session)
-                .map_err(|err| rhema_core::CommitError(err.to_string()))
+            // The store write is blocking I/O; as a future it is an
+            // await point, so a cancel drops the step here instead of
+            // queueing behind the write on the event loop. A dropped
+            // await leaves the spawned write running: the file lands.
+            let store = store.clone();
+            let child = child.clone();
+            let session = session.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || store.save(&child, &session))
+                    .await
+                    .map_err(|err| rhema_core::CommitError(err.to_string()))?
+                    .map_err(|err| rhema_core::CommitError(err.to_string()))
+            })
         })
     }
 

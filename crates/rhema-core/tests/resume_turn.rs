@@ -69,7 +69,7 @@ async fn resume_turn_appends_nothing_and_commits_each_boundary() {
         .provider(Arc::new(MockProvider::new(vec![text_reply("continued")])))
         .commit_hook(Box::new(move |session: &Session| {
             seen.lock().unwrap().push(session.history.len());
-            Ok(())
+            Box::pin(async { Ok(()) })
         }))
         .build()
         .unwrap();

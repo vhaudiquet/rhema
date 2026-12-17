@@ -9,9 +9,9 @@
 //! `rhema-provider-*` and `rhema-websearch-*`, so a frontend pulls only the
 //! store it uses.
 //!
-//! The trait is synchronous because the engine's
-//! [`rhema_core::CommitHook`] is: the backend blocks on the turn task, and
-//! no backend spawns. `save` returning `Ok` means the backend's durability
+//! The trait is synchronous and blocking: the engine's
+//! [`rhema_core::CommitHook`] awaits it from the blocking pool, and no
+//! backend spawns. `save` returning `Ok` means the backend's durability
 //! point was reached: a reader sees the old value or the new one, never a
 //! mix, and a crash after the return loses nothing. A missing id is
 //! absence, not an error; corruption surfaces on `load` and is tolerated
