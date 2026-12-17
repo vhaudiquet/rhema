@@ -40,6 +40,8 @@ pub struct Icons {
     pub browse: &'static str,
     /// The script badge, web code piped into an interpreter and run.
     pub script: &'static str,
+    /// The screenshot badge, a headless browser's page capture.
+    pub screenshot: &'static str,
     /// The run badge, shell effects with no file target.
     pub run: &'static str,
     /// The git badge, repository actions.
@@ -85,6 +87,7 @@ pub const UNICODE: Icons = Icons {
     network: "↧",
     browse: "⌂",
     script: "≡",
+    screenshot: "▣",
     run: "❯",
     git: "⑂",
     search: "⌕",
@@ -120,6 +123,7 @@ pub const NERD: Icons = Icons {
     network: "\u{f01da}",
     browse: "\u{f059f}",
     script: "\u{f0bc2}",
+    screenshot: "\u{f268}",
     run: "\u{f018d}",
     git: "\u{f02a2}",
     search: "\u{f0349}",

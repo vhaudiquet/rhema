@@ -479,6 +479,7 @@ fn registry() -> &'static Registry {
         let mut registry = Registry::new();
         registry.register(rhema_bash::websearch::NAME, search_intents);
         registry.register("lightpanda", lightpanda_intents);
+        registry.register("chromium", chromium_intents);
         registry.register(rhema_bash::vision::NAME, see_intents);
         registry.register(rhema_bash::jobs::NAME, job_intents);
         registry.register(rhema_bash::decision::NAME, decide_intents);
@@ -563,6 +564,40 @@ fn lightpanda_intents(call: &ProgramCall<'_>) -> Vec<IntentKind> {
     vec![IntentKind::Network(NetworkIntent::Browse {
         url: url.as_target(),
     })]
+}
+
+/// The `chromium` browser: `chromium --headless --screenshot=path url`
+/// captures the page, `--dump-dom url` reads it. Rhema-side like
+/// lightpanda: the browser ships in rhema's environment, not in the
+/// filter's registry. `--screenshot` is read in its attached form only
+/// (`=path`, chromium's documented shape); a run that names one url and
+/// one capture path is a screenshot, anything else stays raw. Other
+/// flags are attached-form or boolean and cannot pollute the operands.
+fn chromium_intents(call: &ProgramCall<'_>) -> Vec<IntentKind> {
+    let args = parse_args(call.args, FlagSpec::default());
+    let shots = args.values(&[], &["screenshot"]);
+    let shot = match shots.as_slice() {
+        [path] => Some(path.text.clone()),
+        // chromium's bare form writes to its default path
+        [] if args.has_flag(&[], &["screenshot"]) => Some("screenshot.png".to_owned()),
+        _ => None,
+    };
+    if let (Some(path), [url]) = (shot, args.operands.as_slice()) {
+        return vec![custom(
+            "screenshot",
+            format!("Took a screenshot of {} to {}", url.text, path),
+            Vec::new(),
+        )];
+    }
+    if args.has_flag(&[], &["dump-dom"]) {
+        let Some(url) = args.operands.first() else {
+            return Vec::new();
+        };
+        return vec![IntentKind::Network(NetworkIntent::Browse {
+            url: url.as_target(),
+        })];
+    }
+    Vec::new()
 }
 
 /// The `see` macro: paths to stage, or stdin when called with no path.
@@ -731,6 +766,7 @@ enum Badge {
     Network,
     Browse,
     Script,
+    Screenshot,
     Run,
     Git,
     Search,
@@ -752,6 +788,7 @@ impl Badge {
             Self::Network => icons.network,
             Self::Browse => icons.browse,
             Self::Script => icons.script,
+            Self::Screenshot => icons.screenshot,
             Self::Run => icons.run,
             Self::Git => icons.git,
             Self::Search => icons.search,
@@ -1100,6 +1137,11 @@ fn classify_custom(custom: &CustomIntent) -> Classified {
             label: custom.text.clone(),
             detail: None,
         },
+        "screenshot" => Classified::Fixed {
+            badge: Badge::Screenshot,
+            label: custom.text.clone(),
+            detail: None,
+        },
         "decide" => Classified::Fixed {
             badge: Badge::Thinking,
             label: custom.text.clone(),
@@ -1231,6 +1273,30 @@ mod tests {
         );
         // other subcommands stay unknown: the raw row survives
         assert_eq!(texts("lightpanda serve --port 9222"), Vec::<String>::new());
+        // the session's chromium shape, flags and all
+        assert_eq!(
+            texts(
+                "chromium --headless --no-sandbox --user-data-dir=.rhema/chrome-profile \
+                 --window-size=1280,800 --virtual-time-budget=5000 \
+                 --screenshot=.rhema/webshot.png http://localhost:3000"
+            ),
+            vec!["Took a screenshot of http://localhost:3000 to .rhema/webshot.png"]
+        );
+        // bare --screenshot keeps chromium's default path
+        assert_eq!(
+            texts("chromium --headless --screenshot https://example.com"),
+            vec!["Took a screenshot of https://example.com to screenshot.png"]
+        );
+        // --dump-dom is a page read
+        assert_eq!(
+            texts("chromium --headless --dump-dom https://example.com"),
+            vec!["Browsed the page https://example.com"]
+        );
+        // a windowed run with no capture stays raw
+        assert_eq!(
+            texts("chromium --headless --no-sandbox https://example.com"),
+            Vec::<String>::new()
+        );
         // a fetch saved to a file fed no pipe: the interpreter keeps
         // its own row
         assert_eq!(
