@@ -111,7 +111,7 @@ pub struct TranscriptSettings {
 impl TranscriptSettings {
     /// The hard byte ceiling for one rendered request: `None` keeps
     /// the absolute backstop, and a known input limit prices the window
-    /// at [`HARD_REQUEST_BYTES_PER_TOKEN`] bytes per token after any
+    /// at `HARD_REQUEST_BYTES_PER_TOKEN` bytes per token after any
     /// output reserve the request sets. The result never exceeds
     /// [`HARD_REQUEST_BYTES`].
     pub fn hard_request_bytes(&self, max_tokens: Option<u32>) -> usize {
