@@ -478,6 +478,7 @@ fn registry() -> &'static Registry {
     REGISTRY.get_or_init(|| {
         let mut registry = Registry::new();
         registry.register(rhema_bash::websearch::NAME, search_intents);
+        registry.register("lightpanda", lightpanda_intents);
         registry.register(rhema_bash::vision::NAME, see_intents);
         registry.register(rhema_bash::jobs::NAME, job_intents);
         registry.register(rhema_bash::decision::NAME, decide_intents);
@@ -524,6 +525,44 @@ fn search_intents(call: &ProgramCall<'_>) -> Vec<IntentKind> {
     let query = joined_target(&args.operands);
     let text = format!("Searched the web for {}", query.text);
     vec![custom("search", text, vec![query])]
+}
+
+/// The `lightpanda` browser: `lightpanda fetch <url> [flags...]` is a
+/// page read, the same intent as curl's no-save form, so the browse
+/// row and every body-consumer merge come free. Rhema-side rather than
+/// upstream: lightpanda ships in rhema's environment, not in the
+/// filter's registry. Other subcommands (`serve`, `browser`) stay
+/// unknown.
+fn lightpanda_intents(call: &ProgramCall<'_>) -> Vec<IntentKind> {
+    let Some(first) = call.args.first() else {
+        return Vec::new();
+    };
+    if first.text != "fetch" {
+        return Vec::new();
+    }
+    let args = parse_args(
+        &call.args[1..],
+        FlagSpec {
+            long_values: &[
+                "dump",
+                "dump-max-bytes",
+                "dump-dir",
+                "wait-selector",
+                "header",
+                "user-agent",
+                "proxy",
+                "timeout",
+                "output",
+            ],
+            ..FlagSpec::default()
+        },
+    );
+    let Some(url) = args.operands.first() else {
+        return Vec::new();
+    };
+    vec![IntentKind::Network(NetworkIntent::Browse {
+        url: url.as_target(),
+    })]
 }
 
 /// The `see` macro: paths to stage, or stdin when called with no path.
@@ -1180,6 +1219,18 @@ mod tests {
             texts("curl http://localhost:3100/shot.png > shot.png"),
             vec!["Downloaded http://localhost:3100/shot.png to shot.png"]
         );
+        // lightpanda fetch is a page read, flags and all
+        assert_eq!(
+            texts("lightpanda fetch https://example.com --dump markdown --dump-max-bytes 40000"),
+            vec!["Browsed the page https://example.com"]
+        );
+        // a value flag before the url must not eat it
+        assert_eq!(
+            texts("lightpanda fetch --wait-selector .content https://example.com"),
+            vec!["Browsed the page https://example.com"]
+        );
+        // other subcommands stay unknown: the raw row survives
+        assert_eq!(texts("lightpanda serve --port 9222"), Vec::<String>::new());
         // a fetch saved to a file fed no pipe: the interpreter keeps
         // its own row
         assert_eq!(
