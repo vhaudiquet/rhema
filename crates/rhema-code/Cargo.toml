@@ -43,10 +43,10 @@ rhema-skills = { path = "../rhema-skills", version = "0.6.2" }
 rhema-subagents = { path = "../rhema-subagents", version = "0.6.2" }
 # Bash command intent analysis: turns a shell command into the file and
 # directory effects it would have, for the transcript summary rows
-bash-intent-filter = { version = "0.1.0", default-features = false }
+bash-intent-filter = { version = "0.1.1", default-features = false }
 # Python script intent analysis: inline Python run through bash uses the
 # same report shape and transcript summary rows
-bash-intent-python = "0.1.0"
+bash-intent-python = "0.1.1"
 # The submission ledger a resumed session reconciles before any turn
 rhema-submissions = { path = "../rhema-submissions", version = "0.6.2" }
 # The bounded request view, when --transcript is set

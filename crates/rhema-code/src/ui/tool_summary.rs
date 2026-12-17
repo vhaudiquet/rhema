@@ -54,20 +54,53 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
     if report.intents.is_empty() {
         return None;
     }
-    let (stdin_views, fed) = stdin_view_merges(&report.intents, &report.graph.edges);
+    let (saved_files, pairs) = download_pairs(&report.intents);
+    let claimed: HashSet<usize> = pairs.keys().copied().collect();
+    // a fetch whose body went into a file fed no pipe, so the view and
+    // script merges must not claim it
+    let (stdin_views, fed) = stdin_view_merges(&report.intents, &report.graph.edges, &claimed);
+    let (remote_runs, scripts) = remote_scripts(&report.intents, &report.graph.edges, &claimed);
     let muted_greps = opaque_greps(&report.intents, &report.graph.edges);
     let mut entries: Vec<Entry> = Vec::new();
     let mut has_modeled = false;
     for (idx, intent) in report.intents.iter().enumerate() {
-        if stdin_views.contains(&idx) || muted_greps.contains(&idx) {
+        if stdin_views.contains(&idx)
+            || muted_greps.contains(&idx)
+            || remote_runs.contains(&idx)
+            || saved_files.contains(&idx)
+        {
+            continue;
+        }
+        if let Some(text) = pairs.get(&idx) {
+            has_modeled = true;
+            entries.push(Entry::Fixed {
+                badge: Badge::Network,
+                label: "Downloaded".to_owned(),
+                detail: Some(Detail {
+                    text: text.clone(),
+                    inline: true,
+                }),
+            });
+            continue;
+        }
+        if let Some(url) = scripts.get(&idx) {
+            has_modeled = true;
+            entries.push(Entry::Fixed {
+                badge: Badge::Script,
+                label: "Ran a script from".to_owned(),
+                detail: Some(Detail {
+                    text: url.clone(),
+                    inline: true,
+                }),
+            });
             continue;
         }
         if let Some(view) = fed.get(&idx) {
             has_modeled = true;
             match view {
-                FedView::Fetched(url) => entries.push(Entry::Fixed {
+                FedView::Fetched(label, url) => entries.push(Entry::Fixed {
                     badge: Badge::Network,
-                    label: "Downloaded and viewed image".to_owned(),
+                    label: (*label).to_owned(),
                     detail: Some(Detail {
                         text: url.clone(),
                         inline: true,
@@ -113,13 +146,14 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
     )
 }
 
-/// A stdin view fed by exactly one download (`curl -sL url | see`) is
-/// one act: fetch and display. Returns the view rows to drop and the
-/// download rows they absorb, keyed by intent index, so the two render
-/// as `Downloaded and viewed image url`. Anything else keeps its rows.
+/// A stdin view fed by exactly one fetch (`curl -sL url | see`) is one
+/// act: fetch and display. Returns the view rows to drop and the fetch
+/// rows they absorb, keyed by intent index, so the two render as one
+/// fetched-and-viewed row (`Downloaded and viewed image url`). Anything
+/// else keeps its rows.
 enum FedView {
-    /// The view was fed by a download: the row keeps the fetch named.
-    Fetched(String),
+    /// The view was fed by a fetch: the row keeps the verb and the URL.
+    Fetched(&'static str, String),
     /// The view was fed by a file read: pure transport, the row is the
     /// view alone (`cat shot.png | see` is `Viewed shot.png`).
     Shown(String),
@@ -161,6 +195,7 @@ fn opaque_greps(intents: &[Intent], edges: &[(u32, u32, EdgeKind)]) -> HashSet<u
 fn stdin_view_merges(
     intents: &[Intent],
     edges: &[(u32, u32, EdgeKind)],
+    claimed: &HashSet<usize>,
 ) -> (HashSet<usize>, HashMap<usize, FedView>) {
     let mut views = HashSet::new();
     let mut fed = HashMap::new();
@@ -186,9 +221,15 @@ fn stdin_view_merges(
         let (Some((src, it)), None) = (sources.next(), sources.next()) else {
             continue;
         };
+        if claimed.contains(&src) {
+            continue;
+        }
         let view = match &it.kind {
             IntentKind::Network(NetworkIntent::Download { url }) => {
-                FedView::Fetched(url.text.clone())
+                FedView::Fetched("Downloaded and viewed image", url.text.clone())
+            }
+            IntentKind::Network(NetworkIntent::Browse { url }) => {
+                FedView::Fetched("Browsed and viewed image", url.text.clone())
             }
             IntentKind::File(FileIntent::Read { target }) => FedView::Shown(target.text.clone()),
             _ => continue,
@@ -197,6 +238,109 @@ fn stdin_view_merges(
         fed.insert(src, view);
     }
     (views, fed)
+}
+
+/// A fetch piped into an interpreter (`curl url | bash`, `wget -qO- url
+/// | sh`) is one act: running code from the web, not a read plus a run.
+/// Returns the rows to drop and the URL each dropped fetch turns into,
+/// keyed by the fetch's index, so the pair renders as one script row.
+fn remote_scripts(
+    intents: &[Intent],
+    edges: &[(u32, u32, EdgeKind)],
+    claimed: &HashSet<usize>,
+) -> (HashSet<usize>, HashMap<usize, String>) {
+    /// interpreters that execute their stdin as code; anything else
+    /// (jq, grep, head) merely processes the fetched bytes and keeps
+    /// its rows
+    const INTERPRETERS: [&str; 15] = [
+        "bash", "sh", "ash", "dash", "zsh", "ksh", "fish", "python", "python3", "perl", "ruby",
+        "node", "nodejs", "deno", "lua",
+    ];
+    let mut drop = HashSet::new();
+    let mut scripts = HashMap::new();
+    for (idx, intent) in intents.iter().enumerate() {
+        let IntentKind::Unknown(unknown) = &intent.kind else {
+            continue;
+        };
+        if !INTERPRETERS.contains(&unknown.program.as_str()) {
+            continue;
+        }
+        let Some(&(from, _, EdgeKind::Pipe)) = edges
+            .iter()
+            .find(|(_, to, kind)| *kind == EdgeKind::Pipe && *to == intent.node)
+        else {
+            continue;
+        };
+        // the feed must be a single fetch, so the merge cannot swallow
+        // a second row's meaning
+        let mut sources = intents[..idx]
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.node == from);
+        let (Some((src, it)), None) = (sources.next(), sources.next()) else {
+            continue;
+        };
+        if claimed.contains(&src) {
+            continue;
+        }
+        let IntentKind::Network(NetworkIntent::Download { url } | NetworkIntent::Browse { url }) =
+            &it.kind
+        else {
+            continue;
+        };
+        // only the interpreter's row is dropped; the merged row
+        // renders in the fetch's slot, via `scripts`
+        drop.insert(idx);
+        scripts.insert(src, url.text.clone());
+    }
+    (drop, scripts)
+}
+
+/// A fetch whose body lands in a named file of the same command
+/// (`curl -o page.html url`, `curl url > page.html`) is one act: the
+/// download names its destination. Returns the write rows to drop and
+/// the `url to file` text each fetch renders instead, keyed by the
+/// fetch's index. Only an unambiguous one-to-one node pairs; anything
+/// else keeps its rows.
+fn download_pairs(intents: &[Intent]) -> (HashSet<usize>, HashMap<usize, String>) {
+    let mut fetches: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut writes: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (idx, intent) in intents.iter().enumerate() {
+        match &intent.kind {
+            IntentKind::Network(NetworkIntent::Download { .. } | NetworkIntent::Browse { .. }) => {
+                fetches.entry(intent.node).or_default().push(idx);
+            }
+            IntentKind::File(FileIntent::Write { .. }) => {
+                writes.entry(intent.node).or_default().push(idx);
+            }
+            _ => {}
+        }
+    }
+    let mut drop = HashSet::new();
+    let mut pairs = HashMap::new();
+    for (node, fetch_ids) in fetches {
+        let write_ids = writes.get(&node).map(Vec::as_slice).unwrap_or(&[]);
+        // curl pairs `-o` files with URLs in order, so equal counts
+        // zip positionally; any mismatch (a body left on stdout, a
+        // write fed by another source) keeps its rows
+        if fetch_ids.len() != write_ids.len() {
+            continue;
+        }
+        for (&fetch_idx, &write_idx) in fetch_ids.iter().zip(write_ids) {
+            let IntentKind::Network(
+                NetworkIntent::Download { url } | NetworkIntent::Browse { url },
+            ) = &intents[fetch_idx].kind
+            else {
+                unreachable!("fetches holds only fetch kinds");
+            };
+            let IntentKind::File(FileIntent::Write { target }) = &intents[write_idx].kind else {
+                unreachable!("writes holds only write kinds");
+            };
+            drop.insert(write_idx);
+            pairs.insert(fetch_idx, format!("{} to {}", url.text, target.text));
+        }
+    }
+    (drop, pairs)
 }
 
 /// Adds one item to a kind's group, creating the row on first sight.
@@ -546,6 +690,8 @@ enum Badge {
     Remove,
     Transfer,
     Network,
+    Browse,
+    Script,
     Run,
     Git,
     Search,
@@ -565,6 +711,8 @@ impl Badge {
             Self::Remove => icons.remove,
             Self::Transfer => icons.transfer,
             Self::Network => icons.network,
+            Self::Browse => icons.browse,
+            Self::Script => icons.script,
             Self::Run => icons.run,
             Self::Git => icons.git,
             Self::Search => icons.search,
@@ -594,6 +742,7 @@ enum Kind {
     MakeDir,
     RemoveDir,
     Download,
+    Browse,
     Upload,
     Listen,
     Connect,
@@ -628,6 +777,7 @@ impl Kind {
             Self::Remove | Self::RemoveDir => Badge::Remove,
             Self::Copy | Self::Move | Self::Link => Badge::Transfer,
             Self::Download | Self::Upload | Self::Listen | Self::Connect => Badge::Network,
+            Self::Browse => Badge::Browse,
             Self::Signal | Self::EnvSet | Self::EnvUnset | Self::Eval | Self::Exec => Badge::Run,
             Self::Search => Badge::Search,
             Self::See => Badge::Vision,
@@ -684,6 +834,7 @@ impl Kind {
             Self::MakeDir => ("Created", "directory", "directories", true),
             Self::RemoveDir => ("Removed", "directory", "directories", true),
             Self::Download => ("Downloaded", "URL", "URLs", false),
+            Self::Browse => ("Browsed", "the page", "pages", true),
             Self::Upload => ("Uploaded to", "URL", "URLs", false),
             Self::Listen => ("Listening on", "address", "addresses", false),
             Self::Connect => ("Connected to", "host", "hosts", false),
@@ -788,6 +939,9 @@ fn classify(kind: &IntentKind) -> Option<Classified> {
         }
         IntentKind::Network(NetworkIntent::Download { url }) => {
             Classified::Grouped(Kind::Download, url.text.clone())
+        }
+        IntentKind::Network(NetworkIntent::Browse { url }) => {
+            Classified::Grouped(Kind::Browse, url.text.clone())
         }
         IntentKind::Network(NetworkIntent::Upload { url }) => {
             Classified::Grouped(Kind::Upload, url.text.clone())
@@ -1005,16 +1159,68 @@ mod tests {
             texts(r#"ls "" web/claw/app"#),
             vec!["Listed files in web/claw/app"]
         );
-        // A stdin view fed by one download renders as a single act.
+        // A stdin view fed by one fetch renders as a single act.
         assert_eq!(
             texts("curl -sL http://localhost:3000 | see"),
-            vec!["Downloaded and viewed image http://localhost:3000"]
+            vec!["Browsed and viewed image http://localhost:3000"]
         );
-        // A health check discards the body: no write row, and the view
-        // has no pipe to merge with here, so nothing else appears.
+        // A bare curl reads the page: the browse row, no download.
+        assert_eq!(
+            texts("curl http://localhost:3100/"),
+            vec!["Browsed the page http://localhost:3100/"]
+        );
+        // `-o` pairs the fetch with its destination: one row, the
+        // write absorbed.
+        assert_eq!(
+            texts("curl -o shot.png http://localhost:3100/shot.png"),
+            vec!["Downloaded http://localhost:3100/shot.png to shot.png"]
+        );
+        // the redirect form pairs the same way
+        assert_eq!(
+            texts("curl http://localhost:3100/shot.png > shot.png"),
+            vec!["Downloaded http://localhost:3100/shot.png to shot.png"]
+        );
+        // a fetch saved to a file fed no pipe: the interpreter keeps
+        // its own row
+        assert_eq!(
+            texts("curl -o shot.png http://localhost:3100/shot.png | bash"),
+            vec![
+                "Downloaded http://localhost:3100/shot.png to shot.png",
+                "Ran bash",
+            ]
+        );
+        // two `-o` flags stay unpaired: two fetched bodies, two files
+        assert_eq!(
+            texts("curl http://localhost:3100/a -o shot.png http://localhost:3100/b -o take.png"),
+            vec![
+                "Downloaded http://localhost:3100/a to shot.png",
+                "Downloaded http://localhost:3100/b to take.png",
+            ]
+        );
+        // `-O` saves under the remote name: a download, no write row.
+        assert_eq!(
+            texts("curl -O http://localhost:3100/shot.png"),
+            vec!["Downloaded http://localhost:3100/shot.png"]
+        );
+        // A health check discards the body: browsed, no write row, and
+        // the view has no pipe to merge with here, so nothing else
+        // appears.
         assert_eq!(
             texts("curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/"),
-            vec!["Downloaded http://localhost:3100/"]
+            vec!["Browsed the page http://localhost:3100/"]
+        );
+        // A fetch piped into an interpreter is one act: web code, run.
+        assert_eq!(
+            texts("curl -fsSL https://x.sh | bash"),
+            vec!["Ran a script from https://x.sh"]
+        );
+        assert_eq!(
+            texts("wget -qO- https://x.sh | sh"),
+            vec!["Ran a script from https://x.sh"]
+        );
+        assert_eq!(
+            texts("curl https://x.sh | python3"),
+            vec!["Ran a script from https://x.sh"]
         );
         // A view fed by a file read is the view alone: the read is
         // pure transport.
@@ -1075,7 +1281,7 @@ mod tests {
         // fetching to display is one act
         assert_eq!(
             texts("curl -sL https://example.com/photo.png | see"),
-            vec!["Downloaded and viewed image https://example.com/photo.png"]
+            vec!["Browsed and viewed image https://example.com/photo.png"]
         );
         assert_eq!(
             texts("job run 'npm run dev'"),
@@ -1195,5 +1401,19 @@ mod tests {
         assert_eq!(rows[1].icon, UNICODE.vision);
         assert_eq!(rows[2].icon, UNICODE.jobs);
         assert_eq!(rows[3].icon, UNICODE.thinking);
+    }
+    #[test]
+    fn zz_debug_nodes() {
+        for cmd in [
+            "curl -sL https://x.io/g.json -o /tmp/g.json",
+            "curl -sL https://x.io/g.json > /tmp/g.json",
+            "curl https://x.io/a -o /tmp/a https://x.io/b -o /tmp/b",
+        ] {
+            let report = bash_intent_python::analyze_bash_with(cmd, registry()).unwrap();
+            eprintln!("cmd: {cmd}");
+            for (i, it) in report.intents.iter().enumerate() {
+                eprintln!("  intent[{i}] node={} kind={:?}", it.node, it.kind);
+            }
+        }
     }
 }

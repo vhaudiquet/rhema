@@ -36,6 +36,10 @@ pub struct Icons {
     pub transfer: &'static str,
     /// The network badge, downloads, uploads, and connections.
     pub network: &'static str,
+    /// The browse badge, a page fetched for reading rather than saved.
+    pub browse: &'static str,
+    /// The script badge, web code piped into an interpreter and run.
+    pub script: &'static str,
     /// The run badge, shell effects with no file target.
     pub run: &'static str,
     /// The git badge, repository actions.
@@ -59,7 +63,7 @@ pub struct Icons {
 /// in. The subagent badge is the delegation sign: `@`, work handed to
 /// another. The tool badges are a lined page for reads, a boxed plus for
 /// writes, a pencil for edits, a circled cross for removals, an arrow for
-/// moves, a down arrow for the network, a chevron for plain runs, a branch
+/// moves, a down arrow for the network, a house for page browses, parallel lines for piped scripts, a chevron for plain runs, a branch
 /// fork for git, a lens for web searches, an almost-equal for content
 /// matches, a blank rectangle for listings, and a circled plus for
 /// zooms.
@@ -79,6 +83,8 @@ pub const UNICODE: Icons = Icons {
     remove: "⊗",
     transfer: "→",
     network: "↧",
+    browse: "⌂",
+    script: "≡",
     run: "❯",
     git: "⑂",
     search: "⌕",
@@ -95,7 +101,7 @@ pub const UNICODE: Icons = Icons {
 /// present since Nerd Fonts v2.3.0; the old `nf-mdi-*` names and their
 /// F500-FD46 codepoints are the ones v3 dropped. The tool badges are
 /// Material's file-document, file-plus, pencil, trash-can, file-move,
-/// download, console, git, magnify, folder, and magnify-plus glyphs.
+/// download, web, script-text, console, git, magnify, folder, and magnify-plus glyphs.
 pub const NERD: Icons = Icons {
     thinking: "\u{f0eb}",
     context: nerd_gauge,
@@ -112,6 +118,8 @@ pub const NERD: Icons = Icons {
     remove: "\u{f0a79}",
     transfer: "\u{f0ab9}",
     network: "\u{f01da}",
+    browse: "\u{f059f}",
+    script: "\u{f0bc2}",
     run: "\u{f018d}",
     git: "\u{f02a2}",
     search: "\u{f0349}",
