@@ -253,6 +253,7 @@ async fn serve_connection(
                         title: None,
                         titled: false,
                         cancel: None,
+                        inflight_save: None,
                         queued: std::collections::VecDeque::new(),
                         last_used: std::time::Instant::now(),
                         memory: Arc::new(Mutex::new(AlwaysMemory::default())),
@@ -373,6 +374,7 @@ async fn serve_connection(
                         title: restored_title.clone(),
                         titled: restored_title.is_some(),
                         cancel: None,
+                        inflight_save: None,
                         queued: std::collections::VecDeque::new(),
                         last_used: std::time::Instant::now(),
                         memory: Arc::new(Mutex::new(AlwaysMemory::default())),
@@ -783,14 +785,30 @@ async fn run_one_turn(
             .map(|base| Arc::new(FileStore::new(base)))
             .zip(StoreSessionId::new(&*session_id.0).ok());
         if let Some((store, id)) = commit {
+            let app = Arc::clone(app);
+            let slot_id = session_id.0.to_string();
             agent.set_commit_hook(Some(Box::new(move |session: &Session| {
                 // A future, not a sync save: the write blocks, and the
                 // step must stay droppable at its own checkpoints.
                 let store = store.clone();
                 let id = id.clone();
                 let session = session.clone();
+                let app = Arc::clone(&app);
+                let slot_id = slot_id.clone();
                 Box::pin(async move {
-                    tokio::task::spawn_blocking(move || store.save(&id, &session))
+                    let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+                    let handle = tokio::task::spawn_blocking(move || {
+                        let saved = store.save(&id, &session);
+                        // Flipped inside the task, after the write: a
+                        // cancelled turn watching the flag goes on
+                        // only once this snapshot is fully on disk.
+                        done_tx.send_replace(true);
+                        saved
+                    });
+                    // Parked before the await: a cancel landing while
+                    // the write runs must still find the flag.
+                    app.set_inflight_save(&slot_id, Some(done_rx));
+                    handle
                         .await
                         .map_err(|err| rhema_core::CommitError(err.to_string()))?
                         .map_err(Into::into)
@@ -909,6 +927,10 @@ async fn run_one_turn(
                 .agent
                 .take()
                 .expect("the guard still holds the agent");
+            // The settle write must land after any commit save the
+            // cancel caught mid-flight: that save carries the turn
+            // still running, and landing last would win the file.
+            app.wait_inflight_save(&session_id.0).await;
             settle_turn(
                 agent.session_mut(),
                 &turn_id,

@@ -143,6 +143,13 @@ pub(crate) struct SessionSlot {
     pub(crate) titled: bool,
     /// The watch sender the prompt task listens to; `None` when idle.
     pub(crate) cancel: Option<watch::Sender<bool>>,
+    /// The done flag of the turn's commit-hook save still in flight,
+    /// if the cancel caught one: the blocking task flips it after its
+    /// write, and a cancelled turn watches it before its own settle
+    /// write. Without the wait, a turn dropped mid-commit lets the
+    /// stale snapshot (the turn still running) land after the settled
+    /// one and win the file.
+    pub(crate) inflight_save: Option<watch::Receiver<bool>>,
     /// Prompts that arrived mid-turn, oldest first, each answered
     /// when its turn ends. Empty between turns.
     pub(crate) queued: std::collections::VecDeque<QueuedPrompt>,
@@ -660,6 +667,35 @@ impl App {
     pub(crate) fn set_cancel(&self, id: &str, cancel: Option<watch::Sender<bool>>) {
         if let Some(slot) = self.lock().get_mut(id) {
             slot.cancel = cancel;
+        }
+    }
+
+    /// Parks the done flag of the commit-hook save that just
+    /// spawned, replacing the previous commit's, long since done.
+    pub(crate) fn set_inflight_save(&self, id: &str, done: Option<watch::Receiver<bool>>) {
+        if let Some(slot) = self.lock().get_mut(id) {
+            slot.inflight_save = done;
+        }
+    }
+
+    /// Waits out the turn's in-flight commit-hook save. A cancel
+    /// drops the turn future wherever it stood, mid-commit included:
+    /// the blocking write outlives the drop, and the caller's own
+    /// save must land after it, or the older snapshot overwrites the
+    /// newer one on disk. A sender that died with its task ends the
+    /// wait: that save writes nothing further.
+    pub(crate) async fn wait_inflight_save(&self, id: &str) {
+        let mut done = self
+            .lock()
+            .get_mut(id)
+            .and_then(|slot| slot.inflight_save.take());
+        let Some(done) = done.as_mut() else {
+            return;
+        };
+        while !*done.borrow_and_update() {
+            if done.changed().await.is_err() {
+                return;
+            }
         }
     }
 
