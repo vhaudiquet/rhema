@@ -43,7 +43,7 @@ pub(crate) struct SessionMeter {
     /// The cached subset of those prompts.
     cached_read_tokens: u64,
     /// USD the session has cost, at the card's rates.
-    cost_usd: f64,
+    pub(crate) cost_usd: f64,
     /// Tokens the most recent step left in context, its prompt plus
     /// its reply, the shape of the next request. Zero before the first
     /// step.

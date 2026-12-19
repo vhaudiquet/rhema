@@ -32,18 +32,20 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodId, AuthenticateRequest,
-    AuthenticateResponse, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
-    CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, Implementation,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionInfoUpdate,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UnstructuredCommandInput,
+    AuthenticateResponse, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate,
+    ContentBlock, ContentChunk, DeleteSessionRequest, DeleteSessionResponse, Implementation,
+    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
+    LoadSessionRequest, LoadSessionResponse, Meta, NewSessionRequest, NewSessionResponse,
+    PromptCapabilities, PromptRequest, PromptResponse, SessionCapabilities, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOption, SessionDeleteCapabilities, SessionId,
+    SessionInfoUpdate, SessionListCapabilities, SessionNotification, SessionStatus,
+    SessionStatusCapabilities, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
+    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
+use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
     Agent, Client, Error, Stdio, on_receive_notification, on_receive_request,
 };
@@ -61,11 +63,22 @@ use crate::backend;
 use crate::sink::{AcpSink, tool_kind};
 
 mod app;
+#[cfg(feature = "v2")]
+mod selects_v2;
+#[cfg(feature = "v2")]
+pub(crate) mod serve2;
 mod wire;
+#[cfg(feature = "v2")]
+pub use serve2::{serve_v2, serve_v2_over};
+#[cfg(feature = "v2")]
+pub(crate) mod approval2;
+#[cfg(feature = "v2")]
+pub(crate) mod sink2;
 
 use wire::*;
 
-pub(crate) use app::{App, SessionSlot, SlotRestore};
+#[allow(unused_imports)]
+pub(crate) use app::{App, LIST_PAGE, Route, SessionSlot, SlotRestore, paginate};
 /// Everything the `rhema acp` flags contribute; the rest comes from the
 /// stored config, exactly like the headless one-shot.
 #[derive(Debug, Clone, Default)]
@@ -151,7 +164,17 @@ async fn serve_connection(
             async move |_request: InitializeRequest, responder, _cx| {
                 responder.respond(
                     InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new().load_session(true))
+                        .agent_capabilities(
+                            AgentCapabilities::new()
+                                .load_session(true)
+                                .prompt_capabilities(PromptCapabilities::new().image(true))
+                                .session_capabilities(
+                                    SessionCapabilities::new()
+                                        .list(SessionListCapabilities::new())
+                                        .delete(SessionDeleteCapabilities::new())
+                                        .status(SessionStatusCapabilities::new()),
+                                ),
+                        )
                         .auth_methods(vec![AuthMethod::Agent(
                             AuthMethodAgent::new(
                                 AuthMethodId::new("rhema-stored"),
@@ -230,6 +253,7 @@ async fn serve_connection(
                         title: None,
                         titled: false,
                         cancel: None,
+                        queued: std::collections::VecDeque::new(),
                         last_used: std::time::Instant::now(),
                         memory: Arc::new(Mutex::new(AlwaysMemory::default())),
                     };
@@ -307,6 +331,13 @@ async fn serve_connection(
                         }
                     }
                     let provider = backend.provider.clone();
+                    // The listing facts the record carries come back
+                    // with it: the title the session earned under the
+                    // last connection lists under this one too, and
+                    // `titled` starts true so the update never
+                    // re-opens the question.
+                    let restored_title = rhema_session_store::driver_facts(&session)
+                        .1;
                     // The catalog lands before the agent builds, as in
                     // `session/new`: its card clamps the effort.
                     let catalog = app.catalog().await;
@@ -339,9 +370,10 @@ async fn serve_connection(
                         context_size,
                         pricing,
                         meter: Arc::new(Mutex::new(crate::sink::SessionMeter::default())),
-                        title: None,
-                        titled: false,
+                        title: restored_title.clone(),
+                        titled: restored_title.is_some(),
                         cancel: None,
+                        queued: std::collections::VecDeque::new(),
                         last_used: std::time::Instant::now(),
                         memory: Arc::new(Mutex::new(AlwaysMemory::default())),
                     };
@@ -359,21 +391,105 @@ async fn serve_connection(
         .on_receive_request(
             {
                 let app = app.clone();
+                async move |request: ListSessionsRequest, responder, _cx| {
+                    let (sessions, next_cursor) =
+                        app.list_sessions(request.cwd.as_deref(), request.cursor.as_deref())?;
+                    let mut response = ListSessionsResponse::new(sessions);
+                    if let Some(cursor) = next_cursor {
+                        response = response.next_cursor(cursor);
+                    }
+                    responder.respond(response)
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let app = app.clone();
+                async move |request: DeleteSessionRequest, responder, _cx| {
+                    let _deleted = app.delete_session(&request.session_id.0)?;
+                    responder.respond(DeleteSessionResponse::new())
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let app = app.clone();
+                async move |request: SessionStatusRequest, responder, _cx| {
+                    // Open: the slot holds the session in memory,
+                    // between turns or mid-turn alike. Saved: the
+                    // store has it, this connection does not. Neither:
+                    // the session never existed here.
+                    let in_memory = app
+                        .lock()
+                        .contains_key(request.session_id.0.as_ref());
+                    let status = if in_memory {
+                        SessionStatus::Open
+                    } else {
+                        let Some(base) = &app.base else {
+                            return Err(Error::invalid_params().data(format!(
+                                "session {}: no saved session",
+                                request.session_id.0
+                            )));
+                        };
+                        let Ok(id) = rhema_session_store::SessionId::new(&*request.session_id.0)
+                        else {
+                            return Err(Error::invalid_params()
+                                .data(format!("session {}: bad id", request.session_id.0)));
+                        };
+                        rhema_session_store_file::FileStore::new(base)
+                            .load(&id)
+                            .map_err(|err| {
+                                Error::internal_error().data(format!(
+                                    "session {}: {err}",
+                                    request.session_id.0
+                                ))
+                            })?
+                            .map(|_| SessionStatus::Saved)
+                            .ok_or_else(|| {
+                                Error::invalid_params().data(format!(
+                                    "session {}: no saved session",
+                                    request.session_id.0
+                                ))
+                            })?
+                    };
+                    responder.respond(SessionStatusResponse::new(status))
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let app = app.clone();
                 async move |request: PromptRequest, responder, cx| {
                     // A fresh handle per call: the spawned turn task
                     // needs its own Arc, and an AsyncFnMut closure may
                     // not give up what it captured.
                     let app = app.clone();
                     let mut prompt = String::new();
+                    let mut images = Vec::new();
                     for block in &request.prompt {
                         match block {
                             ContentBlock::Text(text) => prompt.push_str(&text.text),
-                            // Nothing beyond text is advertised, so a
-                            // non-text block is a client bug worth
-                            // naming.
+                            ContentBlock::Image(image) => {
+                                let media_type =
+                                    rhema_core::ImageMediaType::parse(&image.mime_type)
+                                        .ok_or_else(|| {
+                                            Error::invalid_params().data(format!(
+                                                "unsupported image type {}; the prompt capabilities advertise image/png, image/jpeg, image/gif and image/webp",
+                                                image.mime_type
+                                            ))
+                                        })?;
+                                images.push(rhema_core::Image::new(media_type, image.data.as_str()));
+                            }
+                            // Nothing beyond text and images is
+                            // advertised, so another block is a
+                            // client bug worth naming.
                             _ => {
-                                return Err(Error::invalid_request()
-                                    .data("only text prompt blocks are supported"));
+                                return Err(Error::invalid_request().data(
+                                    "only text and image prompt blocks are supported",
+                                ));
                             }
                         }
                     }
@@ -385,246 +501,55 @@ async fn serve_connection(
                     // that ride along. Any other slash spelling,
                     // a path, an unknown command, is model input
                     // like any other text.
-                    if let Some((name, args)) = slash_command(&prompt)
-                        && let Some(answer) = app.command(&session_id.0, &name, &args)?
-                    {
-                        app.remember_title(&session_id.0, &prompt);
-                        let _ = cx.send_notification(SessionNotification::new(
-                            session_id.clone(),
-                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                                ContentBlock::Text(TextContent::new(answer.message)),
-                            )),
-                        ));
-                        if !answer.selects.is_empty() {
-                            let _ = cx.send_notification(SessionNotification::new(
-                                session_id.clone(),
-                                SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-                                    answer.selects,
-                                )),
-                            ));
-                        }
-                        app.note_activity(&session_id.0, &cx);
-                        let _ = responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    let Some(responder) =
+                        split_command(&app, &cx, &session_id, &prompt, Some(responder)).await
+                    else {
                         return Ok(());
+                    };
+                    let route =
+                        app.route_prompt(&session_id.0, prompt, images, responder);
+                    match route {
+                        // A turn is in flight: the prompt is parked,
+                        // answered when its own turn ends.
+                        Ok(Route::Parked) => Ok(()),
+                        Ok(Route::Run(run)) => {
+                            let crate::serve::app::RunRoute {
+                                agent,
+                                memory,
+                                responder,
+                                prompt,
+                                images,
+                            } = *run;
+                            // The cancel watcher installs before the
+                            // chain spawns: a cancel that arrives while
+                            // the task is still starting must reach
+                            // the turn, not fall on the floor.
+                            let (cancel, cancelled) = watch::channel(false);
+                            app.set_cancel(&session_id.0, Some(cancel));
+                            // An independent tokio task, not `cx.spawn`:
+                            // the SDK polls its spawned tasks inside the
+                            // connection future, where a turn parked on a
+                            // permission answer would hold the very
+                            // dispatch loop that must route that answer.
+                            // Off the connection future, the park is a
+                            // plain runtime await and traffic keeps
+                            // flowing. The connection survives the
+                            // chain's end: every send below fails
+                            // harmlessly once it closes.
+                            tokio::spawn(prompt_chain(
+                                app.clone(),
+                                cx,
+                                session_id,
+                                prompt,
+                                images,
+                                responder,
+                                Some((agent, memory)),
+                                cancelled,
+                            ));
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
                     }
-                    let Some((agent, memory)) = app.take_agent(&session_id.0) else {
-                        return Err(Error::invalid_request()
-                            .data("unknown session, or a turn is already running for it"));
-                    };
-                    app.remember_title(&session_id.0, &prompt);
-                    let (meter, context_size, pricing) = {
-                        let sessions = app.lock();
-                        let slot = sessions.get(session_id.0.as_ref());
-                        (
-                            slot.map(|slot| slot.meter.clone()),
-                            slot.and_then(|slot| slot.context_size),
-                            slot.and_then(|slot| slot.pricing),
-                        )
-                    };
-                    let Some(meter) = meter else {
-                        return Err(Error::invalid_request()
-                            .data("unknown session, or a turn is already running for it"));
-                    };
-                    let (cancel, cancelled) = watch::channel(false);
-                    app.set_cancel(&session_id.0, Some(cancel));
-                    let mut sink = AcpSink::new(cx.clone(), session_id.clone()).measuring(
-                        meter.clone(),
-                        context_size,
-                        pricing,
-                    );
-                    let approval =
-                        Arc::new(AcpApproval::new(cx.clone(), session_id.clone(), memory));
-                    // An independent tokio task, not `cx.spawn`: the
-                    // SDK polls its spawned tasks inside the connection
-                    // future, where a turn parked on a permission answer
-                    // would hold the very dispatch loop that must route
-                    // that answer. Off the connection future, the park
-                    // is a plain runtime await and traffic keeps
-                    // flowing. The connection survives the turn's end:
-                    // every send below fails harmlessly once it closes.
-                    tokio::spawn(async move {
-                        // The guard holds the agent while the turn runs:
-                        // the arms below take it out and restore it
-                        // themselves, and a panic unwinding past them,
-                        // the turn's own, most likely, is what the drop
-                        // covers, so the slot's agent always comes home
-                        // and the slot keeps serving prompts.
-                        let mut restore = SlotRestore {
-                            app: app.clone(),
-                            id: Arc::clone(&session_id.0),
-                            agent: Some(agent),
-                        };
-                        // The block ends the pin's borrow of the agent
-                        // before the match takes it out of the guard.
-                        let turn_submission = {
-                            let agent = restore.agent.as_mut().expect("the guard was just filled");
-                            // The hook belongs to this turn's editor
-                            // connection: a fresh round, a fresh
-                            // approval bridge.
-                            agent.set_approval(approval);
-                            // Every stream boundary commits like the
-                            // TUI's and headless' runs: a turn that
-                            // dies mid-step leaves the last boundary
-                            // on disk instead of losing the whole turn.
-                            let commit = app
-                                .base
-                                .as_ref()
-                                .map(|base| Arc::new(FileStore::new(base)))
-                                .zip(StoreSessionId::new(&*session_id.0).ok());
-                            if let Some((store, id)) = commit {
-                                agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                                    // A future, not a sync save: the
-                                    // write blocks, and the step must
-                                    // stay droppable at its own
-                                    // checkpoints.
-                                    let store = store.clone();
-                                    let id = id.clone();
-                                    let session = session.clone();
-                                    Box::pin(async move {
-                                        tokio::task::spawn_blocking(move || {
-                                            store.save(&id, &session)
-                                        })
-                                        .await
-                                        .map_err(|err| rhema_core::CommitError(err.to_string()))?
-                                        .map_err(Into::into)
-                                    })
-                                })));
-                            }
-                            // The turn is a submission before it is a
-                            // model call: the record is saved with the
-                            // history before the first token is spent,
-                            // so a resumed process can tell a turn that
-                            // never started from one that died mid-step.
-                            let at = rhema_submissions::now();
-                            let submission = match rhema_submissions::turn::submit(
-                                agent.session_mut(),
-                                prompt.clone(),
-                                at,
-                            ) {
-                                Ok(record) => record,
-                                Err(err) => {
-                                    let _ = responder.respond_with_error(
-                                        Error::internal_error()
-                                            .data(format!("cannot record the turn: {err}")),
-                                    );
-                                    return;
-                                }
-                            };
-                            if let Err(err) = rhema_submissions::turn::start(
-                                agent.session_mut(),
-                                &submission.id,
-                                &prompt,
-                                at,
-                            ) {
-                                let _ = rhema_submissions::cancel(
-                                    agent.session_mut(),
-                                    &submission.id,
-                                    at,
-                                );
-                                let _ = responder.respond_with_error(
-                                    Error::internal_error()
-                                        .data(format!("cannot record the turn: {err}")),
-                                );
-                                return;
-                            }
-                            // The record did not become durable: do not
-                            // spend a token on work nothing records.
-                            if let Err(err) = app.save(&session_id.0, agent.session()) {
-                                let _ = rhema_submissions::settle(
-                                    agent.session_mut(),
-                                    &submission.id,
-                                    rhema_submissions::Outcome::Cancelled,
-                                    at,
-                                );
-                                let _ = responder.respond_with_error(
-                                    Error::internal_error()
-                                        .data(format!("cannot record the turn: {err}")),
-                                );
-                                return;
-                            }
-                            let turn = agent.turn(prompt, &mut sink);
-                            tokio::pin!(turn);
-                            let outcome = tokio::select! {
-                                _ = cancelled_turn(cancelled) => None,
-                                result = &mut turn => Some(result),
-                            };
-                            (outcome, submission.id)
-                        };
-                        let (outcome, turn_id) = turn_submission;
-                        // The hook was this turn's; a later command on
-                        // the slot must not checkpoint behind the
-                        // post-turn save below.
-                        if let Some(agent) = restore.agent.as_mut() {
-                            agent.set_commit_hook(None);
-                        }
-                        match outcome {
-                            Some(Ok(output)) => {
-                                let mut agent = restore
-                                    .agent
-                                    .take()
-                                    .expect("the guard still holds the agent");
-                                // A turn still asking for tools at the cap
-                                // is the protocol's max-turn-request stop,
-                                // not a failure; its calls already ran and
-                                // the history is valid for the next prompt.
-                                let stop = if output.stop_reason == EngineStop::ToolUse {
-                                    StopReason::MaxTurnRequests
-                                } else {
-                                    acp_stop(&output.stop_reason)
-                                };
-                                settle_turn(
-                                    agent.session_mut(),
-                                    &turn_id,
-                                    rhema_submissions::Outcome::Done,
-                                );
-                                app.persist(&session_id.0, agent.session());
-                                app.put_agent(&session_id.0, agent);
-                                app.note_activity(&session_id.0, &cx);
-                                let _ =
-                                    responder.respond(prompt_response(stop, &app, &session_id.0));
-                            }
-                            Some(Err(err)) => {
-                                let mut agent = restore
-                                    .agent
-                                    .take()
-                                    .expect("the guard still holds the agent");
-                                // The settle is the write; the repair
-                                // below is for the next prompt only, so
-                                // the file keeps what the turn left.
-                                settle_turn(agent.session_mut(), &turn_id, failure_outcome(&err));
-                                app.persist(&session_id.0, agent.session());
-                                rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
-                                app.put_agent(&session_id.0, agent);
-                                app.note_activity(&session_id.0, &cx);
-                                let _ = responder.respond_with_error(err_to_error(&err));
-                            }
-                            // Dropped mid-turn by session/cancel: the
-                            // history stays load-bearing for the next
-                            // prompt, and the protocol asks for this
-                            // stop reason even when the unwind errored.
-                            None => {
-                                let mut agent = restore
-                                    .agent
-                                    .take()
-                                    .expect("the guard still holds the agent");
-                                settle_turn(
-                                    agent.session_mut(),
-                                    &turn_id,
-                                    rhema_submissions::Outcome::Cancelled,
-                                );
-                                app.persist(&session_id.0, agent.session());
-                                rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
-                                app.put_agent(&session_id.0, agent);
-                                app.note_activity(&session_id.0, &cx);
-                                let _ = responder.respond(prompt_response(
-                                    StopReason::Cancelled,
-                                    &app,
-                                    &session_id.0,
-                                ));
-                            }
-                        }
-                    });
-                    Ok(())
                 }
             },
             on_receive_request!(),
@@ -683,10 +608,327 @@ async fn serve_connection(
     result.map_err(|err| anyhow::anyhow!("ACP connection failed: {err}"))
 }
 
+/// Serves one prompt that names a session command: the switch runs in
+/// place (no model call, no history entry), the answer streams as the
+/// turn's message, and the selects ride along so pickers re-render.
+/// `Some` hands the responder back when the prompt is model input
+/// after all; `None` means the prompt was consumed, answered in place
+/// or refused.
+async fn split_command(
+    app: &App,
+    cx: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    prompt: &str,
+    responder: Option<Responder<PromptResponse>>,
+) -> Option<Option<Responder<PromptResponse>>> {
+    let Some((name, args)) = slash_command(prompt) else {
+        return Some(responder);
+    };
+    let answer = match app.command(&session_id.0, &name, &args) {
+        Ok(Some(answer)) => answer,
+        // Not one of ours: model input like any other text.
+        Ok(None) => return Some(responder),
+        Err(err) => {
+            if let Some(responder) = responder {
+                let _ = responder.respond_with_error(err);
+            }
+            return None;
+        }
+    };
+    app.remember_title(&session_id.0, prompt);
+    let _ = cx.send_notification(SessionNotification::new(
+        session_id.clone(),
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+            answer.message,
+        )))),
+    ));
+    if !answer.selects.is_empty() {
+        let _ = cx.send_notification(SessionNotification::new(
+            session_id.clone(),
+            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(answer.selects)),
+        ));
+    }
+    app.note_activity(&session_id.0, cx);
+    if let Some(responder) = responder {
+        let _ = responder.respond(PromptResponse::new(StopReason::EndTurn));
+    }
+    None
+}
+
+/// One session's prompt chain: the prompt in hand runs, then every
+/// prompt parked behind it, in arrival order, each answered when its
+/// own turn ends. A parked prompt that names a command runs in place
+/// like a direct one would; the agent is home between turns, so the
+/// switch is free. The chain ends when the queue runs dry and the
+/// agent is home.
+#[allow(clippy::too_many_arguments)]
+async fn prompt_chain(
+    app: Arc<App>,
+    cx: ConnectionTo<Client>,
+    session_id: SessionId,
+    mut prompt: String,
+    mut images: Vec<rhema_core::Image>,
+    mut responder: Option<Responder<PromptResponse>>,
+    mut taken: Option<(HostAgent, Arc<Mutex<AlwaysMemory>>)>,
+    cancelled: watch::Receiver<bool>,
+) {
+    let mut cancelled = Some(cancelled);
+    loop {
+        if let Some(responder) = split_command(&app, &cx, &session_id, &prompt, responder).await {
+            app.remember_title(&session_id.0, &prompt);
+            run_one_turn(
+                &app,
+                &cx,
+                &session_id,
+                prompt,
+                std::mem::take(&mut images),
+                responder,
+                &mut taken,
+                cancelled.take(),
+            )
+            .await;
+        }
+        let Some(queued) = app.pop_queued(&session_id.0) else {
+            break;
+        };
+        prompt = queued.prompt;
+        images = queued.images;
+        responder = queued.responder;
+    }
+}
+
+/// One turn of a prompt chain: the session's agent out, the turn
+/// under it, the session's whole record of it, the response at the
+/// end. `taken` carries an agent a `session/prompt` route already
+/// took; a queued turn finds the agent home in the slot.
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
+async fn run_one_turn(
+    app: &Arc<App>,
+    cx: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    prompt: String,
+    images: Vec<rhema_core::Image>,
+    responder: Option<Responder<PromptResponse>>,
+    taken: &mut Option<(HostAgent, Arc<Mutex<AlwaysMemory>>)>,
+    cancelled: Option<watch::Receiver<bool>>,
+) {
+    let (agent, memory) = taken.take().unwrap_or_else(|| {
+        app.take_agent(&session_id.0).expect(
+            "a chain turn finds the agent home: the chain is the only taker and it puts the agent back between turns",
+        )
+    });
+    // The guard holds the agent while the turn runs: the arms below
+    // take it out and restore it themselves, and a panic unwinding
+    // past them, the turn's own, most likely, is what the drop covers,
+    // so the slot's agent always comes home and the slot keeps
+    // serving prompts.
+    let mut restore = SlotRestore {
+        app: app.clone(),
+        id: Arc::clone(&session_id.0),
+        agent: Some(agent),
+    };
+    let (meter, context_size, pricing) = {
+        let sessions = app.lock();
+        let slot = sessions.get(session_id.0.as_ref());
+        (
+            slot.map(|slot| slot.meter.clone()),
+            slot.and_then(|slot| slot.context_size),
+            slot.and_then(|slot| slot.pricing),
+        )
+    };
+    let Some(meter) = meter else {
+        // The slot was evicted mid-chain, which no path reaches
+        // today; if one ever does, the turn refuses and the agent
+        // goes home through the guard's drop.
+        if let Some(responder) = responder {
+            let _ = responder.respond_with_error(
+                Error::invalid_request().data("the session went away mid-chain"),
+            );
+        }
+        return;
+    };
+    let cancelled = match cancelled {
+        // The prompt handler installed the watcher before the chain
+        // spawned; reuse it.
+        Some(receiver) => receiver,
+        // Queue-borne turns install their own: the queue's prompts
+        // ran while no acceptance was outstanding.
+        None => {
+            let (cancel, receiver) = watch::channel(false);
+            app.set_cancel(&session_id.0, Some(cancel));
+            receiver
+        }
+    };
+    let mut sink =
+        AcpSink::new(cx.clone(), session_id.clone()).measuring(meter, context_size, pricing);
+    let approval = Arc::new(AcpApproval::new(cx.clone(), session_id.clone(), memory));
+    // The block ends the pin's borrow of the agent before the match
+    // takes it out of the guard.
+    let turn_submission = {
+        let agent = restore.agent.as_mut().expect("the guard was just filled");
+        // The hook belongs to this turn's editor connection: a fresh
+        // round, a fresh approval bridge.
+        agent.set_approval(approval);
+        // The listing facts ride every save this turn writes: stamped
+        // before the first one, the record lists from its first byte
+        // on disk.
+        app.stamp_driver_state(&session_id.0, agent.session_mut());
+        // Every stream boundary commits like the TUI's and headless'
+        // runs: a turn that dies mid-step leaves the last boundary on
+        // disk instead of losing the whole turn.
+        let commit = app
+            .base
+            .as_ref()
+            .map(|base| Arc::new(FileStore::new(base)))
+            .zip(StoreSessionId::new(&*session_id.0).ok());
+        if let Some((store, id)) = commit {
+            agent.set_commit_hook(Some(Box::new(move |session: &Session| {
+                // A future, not a sync save: the write blocks, and the
+                // step must stay droppable at its own checkpoints.
+                let store = store.clone();
+                let id = id.clone();
+                let session = session.clone();
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || store.save(&id, &session))
+                        .await
+                        .map_err(|err| rhema_core::CommitError(err.to_string()))?
+                        .map_err(Into::into)
+                })
+            })));
+        }
+        // The turn is a submission before it is a model call: the
+        // record is saved with the history before the first token is
+        // spent, so a resumed process can tell a turn that never
+        // started from one that died mid-step.
+        let at = rhema_submissions::now();
+        let submission =
+            match rhema_submissions::turn::submit(agent.session_mut(), prompt.clone(), at) {
+                Ok(record) => record,
+                Err(err) => {
+                    if let Some(responder) = responder {
+                        let _ = responder.respond_with_error(
+                            Error::internal_error().data(format!("cannot record the turn: {err}")),
+                        );
+                    }
+                    return;
+                }
+            };
+        if let Err(err) =
+            rhema_submissions::turn::start(agent.session_mut(), &submission.id, &prompt, at)
+        {
+            let _ = rhema_submissions::cancel(agent.session_mut(), &submission.id, at);
+            if let Some(responder) = responder {
+                let _ = responder.respond_with_error(
+                    Error::internal_error().data(format!("cannot record the turn: {err}")),
+                );
+            }
+            return;
+        }
+        // The record did not become durable: do not spend a token on
+        // work nothing records.
+        if let Err(err) = app.save(&session_id.0, agent.session()) {
+            let _ = rhema_submissions::settle(
+                agent.session_mut(),
+                &submission.id,
+                rhema_submissions::Outcome::Cancelled,
+                at,
+            );
+            if let Some(responder) = responder {
+                let _ = responder.respond_with_error(
+                    Error::internal_error().data(format!("cannot record the turn: {err}")),
+                );
+            }
+            return;
+        }
+        let turn = agent.turn_message(
+            rhema_core::Message::text_with_images(rhema_core::Role::User, prompt, images),
+            &mut sink,
+        );
+        tokio::pin!(turn);
+        let outcome = tokio::select! {
+            _ = cancelled_turn(cancelled) => None,
+            result = &mut turn => Some(result),
+        };
+        (outcome, submission.id)
+    };
+    let (outcome, turn_id) = turn_submission;
+    // The hook was this turn's; a later command on the slot must not
+    // checkpoint behind the post-turn save below.
+    if let Some(agent) = restore.agent.as_mut() {
+        agent.set_commit_hook(None);
+    }
+    match outcome {
+        Some(Ok(output)) => {
+            let mut agent = restore
+                .agent
+                .take()
+                .expect("the guard still holds the agent");
+            // A turn still asking for tools at the cap is the
+            // protocol's max-turn-request stop, not a failure; its
+            // calls already ran and the history is valid for the next
+            // prompt.
+            let stop = if output.stop_reason == EngineStop::ToolUse {
+                StopReason::MaxTurnRequests
+            } else {
+                acp_stop(&output.stop_reason)
+            };
+            settle_turn(
+                agent.session_mut(),
+                &turn_id,
+                rhema_submissions::Outcome::Done,
+            );
+            app.persist(&session_id.0, agent.session());
+            app.put_agent(&session_id.0, agent);
+            app.note_activity(&session_id.0, cx);
+            if let Some(responder) = responder {
+                let _ = responder.respond(prompt_response(stop, app, &session_id.0));
+            }
+        }
+        Some(Err(err)) => {
+            let mut agent = restore
+                .agent
+                .take()
+                .expect("the guard still holds the agent");
+            // The settle is the write; the repair below is for the
+            // next prompt only, so the file keeps what the turn left.
+            settle_turn(agent.session_mut(), &turn_id, failure_outcome(&err));
+            app.persist(&session_id.0, agent.session());
+            rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
+            app.put_agent(&session_id.0, agent);
+            app.note_activity(&session_id.0, cx);
+            if let Some(responder) = responder {
+                let _ = responder.respond_with_error(err_to_error(&err));
+            }
+        }
+        // Dropped mid-turn by session/cancel: the history stays
+        // load-bearing for the next prompt, and the protocol asks for
+        // this stop reason even when the unwind errored.
+        None => {
+            let mut agent = restore
+                .agent
+                .take()
+                .expect("the guard still holds the agent");
+            settle_turn(
+                agent.session_mut(),
+                &turn_id,
+                rhema_submissions::Outcome::Cancelled,
+            );
+            app.persist(&session_id.0, agent.session());
+            rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
+            app.put_agent(&session_id.0, agent);
+            app.note_activity(&session_id.0, cx);
+            if let Some(responder) = responder {
+                let _ =
+                    responder.respond(prompt_response(StopReason::Cancelled, app, &session_id.0));
+            }
+        }
+    }
+}
 /// Resolves once the cancel flag flips; a dropped sender (the session
 /// is gone) means never, the turn's own completion finishes the
 /// select then.
-async fn cancelled_turn(mut rx: watch::Receiver<bool>) {
+pub(crate) async fn cancelled_turn(mut rx: watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
             return;
@@ -701,7 +943,25 @@ async fn cancelled_turn(mut rx: watch::Receiver<bool>) {
 /// `/name` then free text. Only the names the session advertises
 /// route; any other slash spelling, a path, a guess, is model input
 /// like any other text.
-fn slash_command(prompt: &str) -> Option<(String, String)> {
+/// A session command, protocol-neutral: the name the prompt names,
+/// what it does, and the hint its argument accepts.
+pub(crate) struct CommandSpec {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) hint: &'static str,
+}
+
+impl CommandSpec {
+    pub(crate) fn new(name: &'static str, description: &'static str, hint: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            hint,
+        }
+    }
+}
+
+pub(crate) fn slash_command(prompt: &str) -> Option<(String, String)> {
     let first = prompt.trim_start().lines().next()?;
     let (name, args) = first
         .strip_prefix('/')?
@@ -713,7 +973,7 @@ fn slash_command(prompt: &str) -> Option<(String, String)> {
 
 /// Settles the prompt's turn submission, warning on stderr when the
 /// transition is refused: the turn's answer is on disk either way.
-fn settle_turn(
+pub(crate) fn settle_turn(
     session: &mut Session,
     id: &rhema_submissions::SubmissionId,
     outcome: rhema_submissions::Outcome,
@@ -726,7 +986,7 @@ fn settle_turn(
 
 /// The outcome a failed turn settles with. The failure class is read
 /// here, while the error is still in hand.
-fn failure_outcome(err: &HostAgentError) -> rhema_submissions::Outcome {
+pub(crate) fn failure_outcome(err: &HostAgentError) -> rhema_submissions::Outcome {
     let retryable = matches!(
         err,
         HostAgentError::Agent(agent) if agent.is_retryable()

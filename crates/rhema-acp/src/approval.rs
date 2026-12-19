@@ -33,21 +33,21 @@ use rhema_host_agent::Approval;
 /// declines and the turn moves on. A modal nobody answers otherwise
 /// parks the slot's worker forever, `session/cancel` cannot reach a
 /// blocked future.
-const APPROVAL_BUDGET: Duration = Duration::from_secs(300);
+pub(crate) const APPROVAL_BUDGET: Duration = Duration::from_secs(300);
 
 /// What the session remembers from past `always` answers: exact
 /// `name:argument` keys, allowed or rejected for the session's life.
 #[derive(Default)]
 pub(crate) struct AlwaysMemory {
-    allowed: HashSet<String>,
-    rejected: HashSet<String>,
+    pub(crate) allowed: HashSet<String>,
+    pub(crate) rejected: HashSet<String>,
 }
 
 impl AlwaysMemory {
     /// The key an answer is remembered under: tool name plus the one
     /// argument that identifies the action (the command), so "always"
     /// covers repeated identical work, never a different one.
-    fn key(call: &ToolCall) -> String {
+    pub(crate) fn key(call: &ToolCall) -> String {
         let command = call
             .args
             .get("command")

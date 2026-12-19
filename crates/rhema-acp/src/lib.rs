@@ -39,3 +39,37 @@ mod approval;
 mod sink;
 
 pub use serve::{AcpOptions, serve, serve_over};
+/// The protocol v2 serve path, behind the `v2` feature: `serve_v2`
+/// blocks over stdio, `serve_v2_over` awaits one transport, the seam
+/// an in-memory test client drives.
+#[cfg(feature = "v2")]
+pub use serve::{serve_v2, serve_v2_over};
+
+/// The pagination the `session/list` handler runs, exposed for the
+/// protocol tests: same behavior, page size in hand. Test-only; the
+/// shape is nothing a client depends on.
+#[cfg(feature = "mock")]
+#[doc(hidden)]
+pub mod test_support {
+    use rhema_session_store::Meta;
+    use std::path::Path;
+
+    /// The handler's pagination at its real page size.
+    pub fn paginate(
+        rows: Vec<Meta>,
+        cwd: Option<&Path>,
+        cursor: Option<&str>,
+    ) -> (Vec<Meta>, Option<String>) {
+        crate::serve::paginate(rows, cwd, cursor, crate::serve::LIST_PAGE)
+    }
+
+    /// The handler's pagination at a test-sized page.
+    pub fn paginate_rows_capped(
+        rows: Vec<Meta>,
+        cwd: Option<&Path>,
+        cursor: Option<&str>,
+        page: usize,
+    ) -> (Vec<Meta>, Option<String>) {
+        crate::serve::paginate(rows, cwd, cursor, page)
+    }
+}

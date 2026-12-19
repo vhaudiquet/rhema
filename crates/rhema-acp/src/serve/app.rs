@@ -4,15 +4,100 @@
 
 use super::wire::*;
 use super::*;
+use agent_client_protocol::v1::schema::SessionInfo;
+use agent_client_protocol::v1::{ConnectionTo, Responder};
 use rhema_session_store::SessionStore;
+
+use agent_client_protocol::v1::schema::PromptResponse;
 
 /// The most live sessions one connection holds. Real clients keep a
 /// handful open; the cap is the server's guard, not a quota clients
 /// will feel.
 const MAX_SLOTS: usize = 16;
 
+/// The rows one `session/list` page carries. The store's listing is
+/// already sorted; the page is a client-sized slice of it.
+pub(crate) const LIST_PAGE: usize = 100;
+
+/// One page of the store's listing, newest first, under the `session`
+/// request's filters. `cwd` keeps only rows stamped with that exact
+/// workspace root (paths compare as written: the same writer filled
+/// both sides), and rows a driver never stamped cannot answer a cwd
+/// filter, so they drop out of one; without a filter they list. The
+/// cursor resumes after a previous page, the key being the last row's
+/// `saved_at:id`; the next cursor rides when at least one row follows
+/// the page, so an exhausted listing never sends the client back.
+pub(crate) fn paginate_rows(
+    rows: Vec<rhema_session_store::Meta>,
+    cwd: Option<&std::path::Path>,
+    cursor: Option<&str>,
+) -> (Vec<rhema_session_store::Meta>, Option<String>) {
+    paginate(rows, cwd, cursor, LIST_PAGE)
+}
+
+/// [`paginate_rows`] with the page size in hand, the test seam: the
+/// wire tests drive pages without a 100-row store.
+pub(crate) fn paginate(
+    rows: Vec<rhema_session_store::Meta>,
+    cwd: Option<&std::path::Path>,
+    cursor: Option<&str>,
+    page_size: usize,
+) -> (Vec<rhema_session_store::Meta>, Option<String>) {
+    // The cursor is the last row the previous page carried. Rows sort
+    // by (saved_at desc, id asc), so the resume point is the first row
+    // strictly past it in that order.
+    let mut rows = rows
+        .into_iter()
+        .filter(|row| cursor.is_none_or(|cursor| row_key(row).as_str() < cursor))
+        .filter(|row| match cwd {
+            Some(cwd) => row.cwd.as_deref() == Some(cwd),
+            None => true,
+        });
+    let page: Vec<_> = (&mut rows).take(page_size).collect();
+    let next_cursor = if rows.next().is_some() {
+        page.last().map(row_key)
+    } else {
+        None
+    };
+    (page, next_cursor)
+}
+/// A prompt that arrived while the session's turn ran, waiting for
+/// the agent to come home. The responder rides along: the queue
+/// answers it when its turn ends, in arrival order.
+pub(crate) struct QueuedPrompt {
+    pub(crate) prompt: String,
+    pub(crate) images: Vec<rhema_core::Image>,
+    /// v1 answers when the turn ends; v2 answered on acceptance, so
+    /// there is nothing left to settle.
+    pub(crate) responder: Option<Responder<PromptResponse>>,
+}
+
+/// The prompts one session may hold waiting for its turn. Real
+/// type-ahead is a sentence or two; the cap is the guard, not a quota.
+const MAX_QUEUED: usize = 8;
+
+/// The prompt that starts its turn now: the agent out of the slot,
+/// its memory, and the prompt whole.
+pub(crate) struct RunRoute {
+    pub(crate) agent: HostAgent,
+    pub(crate) memory: Arc<Mutex<AlwaysMemory>>,
+    pub(crate) responder: Option<Responder<PromptResponse>>,
+    pub(crate) prompt: String,
+    pub(crate) images: Vec<rhema_core::Image>,
+}
+
+/// What [`App::route_prompt`] did with a prompt.
+pub(crate) enum Route {
+    /// The session's agent, out for this prompt to run now; the
+    /// prompt rides back to the caller whole, ready for its turn.
+    Run(Box<RunRoute>),
+    /// Parked behind a running turn; the chain answers it later.
+    Parked,
+}
+
 /// One live session: the agent between turns, the cancel sender of the
-/// turn in flight, and the `always` answers the session has collected.
+/// turn in flight, the prompts waiting for it, and the `always`
+/// answers the session has collected.
 pub(crate) struct SessionSlot {
     /// The provider kind the session rides on, a [`backend::PROVIDERS`]
     /// name, or `"mock"` under the mock feature. A model switch may
@@ -50,13 +135,17 @@ pub(crate) struct SessionSlot {
     /// The meter the session's turns record into: cumulative tokens
     /// and cost, alive across turns and model switches.
     pub(crate) meter: Arc<Mutex<crate::sink::SessionMeter>>,
-    /// The title the session's first prompt earns, sent once as a
-    /// `SessionInfoUpdate` and then never again; `titled` marks the
-    /// send, so later prompts never re-open the question.
+    /// The session's title: the first prompt's first line, or the
+    /// title a restored session already carries. Sent once as a
+    /// `SessionInfoUpdate` and then kept, so every save volunteers it
+    /// and every later connection lists it; `titled` marks the send.
     pub(crate) title: Option<String>,
     pub(crate) titled: bool,
     /// The watch sender the prompt task listens to; `None` when idle.
     pub(crate) cancel: Option<watch::Sender<bool>>,
+    /// Prompts that arrived mid-turn, oldest first, each answered
+    /// when its turn ends. Empty between turns.
+    pub(crate) queued: std::collections::VecDeque<QueuedPrompt>,
     /// Shared with the session's approval hooks.
     pub(crate) memory: Arc<Mutex<AlwaysMemory>>,
 }
@@ -445,12 +534,12 @@ impl App {
             .find(|row| row.provider == kind && row.card.id == model)
             .map(|row| &row.card);
         options.push(
-            SessionConfigSelectOption::new(current.clone(), model.to_owned()).description(
-                match current_card {
+            SessionConfigSelectOption::new(current.clone(), model.to_owned())
+                .description(match current_card {
                     Some(card) => card_description(kind, card),
                     None => kind.to_owned(),
-                },
-            ),
+                })
+                .meta(current_card.and_then(card_meta)),
         );
         for row in rows {
             let value = format!("{}/{}", row.provider, row.card.id);
@@ -459,7 +548,8 @@ impl App {
             }
             options.push(
                 SessionConfigSelectOption::new(value, option_name(&row.card))
-                    .description(card_description(row.provider, &row.card)),
+                    .description(card_description(row.provider, &row.card))
+                    .meta(card_meta(&row.card)),
             );
         }
         vec![
@@ -515,6 +605,57 @@ impl App {
         }
     }
 
+    /// Routes a prompt for a session: the agent, when it is home, out
+    /// for the prompt to run now; `Parked` when a turn is in flight,
+    /// the prompt behind it, answered when its own turn ends. The
+    /// route and the take share the lock, so a turn that ends between
+    /// a check and this call is a route, never a lost prompt. An
+    /// unknown session is a plain error, the busy message today's
+    /// clients know.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn route_prompt(
+        &self,
+        id: &str,
+        prompt: String,
+        images: Vec<rhema_core::Image>,
+        responder: Option<Responder<PromptResponse>>,
+    ) -> Result<Route, Error> {
+        let mut sessions = self.lock();
+        let Some(slot) = sessions.get_mut(id) else {
+            return Err(Error::invalid_request()
+                .data("unknown session, or a turn is already running for it"));
+        };
+        slot.last_used = std::time::Instant::now();
+        if let Some(agent) = slot.agent.take() {
+            return Ok(Route::Run(Box::new(RunRoute {
+                agent,
+                memory: slot.memory.clone(),
+                responder,
+                prompt,
+                images,
+            })));
+        }
+        if slot.queued.len() >= MAX_QUEUED {
+            return Err(Error::invalid_request().data(format!(
+                "session {id} already holds {MAX_QUEUED} prompts; wait for one to finish"
+            )));
+        }
+        slot.queued.push_back(QueuedPrompt {
+            prompt,
+            images,
+            responder,
+        });
+        Ok(Route::Parked)
+    }
+
+    /// The next parked prompt, oldest first; `None` between turns with
+    /// nothing waiting.
+    pub(crate) fn pop_queued(&self, id: &str) -> Option<QueuedPrompt> {
+        self.lock()
+            .get_mut(id)
+            .and_then(|slot| slot.queued.pop_front())
+    }
+
     /// Installs a cancel sender for the turn about to run.
     pub(crate) fn set_cancel(&self, id: &str, cancel: Option<watch::Sender<bool>>) {
         if let Some(slot) = self.lock().get_mut(id) {
@@ -522,13 +663,28 @@ impl App {
         }
     }
 
-    /// Fires the cancel flag of the session's running turn. No turn, no
-    /// effect: cancellation is idempotent by protocol.
+    /// Fires the cancel flag of the session's running turn, and
+    /// answers every prompt parked behind it: a client's stop is a
+    /// stop, not a stop-then-run-the-rest. No turn, no flag to fire —
+    /// an empty queue makes the whole call silent — and cancellation
+    /// is idempotent by protocol.
     pub(crate) fn cancel(&self, id: &str) {
         if let Some(slot) = self.lock().get(id)
             && let Some(cancel) = &slot.cancel
         {
             let _ = cancel.send(true);
+        }
+        let parked: Vec<QueuedPrompt> = {
+            let mut sessions = self.lock();
+            let Some(slot) = sessions.get_mut(id) else {
+                return;
+            };
+            slot.queued.drain(..).collect()
+        };
+        for queued in parked {
+            if let Some(responder) = queued.responder {
+                let _ = responder.respond(prompt_response(StopReason::Cancelled, self, id));
+            }
         }
     }
 
@@ -604,6 +760,15 @@ impl App {
             slot.kind = kind;
             slot.provider = provider;
             slot.model = model.clone();
+            // Stamp from the slot already in hand: `stamp_driver_state`
+            // locks again, and this block holds the lock.
+            let mut agent = agent;
+            agent.session_mut().driver_state = serde_json::json!({
+                "cwd": slot.workspace.to_string_lossy(),
+                "title": slot.title,
+                "kind": slot.kind,
+                "model": slot.model,
+            });
             slot.agent = Some(agent);
             let rows = slot.catalog_rows.clone();
             let (context_size, pricing) = Self::card_facts(&rows, kind, &model);
@@ -679,20 +844,29 @@ impl App {
     /// The commands a prompt's first line can name. A client lists
     /// them from this update; the same names route in `session/prompt`.
     pub(crate) fn available_commands(&self) -> AvailableCommandsUpdate {
-        AvailableCommandsUpdate::new(vec![
-            AvailableCommand::new(
+        AvailableCommandsUpdate::new(
+            Self::command_specs()
+                .into_iter()
+                .map(spec_command)
+                .collect(),
+        )
+    }
+
+    /// The session's commands, protocol-neutral: each serve path maps
+    /// these into its schema's `AvailableCommand`.
+    pub(crate) fn command_specs() -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new(
                 "thinking",
                 "Switch the reasoning effort this session thinks with",
-            )
-            .input(AvailableCommandInput::Unstructured(
-                UnstructuredCommandInput::new("minimal, low, medium, high, or max"),
-            )),
-            AvailableCommand::new("model", "Switch the model this session runs on").input(
-                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
-                    "provider/model, as the model picker lists them",
-                )),
+                "minimal, low, medium, high, or max",
             ),
-        ])
+            CommandSpec::new(
+                "model",
+                "Switch the model this session runs on",
+                "provider/model, as the model picker lists them",
+            ),
+        ]
     }
 
     /// Runs a prompt whose first line names one of the session's
@@ -805,14 +979,16 @@ impl App {
     pub(crate) fn remember_title(&self, id: &str, prompt: &str) {
         let mut sessions = self.lock();
         if let Some(slot) = sessions.get_mut(id)
-            && !slot.titled
+            && slot.title.is_none()
         {
             slot.title = title_of(prompt);
         }
     }
 
-    /// Reports the session's activity: the pending title (once) and
-    /// the last-activity timestamp, for clients that list sessions.
+    /// Reports the session's activity: the title (the first activity
+    /// only) and the last-activity timestamp, for clients that list
+    /// sessions. The title stays in the slot: the turn stamp writes it
+    /// into the saved record, so the next connection lists it.
     pub(crate) fn note_activity(&self, id: &str, cx: &ConnectionTo<Client>) {
         let update = {
             let mut sessions = self.lock();
@@ -820,13 +996,39 @@ impl App {
                 return;
             };
             let mut info = SessionInfoUpdate::new().updated_at(rfc3339_now());
-            if let Some(title) = slot.title.take() {
+            if let Some(title) = slot.title.clone()
+                && !slot.titled
+            {
                 info = info.title(title);
                 slot.titled = true;
             }
             SessionUpdate::SessionInfoUpdate(info)
         };
         let _ = cx.send_notification(SessionNotification::new(SessionId::new(id), update));
+    }
+
+    /// Volunteers the slot's listing facts into the session's
+    /// driver-owned state: the workspace root, the title, the model
+    /// and kind the session runs on. The store's listing reads the
+    /// first two (see `rhema_session_store::driver_facts`); the last
+    /// two are this driver's own record, read back by nothing today
+    /// but on disk for whoever asks next. Written once per turn,
+    /// before the turn's first save, so every commit hook that
+    /// persists a boundary carries them.
+    pub(crate) fn stamp_driver_state(&self, id: &str, session: &mut Session) {
+        let facts = {
+            let sessions = self.lock();
+            let Some(slot) = sessions.get(id) else {
+                return;
+            };
+            serde_json::json!({
+                "cwd": slot.workspace.to_string_lossy(),
+                "title": slot.title,
+                "kind": slot.kind,
+                "model": slot.model,
+            })
+        };
+        session.driver_state = facts;
     }
 
     /// The session's cumulative meter, for the turn about to run.
@@ -847,6 +1049,68 @@ impl App {
         }
     }
 
+    /// The saved sessions a `session/list` reports, newest first, one
+    /// page of [`LIST_PAGE`] rows. `cwd` filters to one workspace root
+    /// (paths compare as written: the same writer filled both sides);
+    /// `cursor` resumes after a previous page, the key being the last
+    /// row's `saved_at:id`. Rows a driver never stamped with a
+    /// workspace cannot answer a cwd filter and drop out of one.
+    /// The saved sessions as store rows, paged: each protocol version
+    /// maps these into its own `SessionInfo`.
+    pub(crate) fn list_rows(
+        &self,
+        cwd: Option<&std::path::Path>,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<rhema_session_store::Meta>, Option<String>), Error> {
+        let Some(base) = &self.base else {
+            return Ok((Vec::new(), None));
+        };
+        let rows = rhema_session_store_file::FileStore::new(base)
+            .list()
+            .map_err(|err| Error::internal_error().data(err.to_string()))?;
+        Ok(paginate_rows(rows, cwd, cursor))
+    }
+
+    pub(crate) fn list_sessions(
+        &self,
+        cwd: Option<&std::path::Path>,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<SessionInfo>, Option<String>), Error> {
+        let (page, next_cursor) = self.list_rows(cwd, cursor)?;
+        let sessions = page
+            .into_iter()
+            .map(|row| {
+                let cwd = row.cwd.unwrap_or_default();
+                SessionInfo::new(SessionId::new(row.id.as_str()), cwd)
+                    .title(row.title)
+                    .updated_at(rfc3339_millis(row.saved_at))
+            })
+            .collect();
+        Ok((sessions, next_cursor))
+    }
+
+    /// Deletes a saved session, dropping its live slot first: a
+    /// session in the middle of a turn refuses, one between turns
+    /// forgets everything. `Ok(false)` is a session the store never
+    /// had, still a successful delete (idempotent by protocol).
+    pub(crate) fn delete_session(&self, id: &str) -> Result<bool, Error> {
+        let slot = self.lock().remove(id);
+        if let Some(slot) = &slot
+            && slot.agent.is_none()
+        {
+            return Err(Error::invalid_request().data("a turn is already running for this session"));
+        }
+        let Some(base) = &self.base else {
+            return Ok(false);
+        };
+        let Ok(store_id) = rhema_session_store::SessionId::new(id) else {
+            return Err(Error::invalid_params().data(format!("session {id}: bad id")));
+        };
+        rhema_session_store_file::FileStore::new(base)
+            .delete(&store_id)
+            .map_err(|err| Error::internal_error().data(err.to_string()))
+    }
+
     /// Saves `session` under `id`, naming the failure.
     ///
     /// The prompt path uses this before the turn runs: a submission
@@ -860,6 +1124,17 @@ impl App {
             .save(&id, session)
             .map_err(|err| err.to_string())
     }
+}
+
+/// Maps a protocol-neutral spec into the v1 `AvailableCommand`.
+pub(crate) fn spec_command(
+    spec: crate::serve::CommandSpec,
+) -> agent_client_protocol::v1::schema::AvailableCommand {
+    agent_client_protocol::v1::schema::AvailableCommand::new(spec.name, spec.description).input(
+        agent_client_protocol::v1::schema::AvailableCommandInput::Unstructured(
+            agent_client_protocol::v1::schema::UnstructuredCommandInput::new(spec.hint),
+        ),
+    )
 }
 
 /// The answer a command turn streams: the text and the selects that

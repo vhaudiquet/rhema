@@ -53,6 +53,21 @@ pub(crate) fn title_of(prompt: &str) -> Option<String> {
     Some(title)
 }
 
+/// The list cursor a session row answers to: its sort position as
+/// `saved_at:id`. An opaque string to the client, an orderable key
+/// here, and stable across pages because rows never move in their
+/// sort.
+pub(crate) fn row_key(row: &rhema_session_store::Meta) -> String {
+    format!("{}:{}", row.saved_at, row.id.as_str())
+}
+
+/// The wall clock of `millis` since the epoch, RFC 3339 with
+/// milliseconds, UTC: the timestamp shape `SessionInfo` documents for
+/// a listing row.
+pub(crate) fn rfc3339_millis(millis: u64) -> String {
+    rfc3339(millis / 1000, (millis % 1000) as u32)
+}
+
 /// The session's cumulative totals on the ACP usage shape: totals
 /// across steps, cached prompts under the read key. `None` when the
 /// session vanished under the response.
@@ -138,6 +153,39 @@ pub(crate) fn card_description(provider: &str, card: &rhema_provider::ModelCard)
         parts.push(format!("{} ctx", format_tokens(limit)));
     }
     parts.join(" · ")
+}
+
+/// A model select choice's `_meta`: the card's facts a rich client
+/// renders as picker cards. Numbers carry their unit in the key; the
+/// names are the contract:
+///
+/// - `rhema/context_window`: the whole context, tokens
+/// - `rhema/input_usd_per_mtok` / `rhema/output_usd_per_mtok`: list
+///   pricing, US dollars per million tokens
+/// - `rhema/vision`: the card says the model reads images; absent
+///   means the card does not say
+///
+/// A plain client ignores `_meta` and loses nothing: the description
+/// line carries the same facts as text.
+pub(crate) fn card_meta(card: &rhema_provider::ModelCard) -> Option<Meta> {
+    let mut meta = Meta::new();
+    if let Some(limit) = card.input_token_limit {
+        meta.insert("rhema/context_window".to_owned(), serde_json::json!(limit));
+    }
+    if let Some(pricing) = card.pricing {
+        meta.insert(
+            "rhema/input_usd_per_mtok".to_owned(),
+            serde_json::json!(pricing.input_per_mtok),
+        );
+        meta.insert(
+            "rhema/output_usd_per_mtok".to_owned(),
+            serde_json::json!(pricing.output_per_mtok),
+        );
+    }
+    if let Some(vision) = card.supports_vision {
+        meta.insert("rhema/vision".to_owned(), serde_json::json!(vision));
+    }
+    if meta.is_empty() { None } else { Some(meta) }
 }
 
 /// Humanizes a token count the way the TUI's picker does: 1_048_576 →

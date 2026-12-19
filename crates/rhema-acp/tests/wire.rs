@@ -11,11 +11,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1::schema::{
-    AuthenticateRequest, CancelNotification, ContentBlock, InitializeRequest, InitializeResponse,
-    LoadSessionRequest, NewSessionRequest, NewSessionResponse, PermissionOptionId, PromptRequest,
-    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    AuthenticateRequest, CancelNotification, ContentBlock, DeleteSessionRequest, InitializeRequest,
+    InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+    NewSessionRequest, NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory, SessionId,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason,
+    SessionNotification, SessionStatus, SessionStatusRequest, SessionUpdate,
+    SetSessionConfigOptionRequest, StopReason,
 };
 use agent_client_protocol::{Channel, Client, on_receive_notification, on_receive_request};
 use rhema_acp::AcpOptions;
@@ -518,8 +520,11 @@ async fn cancel_drops_a_hung_turn() {
             // missing one.
             let saved = saved_session(&session_dir, &session);
             let ledger = snapshot(&saved).expect("the ledger parses");
-            let record = ledger.newest().expect("the prompt left a record");
-            assert_eq!(record.kind.as_str(), "turn");
+            let record = ledger
+                .iter()
+                .rev()
+                .find(|record| record.kind.as_str() == "turn")
+                .expect("the prompt left a record");
             assert_eq!(record.status, Status::Cancelled);
             assert_eq!(record.outcome, Some(rhema_submissions::Outcome::Cancelled));
 
@@ -932,8 +937,8 @@ async fn the_model_picker_advertises_the_active_model_and_switches_it() {
                     "bogus/model",
                 ))
                 .block_task()
-                .await
-                .expect_err("an unknown kind must not switch");
+                .await;
+            let bogus = bogus.expect_err("an unknown kind must not switch");
             assert_eq!(
                 bogus.code,
                 agent_client_protocol::v1::schema::ErrorCode::InvalidParams
@@ -1615,6 +1620,380 @@ async fn a_load_reconciles_an_unregistered_kind_to_interrupted() {
                 record.payload,
                 json!({ "command": "sleep 1" }),
                 "the payload is never touched"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+/// The listing a `session/list` answers with.
+async fn list_sessions(
+    cx: &agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>,
+) -> ListSessionsResponse {
+    cx.send_request(ListSessionsRequest::new())
+        .block_task()
+        .await
+        .expect("session/list")
+}
+
+/// A session listed by its workspace root.
+fn row_for<'a>(
+    response: &'a ListSessionsResponse,
+    workspace: &Path,
+) -> Option<&'a agent_client_protocol::v1::schema::SessionInfo> {
+    response
+        .sessions
+        .iter()
+        .find(|row| row.cwd == workspace.to_path_buf())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_list_reports_saved_sessions_with_their_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    let other = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+
+    let outcome = with_agent(
+        options(vec![reply("one"), reply("two")], &session_dir),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+
+            // Two prompts, two workspaces, two rows.
+            let first = new_session(&cx, &workspace).await.session_id;
+            cx.send_request(PromptRequest::new(
+                first.clone(),
+                vec![ContentBlock::from("first prompt")],
+            ))
+            .block_task()
+            .await
+            .expect("first prompt");
+            let second = new_session(&cx, &other).await.session_id;
+            cx.send_request(PromptRequest::new(
+                second.clone(),
+                vec![ContentBlock::from("second prompt")],
+            ))
+            .block_task()
+            .await
+            .expect("second prompt");
+
+            let response = list_sessions(&cx).await;
+            assert_eq!(response.sessions.len(), 2, "both saves list: {response:?}");
+            assert_eq!(
+                response.next_cursor, None,
+                "an exhausted listing pages nowhere"
+            );
+
+            let row = row_for(&response, &workspace).expect("the first session lists");
+            assert_eq!(row.title.as_deref(), Some("first prompt"));
+            assert!(row.updated_at.is_some(), "the row carries a save time");
+
+            // A cwd filter answers one workspace's rows only.
+            let filtered = cx
+                .send_request(ListSessionsRequest::new().cwd(workspace.to_path_buf()))
+                .block_task()
+                .await
+                .expect("session/list with cwd");
+            assert_eq!(filtered.sessions.len(), 1);
+            assert_eq!(filtered.sessions[0].title.as_deref(), Some("first prompt"));
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_session_stays_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+
+    let outcome = with_agent(
+        options(vec![reply("to be forgotten")], &session_dir),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            cx.send_request(PromptRequest::new(
+                session.clone(),
+                vec![ContentBlock::from("delete me")],
+            ))
+            .block_task()
+            .await
+            .expect("the prompt");
+
+            assert_eq!(list_sessions(&cx).await.sessions.len(), 1);
+            cx.send_request(DeleteSessionRequest::new(session.clone()))
+                .block_task()
+                .await
+                .expect("session/delete");
+            assert!(
+                list_sessions(&cx).await.sessions.is_empty(),
+                "the deleted session lists nowhere"
+            );
+            // Deleting again is silence, not an error: the delete is
+            // idempotent by protocol.
+            cx.send_request(DeleteSessionRequest::new(session.clone()))
+                .block_task()
+                .await
+                .expect("a second delete");
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_list_page_resumes_after_its_cursor() {
+    use rhema_session_store::Meta;
+
+    let row = |n: u64| Meta {
+        id: rhema_session_store::SessionId::new(format!("s{n}")).unwrap(),
+        saved_at: 1_700_000_000_000 + n,
+        bytes: 10,
+        opening_prompt: None,
+        cwd: Some(std::path::PathBuf::from("/ws")),
+        title: None,
+    };
+    let rows = vec![row(3), row(2), row(1)];
+
+    // The whole listing fits one page: it ends, it sends nobody back.
+    let (page, cursor) = rhema_acp::test_support::paginate(rows.clone(), None, None);
+    assert_eq!(page.len(), 3);
+    assert_eq!(cursor, None);
+
+    // A page that stops at the cap names where the next one starts.
+    let (page, cursor) = rhema_acp::test_support::paginate_rows_capped(rows.clone(), None, None, 2);
+    assert_eq!(page.len(), 2);
+    let cursor = cursor.expect("a follow-up page exists");
+    let (page, cursor) =
+        rhema_acp::test_support::paginate_rows_capped(rows, None, Some(&cursor), 2);
+    assert_eq!(page.len(), 1, "the resume keeps the newest row out");
+    assert_eq!(cursor, None, "the tail ends the listing");
+
+    // A cwd filter keeps only the rows stamped with that root.
+    let mut elsewhere = row(9);
+    elsewhere.cwd = Some(std::path::PathBuf::from("/elsewhere"));
+    let mixed = vec![elsewhere, row(1)];
+    let (page, _) =
+        rhema_acp::test_support::paginate(mixed, Some(std::path::Path::new("/ws")), None);
+    assert_eq!(page.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_status_tells_residency() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+
+    let outcome = with_agent(
+        options(vec![reply("kept")], &session_dir),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+
+            // A session this connection created is open, turn running
+            // or not.
+            let status = cx
+                .send_request(SessionStatusRequest::new(session.clone()))
+                .block_task()
+                .await
+                .expect("session/status");
+            assert_eq!(status.status, SessionStatus::Open);
+
+            // A session that never existed here is neither open nor
+            // saved.
+            let missing = cx
+                .send_request(SessionStatusRequest::new(SessionId::new(
+                    "rhema-no-such-session-0000000000000000-000".to_owned(),
+                )))
+                .block_task()
+                .await;
+            assert!(missing.is_err(), "an unknown session has no status");
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+/// Waits until a tool-call update names `status`, so a test can hold
+/// its position while the agent's turn is provably mid-flight.
+async fn until_tool_status(updates: &Updates, status: &str) {
+    for _ in 0..200 {
+        if tool_updates(updates)
+            .iter()
+            .any(|(_, state)| state == status)
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no tool call reached {status} in time; updates: {updates:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_arrives_mid_turn_runs_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let collected = updates.clone();
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+
+    // The first turn runs one real `sleep`, so the second prompt can
+    // arrive while the agent is provably busy.
+    let outcome = with_agent(
+        options(
+            vec![
+                reply_call("t1", "echo go; sleep 0.4"),
+                reply("first done"),
+                reply("second done"),
+            ],
+            &session_dir,
+        ),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+
+            let first = cx.send_request(PromptRequest::new(
+                session.clone(),
+                vec![ContentBlock::from("first")],
+            ));
+            // Hold the future: the prompt returns when its turn ends.
+            let first = tokio::spawn(async move { first.block_task().await });
+
+            // The turn is mid-flight once its tool call starts.
+            until_tool_status(&collected, "Some(InProgress)").await;
+            let second = cx
+                .send_request(PromptRequest::new(
+                    session.clone(),
+                    vec![ContentBlock::from("second")],
+                ))
+                .block_task()
+                .await
+                .expect("a mid-turn prompt parks instead of erroring");
+
+            // The parked prompt answers when its own turn ends, after
+            // the first one's.
+            let second_stop = tokio::spawn(async move { second });
+            let (first, _second) = tokio::join!(first, second_stop);
+            let first = first.unwrap().expect("first prompt");
+            assert_eq!(first.stop_reason, StopReason::EndTurn);
+
+            let texts = chunk_texts(&collected);
+            let first_at = texts
+                .iter()
+                .position(|text| text == "first done")
+                .expect("the first turn streamed");
+            let second_at = texts
+                .iter()
+                .position(|text| text == "second done")
+                .expect("the queued turn streamed");
+            assert!(
+                first_at < second_at,
+                "the first turn's answer streams before the queued turn's"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_answers_the_parked_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let collected = updates.clone();
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+
+    let outcome = with_agent(
+        options(
+            // The call, the step that reads its result, then the
+            // queued turn's answer: "never" names the text that must
+            // not stream past the cancel.
+            vec![
+                reply_call("t1", "echo go; sleep 5"),
+                reply("tool result read"),
+                reply("never"),
+            ],
+            &session_dir,
+        ),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+
+            let first = cx.send_request(PromptRequest::new(
+                session.clone(),
+                vec![ContentBlock::from("first")],
+            ));
+            let first = tokio::spawn(async move { first.block_task().await });
+            until_tool_status(&collected, "Some(InProgress)").await;
+
+            // Park a prompt, then stop the session. The parked
+            // prompt's future stays pending: only the cancel answers
+            // it, so the cancel goes out while it is in flight.
+            let second = cx.send_request(PromptRequest::new(
+                session.clone(),
+                vec![ContentBlock::from("second")],
+            ));
+
+            cx.send_notification(CancelNotification::new(session.clone()))
+                .map_err(|err| agent_client_protocol::Error::internal_error().data(err.to_string()))
+                .expect("cancel notification");
+
+            let first = first.await.unwrap().expect("the running turn answers");
+            assert_eq!(first.stop_reason, StopReason::Cancelled);
+            let second = second
+                .block_task()
+                .await
+                .expect("the parked prompt answers");
+            assert_eq!(
+                second.stop_reason,
+                StopReason::Cancelled,
+                "a stop is a stop, not a stop-then-run-the-rest"
+            );
+            let texts = chunk_texts(&collected);
+            assert!(
+                !texts.iter().any(|text| text == "never"),
+                "nothing queued ran past the cancel"
             );
             Ok(())
         },
