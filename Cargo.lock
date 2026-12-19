@@ -517,9 +517,9 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bash-intent-filter"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd9660d94571465b3dfb680af1d8d1eb4991cb78d841b453007f09092bef9b2d"
+checksum = "73bdb14d281f630a75302e8463d9adf55ed64689e7cc3a37d2204699cd76d8f3"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -529,9 +529,9 @@ dependencies = [
 
 [[package]]
 name = "bash-intent-python"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89aba04f635db071c244de1ce1ec9b37ea07d391750aff4203fc31d2191c67b5"
+checksum = "af26357eb4180e92a0d7905bdff8347f8e01d3db26c27d35c69d42f93a7c5be5"
 dependencies = [
  "bash-intent-filter",
  "tree-sitter",
