@@ -130,6 +130,34 @@ pub fn list_is_newest_first_and_ordered(store: &dyn SessionStore) {
     assert!(row.bytes > 0, "a saved body has a length");
 }
 
+/// A row carries the driver facts the body's `driver_state` volunteers:
+/// `"cwd"` and `"title"`, read only as strings; a record whose driver
+/// state carries neither lists with none.
+pub fn list_carries_driver_facts(store: &dyn SessionStore) {
+    let named = id("contract-facts-named");
+    let mut with_facts = session("a titled session");
+    with_facts.driver_state = serde_json::json!({
+        "cwd": "/work/checkout",
+        "title": "A titled session",
+        "key": "contract",
+    });
+    store.save(&named, &with_facts).unwrap();
+
+    let plain = id("contract-facts-plain");
+    store.save(&plain, &session("plain")).unwrap();
+
+    let rows = store.list().unwrap();
+    let named_row = rows.iter().find(|meta| meta.id == named).unwrap();
+    assert_eq!(
+        named_row.cwd.as_deref(),
+        Some(std::path::Path::new("/work/checkout"))
+    );
+    assert_eq!(named_row.title.as_deref(), Some("A titled session"));
+    let plain_row = rows.iter().find(|meta| meta.id == plain).unwrap();
+    assert_eq!(plain_row.cwd, None, "no volunteered cwd lists as none");
+    assert_eq!(plain_row.title, None, "no volunteered title lists as none");
+}
+
 /// Runs the whole suite; pass a fresh store.
 pub fn run_all(store: &dyn SessionStore) {
     load_missing_returns_none(store);
@@ -137,6 +165,7 @@ pub fn run_all(store: &dyn SessionStore) {
     save_replaces_whole_value(store);
     delete_removes_and_reports(store);
     list_is_newest_first_and_ordered(store);
+    list_carries_driver_facts(store);
 }
 
 #[cfg(test)]
@@ -146,7 +175,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::{Meta, StoreError, opening_prompt};
+    use crate::{Meta, StoreError, driver_facts, opening_prompt};
 
     /// An in-memory store in the suite's own file, so the suite is
     /// exercised from the seam crate as well as from each backend.
@@ -184,11 +213,16 @@ mod tests {
             let rows = self.rows.lock().unwrap();
             let mut out: Vec<Meta> = rows
                 .iter()
-                .map(|(id, (saved_at, session))| Meta {
-                    id: SessionId::new(id.clone()).unwrap(),
-                    saved_at: *saved_at,
-                    bytes: 1,
-                    opening_prompt: opening_prompt(session),
+                .map(|(id, (saved_at, session))| {
+                    let (cwd, title) = driver_facts(session);
+                    Meta {
+                        id: SessionId::new(id.clone()).unwrap(),
+                        saved_at: *saved_at,
+                        bytes: 1,
+                        opening_prompt: opening_prompt(session),
+                        cwd,
+                        title,
+                    }
                 })
                 .collect();
             out.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then(a.id.cmp(&b.id)));

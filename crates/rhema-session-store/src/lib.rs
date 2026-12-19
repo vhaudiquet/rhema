@@ -39,6 +39,6 @@ pub mod contract;
 
 pub use error::StoreError;
 pub use id::SessionId;
-pub use meta::Meta;
+pub use meta::{Meta, driver_facts};
 pub use prompt::{OPENING_PROMPT_WIDTH, opening_prompt, truncate_chars};
 pub use store::SessionStore;
