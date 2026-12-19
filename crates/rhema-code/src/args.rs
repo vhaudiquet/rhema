@@ -339,6 +339,22 @@ pub struct AcpArgs {
     /// setting stands, and absent there too, the provider's default.
     #[arg(long)]
     pub thinking: Option<ThinkingKind>,
+
+    /// The ACP protocol version to serve. v2 answers `session/prompt`
+    /// on acceptance and streams the turn as updates; v1 answers when
+    /// the turn ends. Absent, v1 stands.
+    #[arg(long, value_enum, default_value_t = AcpProtocol::V1)]
+    pub protocol: AcpProtocol,
+}
+
+/// The ACP protocol version `rhema acp` serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AcpProtocol {
+    /// Protocol v1: one response per turn, answered when it ends.
+    V1,
+    /// Protocol v2: answered on acceptance, the turn streams as
+    /// `session/update` notifications.
+    V2,
 }
 
 /// Reasoning effort levels for `--thinking`.
@@ -652,6 +668,7 @@ mod tests {
                 model: None,
                 max_steps: HostAgentConfig::DEFAULT_MAX_TURN_STEPS,
                 thinking: None,
+                protocol: AcpProtocol::V1,
             }))
         );
 

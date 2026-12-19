@@ -50,7 +50,14 @@ minijinja = { version = "3", default-features = false, features = ["serde", "deb
 # (see crates/rhema-acp). `unstable_end_turn_token_usage` lets the agent
 # attach per-turn token totals to the `session/prompt` response; the
 # field is additive on the wire, so clients without it ignore it.
-agent-client-protocol = { version = "5.6", features = ["unstable_end_turn_token_usage"] }
+# `unstable_end_turn_token_usage`: the usage update the usage meter
+# rides. `unstable_session_status`: the residency request `session/status`
+# answers. `unstable_protocol_v2`: the v2 serve path, enabled when it
+# lands.
+agent-client-protocol = { version = "5.6", features = [
+    "unstable_end_turn_token_usage",
+    "unstable_session_status",
+] }
 
 # The tarball the installer serves is this profile's output. Release
 # builds already carry no debug info, but the linker still writes the
