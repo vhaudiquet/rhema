@@ -220,25 +220,22 @@ impl SessionStore for FileStore {
             // chance to compact a session written before blobs existed,
             // so a legacy 679 MB file costs this listing once, not every
             // listing.
-            let (bytes, saved_at, prompt) = match index.get(id.as_str(), metadata.len(), saved_at) {
-                Some(entry) => (entry.bytes, entry.saved_at, entry.prompt.clone()),
+            let facts = match index.get(id.as_str(), metadata.len(), saved_at) {
+                Some(entry) => entry.clone(),
                 None => {
-                    let (bytes, saved_at, prompt) = parse_for_listing(&path, saved_at);
-                    let entry = crate::index::Entry {
-                        bytes,
-                        saved_at,
-                        prompt: prompt.clone(),
-                    };
-                    index.put(id.as_str(), entry);
+                    let entry = parse_for_listing(&path, saved_at);
+                    index.put(id.as_str(), entry.clone());
                     fresh = true;
-                    (bytes, saved_at, prompt)
+                    entry
                 }
             };
             out.push(Meta {
                 id,
-                saved_at,
-                bytes,
-                opening_prompt: prompt,
+                saved_at: facts.saved_at,
+                bytes: facts.bytes,
+                opening_prompt: facts.prompt,
+                cwd: facts.cwd,
+                title: facts.title,
             });
         }
         if fresh {
@@ -252,6 +249,7 @@ impl SessionStore for FileStore {
 /// The index entry for the file at `path`, just written from `session`.
 fn entry_for(path: &Path, session: &Session) -> Option<crate::index::Entry> {
     let metadata = fs::metadata(path).ok()?;
+    let (cwd, title) = rhema_session_store::driver_facts(session);
     Some(crate::index::Entry {
         bytes: metadata.len(),
         saved_at: metadata
@@ -260,29 +258,38 @@ fn entry_for(path: &Path, session: &Session) -> Option<crate::index::Entry> {
             .and_then(millis)
             .unwrap_or_else(now_millis),
         prompt: opening_prompt(session),
+        cwd,
+        title,
     })
 }
 
-/// Parses the session at `path` for the one fact a listing shows.
+/// Parses the session at `path` for the facts a listing shows.
 ///
 /// The session's own store is installed, so the parse migrates a legacy
 /// file's pixels the same way a resume does; when it did, the compacted
 /// form replaces the file, and the returned facts describe the new one.
 /// A body that does not parse still lists, with no prompt: the resume
 /// reports the corruption.
-fn parse_for_listing(path: &Path, fallback_saved_at: u64) -> (u64, u64, Option<String>) {
+fn parse_for_listing(path: &Path, fallback_saved_at: u64) -> crate::index::Entry {
     let Some(session) = read_for_listing(path) else {
         let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-        return (bytes, fallback_saved_at, None);
+        return crate::index::Entry {
+            bytes,
+            saved_at: fallback_saved_at,
+            prompt: None,
+            cwd: None,
+            title: None,
+        };
     };
-    let moved = session.1;
-    let prompt = opening_prompt(&session.0);
+    let (session, moved) = (session.0, session.1);
+    let prompt = opening_prompt(&session);
+    let (cwd, title) = rhema_session_store::driver_facts(&session);
     if moved {
         let tag = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_else(|| "session".to_owned());
-        let _ = write_atomic(path, &tag, &session.0);
+        let _ = write_atomic(path, &tag, &session);
     }
     let metadata = fs::metadata(path).ok();
     let bytes = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
@@ -290,7 +297,13 @@ fn parse_for_listing(path: &Path, fallback_saved_at: u64) -> (u64, u64, Option<S
         .and_then(|meta| meta.modified().ok())
         .and_then(millis)
         .unwrap_or(fallback_saved_at);
-    (bytes, saved_at, prompt)
+    crate::index::Entry {
+        bytes,
+        saved_at,
+        prompt,
+        cwd,
+        title,
+    }
 }
 
 /// The session at `path` and whether the parse had to move images out of

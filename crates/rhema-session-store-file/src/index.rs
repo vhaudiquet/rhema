@@ -1,7 +1,8 @@
 //! The picker's cache beside a directory of sessions.
 //!
-//! `list` answers three facts per session: when it was saved, how big
-//! its file is, and the opening prompt. Deriving the prompt means
+//! `list` answers five facts per session: when it was saved, how big
+//! its file is, the opening prompt, and the workspace and title the
+//! driver volunteers. Deriving the prompt means
 //! parsing the session, and for a conversation that screenshots its
 //! work that file is hundreds of megabytes; the picker cannot pay that
 //! on every open. The index keeps what the last parse learned, in
@@ -31,6 +32,12 @@ pub(crate) struct Entry {
     /// The conversation's first prompt, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The workspace root the driver volunteers, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<std::path::PathBuf>,
+    /// The display title the driver volunteers, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// The index of one directory, keyed by session id.
