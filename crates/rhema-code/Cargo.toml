@@ -18,7 +18,6 @@ name = "rhema"
 path = "src/main.rs"
 
 [features]
-acp-v2 = ["rhema-acp/v2"]
 # Scripted MockProvider for offline turn-level tests; mirrors rhema-core's
 # feature.
 mock = ["rhema-core/mock", "rhema-host-agent/mock"]

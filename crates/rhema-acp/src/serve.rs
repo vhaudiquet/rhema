@@ -63,16 +63,11 @@ use crate::backend;
 use crate::sink::{AcpSink, tool_kind};
 
 mod app;
-#[cfg(feature = "v2")]
 mod selects_v2;
-#[cfg(feature = "v2")]
 pub(crate) mod serve2;
 mod wire;
-#[cfg(feature = "v2")]
 pub use serve2::{serve_v2, serve_v2_over};
-#[cfg(feature = "v2")]
 pub(crate) mod approval2;
-#[cfg(feature = "v2")]
 pub(crate) mod sink2;
 
 use wire::*;

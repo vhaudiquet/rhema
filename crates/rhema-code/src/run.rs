@@ -217,13 +217,7 @@ fn run_acp(args: crate::args::AcpArgs) -> anyhow::Result<()> {
     };
     match args.protocol {
         crate::args::AcpProtocol::V1 => rhema_acp::serve(options),
-        #[cfg(feature = "acp-v2")]
         crate::args::AcpProtocol::V2 => rhema_acp::serve_v2(options),
-        #[cfg(not(feature = "acp-v2"))]
-        crate::args::AcpProtocol::V2 => anyhow::bail!(
-            "rhema was built without the acp-v2 feature; rebuild with \
-             `--features acp-v2` to serve protocol v2"
-        ),
     }
 }
 

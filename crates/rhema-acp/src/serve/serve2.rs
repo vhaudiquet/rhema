@@ -50,7 +50,6 @@ use crate::serve::HostAgent;
 /// Serves protocol v2 over stdin/stdout until the client hangs up:
 /// [`crate::serve::serve`] with the v2 prompt contract. Blocks the
 /// calling thread.
-#[cfg(feature = "v2")]
 pub fn serve_v2(options: crate::serve::AcpOptions) -> anyhow::Result<()> {
     std::thread::Builder::new()
         .name("rhema-acp-v2".to_owned())

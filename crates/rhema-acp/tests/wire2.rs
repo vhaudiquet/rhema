@@ -3,7 +3,7 @@
 //! The v1 suite in [`wire.rs`] drives the shared machinery; these tests
 //! pin what v2 changes.
 
-#![cfg(all(feature = "mock", feature = "v2"))]
+#![cfg(feature = "mock")]
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

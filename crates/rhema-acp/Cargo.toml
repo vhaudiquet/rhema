@@ -11,14 +11,6 @@ authors.workspace = true
 [features]
 # Scripted MockProvider for offline tests; mirrors rhema-core's feature.
 mock = ["rhema-core/mock", "rhema-host-agent/mock"]
-# The protocol v2 serve path. The SDK gates v2 behind unstable
-# features; the v2 prompt contract (accept-then-stream) is what the
-# remote sessions build on, so it rides even before the protocol
-# stabilizes.
-v2 = [
-    "agent-client-protocol/unstable_protocol_v2",
-    "agent-client-protocol/unstable_session_cursors",
-]
 
 [dependencies]
 rhema-config = { path = "../rhema-config", version = "0.6.4" }
@@ -37,7 +29,11 @@ rhema-provider = { path = "../rhema-provider", version = "0.6.4" }
 rhema-provider-registry = { path = "../rhema-provider-registry", version = "0.6.4" }
 # The ACP schema and agent-side connection; `stdio` is the transport a
 # subprocess agent serves on
-agent-client-protocol = { workspace = true, features = ["stdio"] }
+agent-client-protocol = { workspace = true, features = [
+    "stdio",
+    "unstable_protocol_v2",
+    "unstable_session_cursors",
+] }
 anyhow = "1"
 serde_json = { workspace = true }
 # serve() builds the multi-thread runtime the approval bridge parks

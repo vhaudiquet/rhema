@@ -342,8 +342,9 @@ pub struct AcpArgs {
 
     /// The ACP protocol version to serve. v2 answers `session/prompt`
     /// on acceptance and streams the turn as updates; v1 answers when
-    /// the turn ends. Absent, v1 stands.
-    #[arg(long, value_enum, default_value_t = AcpProtocol::V1)]
+    /// the turn ends. Absent, v2 stands; `--protocol v1` keeps the
+    /// one-response-per-turn contract for clients that still speak it.
+    #[arg(long, value_enum, default_value_t = AcpProtocol::V2)]
     pub protocol: AcpProtocol,
 }
 
@@ -668,7 +669,7 @@ mod tests {
                 model: None,
                 max_steps: HostAgentConfig::DEFAULT_MAX_TURN_STEPS,
                 thinking: None,
-                protocol: AcpProtocol::V1,
+                protocol: AcpProtocol::V2,
             }))
         );
 

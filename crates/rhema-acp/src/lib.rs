@@ -39,10 +39,9 @@ mod approval;
 mod sink;
 
 pub use serve::{AcpOptions, serve, serve_over};
-/// The protocol v2 serve path, behind the `v2` feature: `serve_v2`
-/// blocks over stdio, `serve_v2_over` awaits one transport, the seam
-/// an in-memory test client drives.
-#[cfg(feature = "v2")]
+/// The protocol v2 serve path: `serve_v2` blocks over stdio,
+/// `serve_v2_over` awaits one transport, the seam an in-memory test
+/// client drives.
 pub use serve::{serve_v2, serve_v2_over};
 
 /// The pagination the `session/list` handler runs, exposed for the
