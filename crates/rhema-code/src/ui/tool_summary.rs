@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 use crate::icons::Icons;
 use std::collections::HashMap;
 
+use bash_intent_filter::ast::{Redirect, RedirectOp};
+use bash_intent_filter::graph::CommandNode;
 use bash_intent_filter::{
     CodeIntent, CustomIntent, DirIntent, EdgeKind, EnvIntent, FileIntent, FlagSpec, GitIntent,
     Intent, IntentKind, NetworkIntent, ProcessIntent, ProgramCall, Registry, Span, Target, Word,
@@ -65,13 +67,26 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
     let (stdin_views, fed) = stdin_view_merges(&report.intents, &report.graph.edges, &claimed);
     let (remote_runs, scripts) = remote_scripts(&report.intents, &report.graph.edges, &claimed);
     let muted_greps = opaque_greps(&report.intents, &report.graph.edges);
+    let unread_scripts = stdin_scripts(&report.intents, &report.graph.nodes);
+    let unread_reads: HashSet<usize> = report
+        .intents
+        .iter()
+        .enumerate()
+        .filter(|(_, intent)| {
+            matches!(intent.kind, IntentKind::File(FileIntent::Read { .. }))
+                && unread_scripts.contains_key(&intent.node)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
     let mut entries: Vec<Entry> = Vec::new();
     let mut has_modeled = false;
+    let mut unread_rows = 0usize;
     for (idx, intent) in report.intents.iter().enumerate() {
         if stdin_views.contains(&idx)
             || muted_greps.contains(&idx)
             || remote_runs.contains(&idx)
             || saved_files.contains(&idx)
+            || unread_reads.contains(&idx)
         {
             continue;
         }
@@ -119,12 +134,32 @@ pub(crate) fn summarize(command: &str, icons: &'static Icons) -> Option<Vec<Summ
             }
             continue;
         }
+        if let Some(source) = unread_scripts.get(&intent.node) {
+            has_modeled = true;
+            unread_rows += 1;
+            entries.push(Entry::Fixed {
+                badge: Badge::Script,
+                label: "Ran a script from".to_owned(),
+                detail: Some(Detail {
+                    text: source.clone(),
+                    inline: true,
+                }),
+                elevated: intent.elevated,
+            });
+            continue;
+        }
         push_entry(intent, &mut entries, &mut has_modeled)?;
     }
     // Unknown-only commands still get the raw one-line fallback —
     // unless a grep over their output was dropped: then the head run
     // row alone is the story and deserves the work-log look.
     if !has_modeled && muted_greps.is_empty() {
+        return None;
+    }
+    // A command whose only story is an unread stdin script falls back
+    // too. The raw row carries the script itself, which is the story.
+    // A fetched script (`curl url | bash`) keeps its row.
+    if muted_greps.is_empty() && entries.len() == unread_rows {
         return None;
     }
     Some(
@@ -255,6 +290,14 @@ fn stdin_view_merges(
     (views, fed)
 }
 
+/// Programs that read their program from stdin when given no file
+/// arguments: a heredoc, herestring, or `< file` feeds them code, not
+/// data. Anything else (jq, grep, head) merely processes the fed bytes.
+const INTERPRETERS: [&str; 15] = [
+    "bash", "sh", "ash", "dash", "zsh", "ksh", "fish", "python", "python3", "perl", "ruby", "node",
+    "nodejs", "deno", "lua",
+];
+
 /// A fetch piped into an interpreter (`curl url | bash`, `wget -qO- url
 /// | sh`) is one act: running code from the web, not a read plus a run.
 /// Returns the rows to drop and the URL each dropped fetch turns into,
@@ -264,13 +307,6 @@ fn remote_scripts(
     edges: &[(u32, u32, EdgeKind)],
     claimed: &HashSet<usize>,
 ) -> (HashSet<usize>, HashMap<usize, String>) {
-    /// interpreters that execute their stdin as code; anything else
-    /// (jq, grep, head) merely processes the fetched bytes and keeps
-    /// its rows
-    const INTERPRETERS: [&str; 15] = [
-        "bash", "sh", "ash", "dash", "zsh", "ksh", "fish", "python", "python3", "perl", "ruby",
-        "node", "nodejs", "deno", "lua",
-    ];
     let mut drop = HashSet::new();
     let mut scripts = HashMap::new();
     for (idx, intent) in intents.iter().enumerate() {
@@ -309,6 +345,80 @@ fn remote_scripts(
         scripts.insert(src, url.text.clone());
     }
     (drop, scripts)
+}
+
+/// An unknown interpreter fed its program over stdin (`python3 - <<
+/// EOF`, `python3 < script.py`) ran a script the analyzer could not
+/// read. No command-line arguments name the script, so the row read
+/// just `Ran python3`. Returns the script's source text per node
+/// (`stdin`, or the fed file), so the run renders as one script row
+/// and a same-node read of the fed file drops as pure transport.
+fn stdin_scripts(intents: &[Intent], nodes: &[CommandNode]) -> HashMap<u32, String> {
+    // The node runs an interpreter with no file argument, so its
+    // program, if any, came over stdin.
+    let fed_over_stdin = |node_id: u32| -> bool {
+        intents.iter().any(|intent| {
+            intent.node == node_id
+                && match &intent.kind {
+                    IntentKind::Unknown(unknown) => {
+                        // no arguments, or just the stdin placeholder
+                        unknown.args.iter().all(|arg| arg == "-")
+                            && INTERPRETERS.contains(&unknown.program.as_str())
+                    }
+                    _ => false,
+                }
+        })
+    };
+    let mut scripts = HashMap::new();
+    for node in nodes {
+        if !fed_over_stdin(node.id) {
+            continue;
+        }
+        if let Some(source) = script_source(&node.redirects) {
+            scripts.insert(node.id, source);
+        }
+    }
+    // A heredoc trailing a command list is pinned on the list's first
+    // command by this parser version, not on the interpreter it
+    // feeds. The words ending right before the operator name the fed
+    // command. A parser that binds it to the fed command leaves this
+    // pass with the row already mapped, so it adds nothing.
+    for node in nodes {
+        for redirect in &node.redirects {
+            let feed = match redirect.op {
+                RedirectOp::Heredoc | RedirectOp::Herestring => Some("stdin".to_owned()),
+                RedirectOp::In => redirect.target.as_ref().map(|word| word.text.clone()),
+                _ => continue,
+            };
+            let Some(source) = feed else { continue };
+            let Some(fed) = nodes
+                .iter()
+                .filter(|other| other.span.end <= redirect.span.start)
+                .max_by_key(|other| other.span.end)
+            else {
+                continue;
+            };
+            if scripts.contains_key(&fed.id) || !fed_over_stdin(fed.id) {
+                continue;
+            }
+            scripts.insert(fed.id, source);
+        }
+    }
+    scripts
+}
+
+/// Where a command's program came from when stdin carried it. A
+/// heredoc or herestring is the text itself, `< file` names the file.
+/// Input redirects only. An output or fd-dup never feeds it.
+fn script_source(redirects: &[Redirect]) -> Option<String> {
+    redirects
+        .iter()
+        .filter(|redirect| redirect.fd.is_none_or(|fd| fd == 0))
+        .find_map(|redirect| match redirect.op {
+            RedirectOp::Heredoc | RedirectOp::Herestring => Some("stdin".to_owned()),
+            RedirectOp::In => redirect.target.as_ref().map(|word| word.text.clone()),
+            _ => None,
+        })
 }
 
 /// A fetch whose body lands in a named file of the same command
@@ -415,12 +525,26 @@ fn push_entry(intent: &Intent, entries: &mut Vec<Entry>, has_modeled: &mut bool)
     Some(())
 }
 
-/// The generic row an unmodeled subcommand gets inside a composed command.
+/// The generic row an unmodeled subcommand gets inside a composed
+/// command. It keeps the raw fallback row's shape, a `Ran` verb with
+/// the command in the muted detail, so a command reads the same
+/// whatever ran beside it.
 fn unknown_entry(kind: &IntentKind, elevated: bool) -> Entry {
+    let IntentKind::Unknown(unknown) = kind else {
+        unreachable!("only unknown intents reach the generic row");
+    };
+    let mut command = unknown.program.clone();
+    for arg in &unknown.args {
+        command.push(' ');
+        command.push_str(arg);
+    }
     Entry::Fixed {
         badge: Badge::Run,
-        label: kind.describe(),
-        detail: None,
+        label: "Ran".to_owned(),
+        detail: Some(Detail {
+            text: command,
+            inline: true,
+        }),
         elevated,
     }
 }
@@ -1237,6 +1361,57 @@ mod tests {
                 None => row.label,
             })
             .collect()
+    }
+
+    #[test]
+    fn an_unread_stdin_script_says_where_it_came_from() {
+        // The heredoc's Python has a syntax error, so its effects stay
+        // unknown. Beside other effects the row still says a script
+        // ran, not a bare program name.
+        assert_eq!(
+            texts("python3 - <<'EOF'\nx = (1,\nEOF && ls"),
+            vec!["Ran a script from stdin", "Listed files in ."]
+        );
+        // A file-fed interpreter names the file. The read of the fed
+        // file is transport and drops.
+        assert_eq!(
+            texts("python3 < broken.py && ls"),
+            vec!["Ran a script from broken.py", "Listed files in ."]
+        );
+        // The parser pins the trailing heredoc on the list's first
+        // command. The fed interpreter still finds it.
+        assert_eq!(
+            texts("cd /tmp && python3 - <<'EOF'\nx = (1,\nEOF && ls"),
+            vec!["Ran a script from stdin", "Listed files in ."]
+        );
+        // A data tool fed by a heredoc reads data, not code, so the
+        // run row keeps the program name.
+        assert_eq!(
+            texts("opaque-filter <<'EOF'\nrows\nEOF && ls"),
+            vec!["Ran opaque-filter", "Listed files in ."]
+        );
+        // A grep over the unread script's output is a filter over
+        // opaque bytes. It drops, and the script row is the story.
+        assert_eq!(
+            texts("python3 - <<'EOF'\nx = (1,\nEOF 2>&1 | grep -i err"),
+            vec!["Ran a script from stdin"]
+        );
+        // Alone, the script keeps the raw row. The script itself is
+        // the story.
+        assert!(summarize("python3 - <<'EOF'\nx = (1,\nEOF", &UNICODE).is_none());
+        assert!(summarize("python3 < broken.py", &UNICODE).is_none());
+    }
+
+    #[test]
+    fn an_unknown_run_matches_the_raw_row_shape() {
+        // The verb is the label and the command rides the muted
+        // detail, exactly like the raw fallback row. A command's
+        // emphasis never changes with the company it ran in.
+        let rows = summarize("cat a.rs && cargo test -p rhema-code", &UNICODE).unwrap();
+        assert_eq!(rows[1].label, "Ran");
+        let detail = rows[1].detail.as_ref().unwrap();
+        assert!(detail.inline);
+        assert_eq!(detail.text, "cargo test -p rhema-code");
     }
 
     #[test]
