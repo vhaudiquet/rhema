@@ -29,7 +29,9 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rhema_core::Session;
-use rhema_session_store::{Meta, SessionId, SessionStore, StoreError, opening_prompt};
+use rhema_session_store::{
+    Meta, SessionId, SessionStore, StoreError, driver_facts, opening_prompt,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// The table shape: metadata columns queryable, the session as the file
@@ -40,6 +42,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     saved_at       INTEGER NOT NULL,
     bytes          INTEGER NOT NULL,
     opening_prompt TEXT,
+    cwd            TEXT,
+    title          TEXT,
     body           TEXT NOT NULL
 ) STRICT;
 ";
@@ -48,17 +52,20 @@ CREATE TABLE IF NOT EXISTS sessions (
 /// database's `PRAGMA user_version`. Version 1 is the first stamped
 /// shape: before the stamp shipped, every file this crate opened held
 /// this same table, so an unstamped (`0`) file is a legacy one, not a
-/// different schema.
-const VERSION: u32 = 1;
+/// different schema. Version 2 adds the listing row's `cwd` and `title`
+/// columns (nullable, backfilled on each record's next save).
+const VERSION: u32 = 2;
 
 /// One upsert: whole-record replacement in one statement.
 const UPSERT: &str = "
-INSERT INTO sessions (id, saved_at, bytes, opening_prompt, body)
-VALUES (?1, ?2, ?3, ?4, ?5)
+INSERT INTO sessions (id, saved_at, bytes, opening_prompt, cwd, title, body)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
 ON CONFLICT(id) DO UPDATE SET
     saved_at       = excluded.saved_at,
     bytes          = excluded.bytes,
     opening_prompt = excluded.opening_prompt,
+    cwd            = excluded.cwd,
+    title          = excluded.title,
     body           = excluded.body
 ";
 
@@ -97,6 +104,13 @@ impl SqliteStore {
         // from a newer build must open the door to nothing at all, not
         // even a journal-mode flip.
         migrate(&conn)?;
+        // The batch runs after the stamp guard: on a fresh file it
+        // creates the table, on an older one it is a no-op, and on a
+        // newer one the guard above already refused the door.
+        conn.execute_batch(SCHEMA).map_err(backend)?;
+        migrate_columns(&conn)?;
+        conn.pragma_update(None, "user_version", VERSION)
+            .map_err(backend)?;
         // WAL keeps a concurrent reader from blocking the save path;
         // FULL fsyncs every commit before the statement returns.
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -106,7 +120,6 @@ impl SqliteStore {
         // A second writer waits out the other's lock instead of
         // surfacing SQLITE_BUSY.
         conn.busy_timeout(Duration::from_secs(5)).map_err(backend)?;
-        conn.execute_batch(SCHEMA).map_err(backend)?;
         Ok(Self {
             conn: Mutex::new(conn),
             path,
@@ -174,6 +187,10 @@ impl SessionStore for SqliteStore {
         let saved_at = now_millis();
         let bytes = body.len() as u64;
         let prompt = opening_prompt(session);
+        let (cwd, title) = driver_facts(session);
+        let cwd = cwd
+            .as_deref()
+            .map(|path| path.to_string_lossy().into_owned());
         let conn = self.lock();
         conn.execute(
             UPSERT,
@@ -182,6 +199,8 @@ impl SessionStore for SqliteStore {
                 saved_at as i64,
                 bytes as i64,
                 prompt,
+                cwd,
+                title,
                 body.as_str()
             ],
         )
@@ -203,7 +222,7 @@ impl SessionStore for SqliteStore {
         let conn = self.lock();
         let mut statement = conn
             .prepare(
-                "SELECT id, saved_at, bytes, opening_prompt FROM sessions \
+                "SELECT id, saved_at, bytes, opening_prompt, cwd, title FROM sessions \
                  ORDER BY saved_at DESC, id ASC",
             )
             .map_err(backend)?;
@@ -214,12 +233,14 @@ impl SessionStore for SqliteStore {
                     row.get::<_, i64>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             })
             .map_err(backend)?;
         let mut out = Vec::new();
         for row in rows {
-            let (raw_id, saved_at, bytes, opening_prompt) = row.map_err(backend)?;
+            let (raw_id, saved_at, bytes, opening_prompt, cwd, title) = row.map_err(backend)?;
             // Rows are written through `save`, so the id validates; a row
             // inserted by hand that does not is skipped rather than
             // failing the listing.
@@ -230,6 +251,8 @@ impl SessionStore for SqliteStore {
                 id,
                 saved_at: saved_at.max(0) as u64,
                 bytes: bytes.max(0) as u64,
+                cwd: cwd.map(std::path::PathBuf::from),
+                title,
                 opening_prompt,
             });
         }
@@ -258,9 +281,32 @@ fn migrate(conn: &Connection) -> Result<(), StoreError> {
              this build (its version is {VERSION}); refusing to open"
         )));
     }
-    if found == 0 {
-        conn.pragma_update(None, "user_version", VERSION)
+    if found > i64::from(VERSION) {
+        unreachable!("a newer stamp was refused above");
+    }
+    Ok(())
+}
+
+/// Adds the version 2 columns when the table predates them. Runs after
+/// the schema batch, so the table exists to check; the ALTERs are
+/// idempotent by column check, so a version 1 file (the stamped first
+/// shape) and an unstamped legacy file both walk the same path, and a
+/// fresh file's CREATE TABLE already carries the columns.
+fn migrate_columns(conn: &Connection) -> Result<(), StoreError> {
+    for column in ["cwd", "title"] {
+        let present = conn
+            .prepare("PRAGMA table_info(sessions)")
+            .map_err(backend)?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(backend)?
+            .any(|name| name.as_deref() == Ok(column));
+        if !present {
+            conn.execute(
+                &format!("ALTER TABLE sessions ADD COLUMN {column} TEXT"),
+                [],
+            )
             .map_err(backend)?;
+        }
     }
     Ok(())
 }
@@ -451,7 +497,7 @@ mod tests {
             store.load(&id).unwrap(),
             Some(session_with("stamp on open"))
         );
-        assert_eq!(user_version(&store), 1);
+        assert_eq!(user_version(&store), VERSION as i64);
     }
 
     #[test]
@@ -477,7 +523,12 @@ mod tests {
             store.load(&id).unwrap(),
             Some(session_with("stored before stamps"))
         );
-        assert_eq!(user_version(&store), 1);
+        assert_eq!(user_version(&store), VERSION as i64);
+        // The migrated listing row reads: the columns exist, the legacy
+        // row fills none.
+        let row = &store.list().unwrap()[0];
+        assert_eq!(row.cwd, None);
+        assert_eq!(row.title, None);
     }
 
     #[test]
@@ -493,7 +544,8 @@ mod tests {
                 [],
             )
             .unwrap();
-            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.pragma_update(None, "user_version", i64::from(VERSION) + 1)
+                .unwrap();
         }
         let before = std::fs::read(&path).unwrap();
         let message = match SqliteStore::open(&path) {
@@ -503,7 +555,7 @@ mod tests {
         };
         // The refusal names the mismatch and the supported version
         // both, so the operator knows which side is old.
-        for expected in ["schema version 2", "its version is 1", "not supported"] {
+        for expected in ["schema version 3", "its version is 2", "not supported"] {
             assert!(message.contains(expected), "message: {message:?}");
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
