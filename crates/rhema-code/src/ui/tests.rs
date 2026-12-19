@@ -2524,8 +2524,11 @@ mod scroll_tests {
     use std::sync::Arc;
 
     fn chat_app() -> App {
+        // Per test call, not per process: two `chat_app`s in one test
+        // binary used to share one pid-named home. `temp_dir` stamps
+        // the nanos and registers the dir for the exit-time sweep.
         app_with_home(Some(
-            std::env::temp_dir().join(format!("rhema-app-home-{}", std::process::id())),
+            rhema_bash::init::temp_dir("rhema-app-home").expect("the app home provisions"),
         ))
     }
 

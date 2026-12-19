@@ -139,7 +139,18 @@ fn no_backend(app: &mut App) {
 /// Runs the frontend: the ACP server, the `run` one-shot, or the
 /// full-screen TUI, the subcommand decides, and bare `rhema` is the TUI
 /// only when a terminal is attached.
-pub async fn run(mut args: Args) -> anyhow::Result<()> {
+pub async fn run(args: Args) -> anyhow::Result<()> {
+    let result = run_verbs(args).await;
+    // The wirings registered their temp dirs at provisioning; a clean
+    // return deletes them here. A hard exit (a signal, a panic) skips
+    // this, and the next process's provisioning sweep heals the debris
+    // (see `rhema_bash::init`).
+    rhema_bash::init::remove_temp_dirs();
+    result
+}
+
+/// The verb dispatch behind [`run`].
+async fn run_verbs(mut args: Args) -> anyhow::Result<()> {
     // The verb is taken out of `args` so the flags that came before it
     // stay borrowable beside it: the subcommand's own struct does not
     // carry them.

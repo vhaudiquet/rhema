@@ -71,7 +71,10 @@ fn chat_app() -> App {
         secrets: None,
         sandboxed: None,
         sandbox_machines: rhema::sandbox::SandboxMachines::default(),
-        home: Some(std::env::temp_dir().join(format!("rhema-alloc-probe-{}", std::process::id()))),
+        home: Some(
+            rhema_bash::init::temp_dir("rhema-alloc-probe")
+                .expect("the alloc-probe home provisions"),
+        ),
         onboard: false,
         options: rhema::app::RunOptions {
             colors: rhema::palette::Palette::Rhema,

@@ -5837,7 +5837,9 @@ fn a_logged_in_profile_opens_the_chat_without_the_login_screen() {
         secrets: None,
         sandboxed: None,
         sandbox_machines: crate::sandbox::SandboxMachines::default(),
-        home: Some(std::env::temp_dir().join(format!("rhema-startup-home-{}", std::process::id()))),
+        home: Some(
+            rhema_bash::init::temp_dir("rhema-startup-home").expect("the startup home provisions"),
+        ),
         onboard: false,
         options: RunOptions {
             colors: crate::palette::Palette::Rhema,
