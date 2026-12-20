@@ -2532,7 +2532,22 @@ mod wiring_tests {
             config: Some(settings),
             ..AcpOptions::default()
         };
+        let dir = tempfile::tempdir().unwrap();
         let app = App::new(options);
+        let id = "session-wiring-test";
+        // Supply the local wiring directly so the test does not depend on
+        // the host having a compatible gob installation.
+        let mut runtime = test_runtime(None);
+        runtime.jobs_wiring = Some(Arc::new(
+            rhema_bash::jobs::provision_shared(dir.path().join("jobs"), id).unwrap(),
+        ));
+        runtime.vision_wiring = Some(Arc::new(
+            rhema_bash::vision::provision_shared(dir.path().join("vision")).unwrap(),
+        ));
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), Arc::new(runtime));
         let workspace = std::env::temp_dir();
         let config = app.agent_config(
             Arc::new(rhema_core::MockProvider::new(std::iter::empty())),
@@ -2540,7 +2555,7 @@ mod wiring_tests {
             Vec::new(),
             "test-model",
             &workspace,
-            "session-wiring-test",
+            id,
         );
         assert_eq!(
             config.disabled_skills,
