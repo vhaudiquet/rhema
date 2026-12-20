@@ -4394,6 +4394,7 @@ dependencies = [
  "rhema-provider-registry",
  "rhema-session-store",
  "rhema-session-store-file",
+ "rhema-subagents",
  "rhema-submissions",
  "serde_json",
  "tempfile",

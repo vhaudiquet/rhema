@@ -398,35 +398,83 @@ impl App {
         // restarts, so a resumed conversation keeps its sticky bucket.
         config.session_id = Some(session_id.to_owned());
         config.subagent_jobs = self.subagent_jobs;
-        // The `bash` tool does its own I/O here (no fs/terminal
-        // callbacks), so commands run on this host. The one init file
-        // carries the stub; the connection's registry owns it.
-        let inherited = std::env::var_os("BASH_ENV");
-        if let Some(wiring) = rhema_bash::vision::wire() {
+        // The session's shell kits, placed together: one placement
+        // writes the one init file `BASH_ENV` names, so jobs and vision
+        // ride the same shell preamble. The prompt sections land after,
+        // each from its own wiring.
+        let mut kits = Vec::new();
+        let mut jobs_section = None;
+        let mut vision_section = None;
+        if let Some(wiring) = rhema_bash::jobs::wire(session_id) {
             let vars = wiring
                 .shell_env
                 .iter()
                 .filter(|(name, _)| name.as_str() != "BASH_ENV")
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect();
-            let kit = rhema_bash::runtime::Kit::new(
-                rhema_bash::runtime::Feature::Vision,
-                Vec::new(),
-                rhema_bash::runtime::Needs::SHELL_STATE,
-            )
-            .with_shell(
-                rhema_bash::runtime::Shell::new(
-                    rhema_bash::vision::NAME,
-                    rhema_bash::vision::SHELL_BODY,
+            kits.push(
+                rhema_bash::runtime::Kit::new(
+                    rhema_bash::runtime::Feature::Jobs,
+                    Vec::new(),
+                    rhema_bash::runtime::Needs::MACRO,
                 )
-                .expect("the vision macro is valid shell"),
-            )
-            .with_vars(vars);
-            if let Some(placed) = self.kits.place(&[kit], inherited.as_deref()) {
+                .with_shell(rhema_bash::jobs::shell())
+                .with_vars(vars),
+            );
+            jobs_section = Some(wiring.section.to_owned());
+        }
+        let vision_wiring = rhema_bash::vision::wire();
+        if let Some(wiring) = vision_wiring {
+            let vars = wiring
+                .shell_env
+                .iter()
+                .filter(|(name, _)| name.as_str() != "BASH_ENV")
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            kits.push(
+                rhema_bash::runtime::Kit::new(
+                    rhema_bash::runtime::Feature::Vision,
+                    Vec::new(),
+                    rhema_bash::runtime::Needs::SHELL_STATE,
+                )
+                .with_shell(
+                    rhema_bash::runtime::Shell::new(
+                        rhema_bash::vision::NAME,
+                        rhema_bash::vision::SHELL_BODY,
+                    )
+                    .expect("the vision macro is valid shell"),
+                )
+                .with_vars(vars),
+            );
+            vision_section = Some(wiring.section.to_owned());
+        }
+        if !kits.is_empty() {
+            let inherited = std::env::var_os("BASH_ENV");
+            if let Some(placed) = self.kits.place(&kits, inherited.as_deref()) {
                 config.shell_env = placed.env.clone();
-                config.vision = Some(wiring.section.to_owned());
+                config.jobs = jobs_section;
+                config.vision = vision_section;
             }
         }
+        // The environment probe and the user's preferences, the same
+        // prompt sections the TUI stamps: what machine the model is
+        // on, and who it is on the machine for.
+        let harness = concat!("rhema ", env!("CARGO_PKG_VERSION"));
+        let host = rhema_host_agent::host_environment(workspace, model, harness);
+        config.environment = Some(host.report);
+        config.user_preferences = rhema_config::Home::discover()
+            .ok()
+            .and_then(|home| std::fs::read_to_string(home.config.join("USER.md")).ok())
+            .filter(|text| !text.trim().is_empty());
+        // The subagent tool: cross-provider namespaces resolve through
+        // the same instance answers the session's own backend did.
+        config.subagent_model = self.effective.subagent_model.clone();
+        config.subagent_providers = Some(subagent_providers(
+            &self.effective,
+            self.secrets.clone(),
+            self.options.llama_url.as_deref(),
+        ));
+        let (config, _subagents) = rhema_subagents::wire(config);
         config
     }
 
@@ -1190,5 +1238,130 @@ fn base_dir() -> std::io::Result<std::path::PathBuf> {
             std::io::ErrorKind::NotFound,
             err.to_string(),
         )),
+    }
+}
+
+/// The subagent wire's namespace resolver: the same instance answers
+/// the model picker's catalog reads. A normalized instance name maps
+/// to that instance's backend, a provider kind falls back to the
+/// profile's answer for it, and the configured default subagent model
+/// rides beside it. Credential resolution stays with the backend
+/// helpers; this carries the answers, not the policy.
+pub(crate) fn subagent_providers(
+    profile: &rhema_config::Profile,
+    secrets: Option<std::sync::Arc<dyn rhema_config::secrets::SecretStore>>,
+    llama_url: Option<&str>,
+) -> rhema_host_agent::SubagentProviders {
+    fn normalize(name: &str) -> String {
+        name.trim()
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+    let llama_url = llama_url.map(str::to_owned);
+    let mut namespaces = Vec::new();
+    for (name, _) in profile.instance_entries() {
+        if backend::provider_for_instance(name, profile, llama_url.as_deref(), secrets.as_deref())
+            .is_some()
+        {
+            let namespace = normalize(name);
+            if !namespaces.contains(&namespace) {
+                namespaces.push(namespace);
+            }
+        }
+    }
+    for kind in backend::PROVIDERS {
+        let has_instance = profile
+            .instance_entries()
+            .iter()
+            .any(|(_, instance)| instance.provider == *kind);
+        if !has_instance
+            && !namespaces.iter().any(|name| name == kind)
+            && backend::provider_for(kind, profile, llama_url.as_deref(), secrets.as_deref())
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            namespaces.push((*kind).to_owned());
+        }
+    }
+    let learned = namespaces.clone();
+    let owned = profile.clone();
+    rhema_host_agent::SubagentProviders::new(
+        move |namespace: &str| {
+            if let Some((name, _)) = owned
+                .instance_entries()
+                .into_iter()
+                .find(|(name, _)| normalize(name) == namespace)
+            {
+                return backend::provider_for_instance(
+                    name,
+                    &owned,
+                    llama_url.as_deref(),
+                    secrets.as_deref(),
+                );
+            }
+            if backend::PROVIDERS.contains(&namespace) {
+                return backend::provider_for(
+                    namespace,
+                    &owned,
+                    llama_url.as_deref(),
+                    secrets.as_deref(),
+                )
+                .ok()
+                .flatten();
+            }
+            None
+        },
+        learned,
+    )
+}
+
+#[cfg(test)]
+mod wiring_tests {
+    use super::*;
+
+    /// A session's agent config carries the wiring rhema code's TUI
+    /// assembles: the jobs kit, the vision kit, the environment probe,
+    /// and the subagent tool with its namespace resolver. The store
+    /// and the catalog are the protocol's concern; this pins the
+    /// agent's, so a wiring dropped here fails a test instead of
+    /// quietly narrowing the desktop.
+    #[test]
+    fn the_agent_config_wires_the_session_kits() {
+        let options = AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        };
+        let app = App::new(options);
+        let workspace = std::env::temp_dir();
+        let config = app.agent_config(
+            Arc::new(rhema_core::MockProvider::new(std::iter::empty())),
+            ThinkingEffort::Default,
+            Vec::new(),
+            "test-model",
+            &workspace,
+            "session-wiring-test",
+        );
+        assert!(config.jobs.is_some(), "the jobs kit is not wired");
+        assert!(config.vision.is_some(), "the vision kit is not wired");
+        assert!(
+            config
+                .environment
+                .as_ref()
+                .is_some_and(|report| report.contains("test-model")),
+            "the environment probe did not stamp the model"
+        );
+        assert!(
+            config.subagent_providers.is_some(),
+            "the subagent tool is not wired"
+        );
+        assert_eq!(
+            config.session_id.as_deref(),
+            Some("session-wiring-test"),
+            "the conversation key is not stamped"
+        );
     }
 }
