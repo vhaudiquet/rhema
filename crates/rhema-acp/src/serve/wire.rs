@@ -159,10 +159,10 @@ pub(crate) fn card_description(provider: &str, card: &rhema_provider::ModelCard)
 /// renders as picker cards. Numbers carry their unit in the key; the
 /// names are the contract:
 ///
-/// - `rhema/context_window`: the whole context, tokens
-/// - `rhema/input_usd_per_mtok` / `rhema/output_usd_per_mtok`: list
+/// - `rs.rhema/context_window`: the whole context, tokens
+/// - `rs.rhema/input_usd_per_mtok` / `rs.rhema/output_usd_per_mtok`: list
 ///   pricing, US dollars per million tokens
-/// - `rhema/vision`: the card says the model reads images; absent
+/// - `rs.rhema/vision`: the card says the model reads images; absent
 ///   means the card does not say
 ///
 /// A plain client ignores `_meta` and loses nothing: the description
@@ -170,20 +170,23 @@ pub(crate) fn card_description(provider: &str, card: &rhema_provider::ModelCard)
 pub(crate) fn card_meta(card: &rhema_provider::ModelCard) -> Option<Meta> {
     let mut meta = Meta::new();
     if let Some(limit) = card.input_token_limit {
-        meta.insert("rhema/context_window".to_owned(), serde_json::json!(limit));
+        meta.insert(
+            "rs.rhema/context_window".to_owned(),
+            serde_json::json!(limit),
+        );
     }
     if let Some(pricing) = card.pricing {
         meta.insert(
-            "rhema/input_usd_per_mtok".to_owned(),
+            "rs.rhema/input_usd_per_mtok".to_owned(),
             serde_json::json!(pricing.input_per_mtok),
         );
         meta.insert(
-            "rhema/output_usd_per_mtok".to_owned(),
+            "rs.rhema/output_usd_per_mtok".to_owned(),
             serde_json::json!(pricing.output_per_mtok),
         );
     }
     if let Some(vision) = card.supports_vision {
-        meta.insert("rhema/vision".to_owned(), serde_json::json!(vision));
+        meta.insert("rs.rhema/vision".to_owned(), serde_json::json!(vision));
     }
     if meta.is_empty() { None } else { Some(meta) }
 }
@@ -406,13 +409,13 @@ impl ReplayAutomatic {
 pub(crate) fn automatic_meta(
     notice: &rhema_runtime_kit::monitor::AutomaticNotice,
 ) -> serde_json::Map<String, serde_json::Value> {
-    serde_json::Map::from_iter([(
-        "rhema".to_owned(),
-        serde_json::json!({
-            "automatic": true,
-            "kind": notice.kind.as_str(),
-        }),
-    )])
+    serde_json::Map::from_iter([
+        ("rs.rhema/automatic".to_owned(), serde_json::json!(true)),
+        (
+            "rs.rhema/kind".to_owned(),
+            serde_json::json!(notice.kind.as_str()),
+        ),
+    ])
 }
 
 /// Replays a restored history as session updates, live order, before
@@ -501,6 +504,48 @@ pub(crate) fn replay(
 mod automatic_card_tests {
     use super::*;
     use rhema_runtime_kit::monitor::{AutomaticKind, AutomaticNotice};
+
+    #[test]
+    fn automatic_wire_metadata_uses_flat_namespaced_keys() {
+        let meta = automatic_meta(&AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job finished".to_owned(),
+        });
+        assert_eq!(
+            meta,
+            serde_json::Map::from_iter([
+                ("rs.rhema/automatic".to_owned(), serde_json::json!(true)),
+                ("rs.rhema/kind".to_owned(), serde_json::json!("job")),
+            ])
+        );
+    }
+
+    #[test]
+    fn model_card_wire_metadata_uses_flat_namespaced_keys() {
+        let card = rhema_provider::ModelCard {
+            id: "mock".to_owned(),
+            display_name: "Mock".to_owned(),
+            description: String::new(),
+            input_token_limit: Some(128_000),
+            output_token_limit: None,
+            supports_vision: Some(true),
+            supports_chat: true,
+            pricing: Some(rhema_provider::Pricing {
+                input_per_mtok: 1.25,
+                output_per_mtok: 5.0,
+                cached_input_per_mtok: None,
+            }),
+            family: None,
+            release_date: None,
+            reasoning_levels: Vec::new(),
+        };
+        let meta = card_meta(&card).expect("the card has metadata");
+        assert_eq!(meta["rs.rhema/context_window"], serde_json::json!(128_000));
+        assert_eq!(meta["rs.rhema/vision"], serde_json::json!(true));
+        assert_eq!(meta["rs.rhema/input_usd_per_mtok"], serde_json::json!(1.25));
+        assert_eq!(meta["rs.rhema/output_usd_per_mtok"], serde_json::json!(5.0));
+        assert_eq!(meta.len(), 4);
+    }
 
     fn record_notices(session: &mut Session, notices: Vec<AutomaticNotice>) {
         let after = session.history.len();

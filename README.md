@@ -80,18 +80,24 @@ older one-response-per-turn contract. Both versions share the terminal's
 providers, MCP settings, jobs, subagents, vision, search, decision routing,
 approvals, and resume accounting.
 
-The vendor method `_fr.vhaudiquet/rhema/mcp` lists, adds, removes, and mutes
-servers in the same local store as the terminal. Job and subagent finish
-cards carry `meta.rhema.automatic=true` and a `meta.rhema.kind` of `job` or
-`subagent`. Automatic Running updates carry the same marker so clients can
-keep them separate from user prompts.
+The vendor method `_rs.rhema/mcp` lists, adds, removes, and mutes servers
+in the same local store as the terminal. Job and subagent finish cards
+carry `_meta` keys `rs.rhema/automatic` (boolean) and `rs.rhema/kind`
+(`job` or `subagent`). Automatic Running updates carry
+`rs.rhema/automatic` so clients can keep them separate from user prompts.
 
-`session/status` also carries `_meta.rhema.live_status`, version 1. Its
-`jobs` and `subagents` arrays are complete snapshots of work still running.
-Each row carries its id and `ageMs`; jobs include `runKey`, `command`, and
-`status`, while subagents include `name`, `phase`, and optional context and
-cost figures. Empty arrays clear the client's rows. Rhema Desktop polls this
-snapshot once per second when the agent advertises `session.status`.
+Model select options expose context and pricing as numbers under
+`rs.rhema/context_window`, `rs.rhema/input_usd_per_mtok`, and
+`rs.rhema/output_usd_per_mtok`. Vision capability is a boolean under
+`rs.rhema/vision` when the model card declares it.
+
+`session/status` also carries `_meta` key `rs.rhema/live_status`, version
+1. Its `jobs` and `subagents` arrays are complete snapshots of work still
+running. Each row carries its id and `ageMs`; jobs include `runKey`,
+`command`, and `status`, while subagents include `name`, `phase`, and
+optional context and cost figures. Empty arrays clear the client's rows.
+Rhema Desktop polls this snapshot once per second when the agent
+advertises `session.status`.
 
 The snapshot is read-only and ephemeral. Asking for it does not resume a
 saved session, consume a finish feed, or write driver state. Finish cards,

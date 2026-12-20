@@ -20,7 +20,7 @@
 //! the meter they share also totals every `session/prompt` response.
 //!
 //! Standard ACP `mcpServers` is accepted and ignored. Local MCP servers
-//! use the same store as rhema-code through `_fr.vhaudiquet/rhema/mcp`.
+//! use the same store as rhema-code through `_rs.rhema/mcp`.
 //! fs/terminal callbacks (the `bash` tool does its own I/O) and session
 //! modes (nothing advertised, so no client offers them) are absent.
 

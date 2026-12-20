@@ -549,13 +549,11 @@ fn live_status_meta(
         })
         .collect();
     Meta::from_iter([(
-        "rhema".to_owned(),
+        "rs.rhema/live_status".to_owned(),
         serde_json::json!({
-            "live_status": {
-                "version": LIVE_STATUS_VERSION,
-                "subagents": subagents,
-                "jobs": jobs,
-            }
+            "version": LIVE_STATUS_VERSION,
+            "subagents": subagents,
+            "jobs": jobs,
         }),
     )])
 }
@@ -2568,7 +2566,7 @@ mod wiring_tests {
         }];
 
         let meta = live_status_meta(vec![job], vec![subagent], &catalog);
-        let live = &meta["rhema"]["live_status"];
+        let live = &meta["rs.rhema/live_status"];
         assert_eq!(live["version"], LIVE_STATUS_VERSION);
         assert_eq!(live["jobs"][0]["id"], "shell-1");
         assert_eq!(live["jobs"][0]["runKey"], serde_json::Value::Null);
@@ -2586,9 +2584,9 @@ mod wiring_tests {
         assert!((cost - 0.001).abs() < 1e-9, "{cost}");
 
         let empty = live_status_meta(Vec::new(), Vec::new(), &[]);
-        assert_eq!(empty["rhema"]["live_status"]["jobs"], serde_json::json!([]));
+        assert_eq!(empty["rs.rhema/live_status"]["jobs"], serde_json::json!([]));
         assert_eq!(
-            empty["rhema"]["live_status"]["subagents"],
+            empty["rs.rhema/live_status"]["subagents"],
             serde_json::json!([])
         );
     }
@@ -2598,7 +2596,7 @@ mod wiring_tests {
         let app = mock_app();
         let missing = "acp-status-missing";
         let meta = app.live_status_meta(missing);
-        assert_eq!(meta["rhema"]["live_status"]["jobs"], serde_json::json!([]));
+        assert_eq!(meta["rs.rhema/live_status"]["jobs"], serde_json::json!([]));
         assert!(!app.has_runtime(missing));
 
         let id = "acp-status-read-only";
@@ -2649,7 +2647,7 @@ mod wiring_tests {
         let first = app.live_status_meta(id);
         let second = app.live_status_meta(id);
         for meta in [&first, &second] {
-            let job = &meta["rhema"]["live_status"]["jobs"][0];
+            let job = &meta["rs.rhema/live_status"]["jobs"][0];
             assert_eq!(job["id"], "shell-live");
             assert_eq!(job["runKey"], "shell-live-run-2");
             assert_eq!(job["command"], "cargo test --workspace");

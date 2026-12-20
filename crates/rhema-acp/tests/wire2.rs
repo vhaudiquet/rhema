@@ -227,7 +227,36 @@ async fn a_prompt_answers_on_acceptance_and_streams() {
         )),
         async move |cx| {
             initialize(&cx).await;
-            let session = new_session(&cx, &workspace).await.session_id;
+            let session = new_session(&cx, &workspace).await;
+            let select = session
+                .config_options
+                .iter()
+                .find(|option| {
+                    option.category.as_ref()
+                        == Some(
+                            &agent_client_protocol::v2::schema::SessionConfigOptionCategory::Model,
+                        )
+                })
+                .expect("session/new advertises a Model select");
+            let kind = match &select.kind {
+                agent_client_protocol::v2::schema::SessionConfigKind::Select(select) => select,
+                _ => panic!("the Model option is a select"),
+            };
+            let agent_client_protocol::v2::schema::SessionConfigSelectOptions::Ungrouped(choices) =
+                &kind.options
+            else {
+                panic!("the Model select's choices are ungrouped");
+            };
+            let first = choices
+                .iter()
+                .find(|option| option.value.0.as_ref() == "mock/mock")
+                .expect("the current model is among the choices");
+            let meta = first.meta.as_ref().expect("model card metadata");
+            assert_eq!(meta["rs.rhema/context_window"], serde_json::json!(200_000));
+            assert_eq!(meta["rs.rhema/input_usd_per_mtok"], serde_json::json!(1.0));
+            assert_eq!(meta["rs.rhema/output_usd_per_mtok"], serde_json::json!(3.0));
+            assert_eq!(meta.len(), 3);
+            let session = session.session_id;
 
             // The response names the message before any output streams.
             let first: PromptResponse = cx
@@ -551,6 +580,19 @@ async fn resume_replays_an_automatic_card_once_with_repeated_annotations_without
                     format!("notice: {line}"),
                 ]
             );
+            let collected = collected.lock().unwrap();
+            let notices: Vec<_> = collected
+                .iter()
+                .filter_map(|update| match update {
+                    SessionUpdate::Notice(notice) => Some(notice),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(notices.len(), 1);
+            let meta = notices[0].meta.as_ref().expect("automatic notice metadata");
+            assert_eq!(meta["rs.rhema/automatic"], serde_json::json!(true));
+            assert_eq!(meta["rs.rhema/kind"], serde_json::json!("job"));
+            assert_eq!(meta.len(), 2);
             Ok(())
         },
     )
@@ -608,7 +650,7 @@ async fn session_status_carries_live_work_metadata() {
                 .expect("session/status");
             assert_eq!(status.status, SessionStatus::Open);
             let meta = status.meta.clone().expect("live-work metadata");
-            let live = &meta["rhema"]["live_status"];
+            let live = &meta["rs.rhema/live_status"];
             assert_eq!(live["version"], 1);
             assert_eq!(live["jobs"], serde_json::json!([]));
             assert_eq!(live["subagents"], serde_json::json!([]));

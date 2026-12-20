@@ -890,6 +890,19 @@ async fn session_load_replays_an_automatic_card_once_with_repeated_annotations_w
                     format!("notice: {line}"),
                 ]
             );
+            let collected = collected.lock().unwrap();
+            let notices: Vec<_> = collected
+                .iter()
+                .filter_map(|update| match update {
+                    SessionUpdate::Notice(notice) => Some(notice),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(notices.len(), 1);
+            let meta = notices[0].meta.as_ref().expect("automatic notice metadata");
+            assert_eq!(meta["rs.rhema/automatic"], serde_json::json!(true));
+            assert_eq!(meta["rs.rhema/kind"], serde_json::json!("job"));
+            assert_eq!(meta.len(), 2);
             Ok(())
         },
     )
@@ -1011,6 +1024,11 @@ async fn the_model_picker_advertises_the_active_model_and_switches_it() {
                 "{}",
                 first.description.as_deref().unwrap_or_default()
             );
+            let meta = first.meta.as_ref().expect("model card metadata");
+            assert_eq!(meta["rs.rhema/context_window"], json!(200_000));
+            assert_eq!(meta["rs.rhema/input_usd_per_mtok"], json!(1.0));
+            assert_eq!(meta["rs.rhema/output_usd_per_mtok"], json!(3.0));
+            assert_eq!(meta.len(), 3);
 
             // A first turn runs on the advertised model.
             let first = cx
@@ -1918,10 +1936,10 @@ async fn session_status_tells_residency() {
                 .expect("session/status");
             assert_eq!(status.status, SessionStatus::Open);
             let meta = status.meta.expect("live-work metadata");
-            assert_eq!(meta["rhema"]["live_status"]["version"], 1);
-            assert_eq!(meta["rhema"]["live_status"]["jobs"], serde_json::json!([]));
+            assert_eq!(meta["rs.rhema/live_status"]["version"], 1);
+            assert_eq!(meta["rs.rhema/live_status"]["jobs"], serde_json::json!([]));
             assert_eq!(
-                meta["rhema"]["live_status"]["subagents"],
+                meta["rs.rhema/live_status"]["subagents"],
                 serde_json::json!([])
             );
 

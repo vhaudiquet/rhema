@@ -404,8 +404,8 @@ fn running_state(automatic: bool) -> SessionUpdate {
     let state = agent_client_protocol::v2::schema::RunningStateUpdate::new();
     let state = if automatic {
         state.meta(serde_json::Map::from_iter([(
-            "rhema".to_owned(),
-            serde_json::json!({ "automatic": true }),
+            "rs.rhema/automatic".to_owned(),
+            serde_json::json!(true),
         )]))
     } else {
         state
@@ -1252,5 +1252,25 @@ async fn run_one_turn(
                 )),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_running_state_uses_flat_namespaced_metadata() {
+        let SessionUpdate::StateUpdate(StateUpdate::Running(running)) = running_state(true) else {
+            panic!("automatic work opens a Running update");
+        };
+        let meta = running.meta.expect("automatic Running metadata");
+        assert_eq!(meta["rs.rhema/automatic"], serde_json::json!(true));
+        assert_eq!(meta.len(), 1);
+
+        let SessionUpdate::StateUpdate(StateUpdate::Running(running)) = running_state(false) else {
+            panic!("foreground work opens a Running update");
+        };
+        assert!(running.meta.is_none());
     }
 }

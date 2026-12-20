@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::App;
 
 /// The vendor method name, identical on protocol v1 and v2.
-pub const MCP_METHOD: &str = "_fr.vhaudiquet/rhema/mcp";
+pub const MCP_METHOD: &str = "_rs.rhema/mcp";
 
 /// The ACP connection's MCP entries and persisted global settings.
 /// One mutex keeps a response snapshot consistent with its store.
@@ -93,7 +93,7 @@ impl From<McpServerEntry> for McpEntryDto {
     }
 }
 
-/// Params for `_fr.vhaudiquet/rhema/mcp`.
+/// Params for `_rs.rhema/mcp`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum McpRequest {
@@ -405,7 +405,8 @@ mod tests {
             ["npx", "-y", "server"]
         );
         assert_eq!(serde_json::to_value(&request).unwrap(), raw);
-        assert_eq!(request.method(), MCP_METHOD);
+        let message = request.to_untyped_message().unwrap();
+        assert_eq!(message.method(), "_rs.rhema/mcp");
 
         let snapshot = McpSnapshot {
             servers: BTreeMap::from([("jira".to_owned(), entry.clone())]),
@@ -420,7 +421,7 @@ mod tests {
 
         let mut invalid = raw;
         invalid["entry"]["headers"] = serde_json::json!(["header-secret"]);
-        let error = McpRequest::parse_message(MCP_METHOD, &invalid).unwrap_err();
+        let error = McpRequest::parse_message("_rs.rhema/mcp", &invalid).unwrap_err();
         assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         let returned = format!("{error:?}");
         assert!(!returned.contains("env-secret"), "{returned}");
