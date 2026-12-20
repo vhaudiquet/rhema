@@ -303,7 +303,7 @@ pub(crate) fn system_show_at_with_mcp(
 }
 
 /// The search section's rule: a local session, and the wire's own
-/// gate open. Setup asks the gate once, in `wire_for_session`; the
+/// gate open. Setup asks the gate once, in `rhema_host_calls::wire`; the
 /// preview asks the same question here, with the session's secret store
 /// rather than its own provisioning.
 pub(crate) fn search_section(
@@ -316,7 +316,7 @@ pub(crate) fn search_section(
 
 /// The decision section's rule: a local session, and the decision
 /// wire's own gate open, the same two gates
-/// [`crate::decision_wire::wire_for_session`] closes on. The preview
+/// [`rhema_host_calls::wire`] closes on. The preview
 /// asks the question here rather than wiring, so no init file is
 /// written for a prompt nobody sends.
 pub(crate) fn decision_section(

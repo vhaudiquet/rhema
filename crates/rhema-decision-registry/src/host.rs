@@ -1,8 +1,7 @@
-//! The `decide` macro's host end: the session wiring and the request
-//! the shell posts to it.
+//! The `decide` macro's host operation: parsing and execution.
 //!
 //! The agent's shell calls the session's `decide` function, which posts
-//! the argv and any stdin to the host endpoint in [`crate::cap`]. The
+//! the argv and any stdin to a host endpoint. The
 //! host parses it, resolves the profile's decision instance, and
 //! returns the answers through the one renderer.
 //!
@@ -17,8 +16,7 @@
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use rhema_config::secrets::SecretStore;
-use rhema_config::{DecisionInstance, Profile};
+use rhema_config::DecisionInstance;
 use rhema_decision::{DecisionError, DecisionProvider, DecisionRequest, Question};
 
 /// The usage text the host endpoint returns on stderr, and the model reads, on
@@ -35,27 +33,6 @@ const USAGE: &str = "decide: ask a decision model (Jev, Clef, or one OpenRouter 
     exit 0: answered              exit 1: the provider failed
     exit 2: bad usage             exit 3: the request was refused
     exit 4: not wired in this shell";
-
-/// Wires the session's decide macro: the profile's instance is
-/// resolved here, in the host process, and the shell only gets the
-/// session endpoint's socket and token. `None` when the profile names
-/// no provider or the backend has no route to the host endpoint.
-pub(crate) fn wire_for_session(
-    session_key: &str,
-    profile: &Profile,
-    secrets: Option<&dyn SecretStore>,
-    sandboxed: Option<&crate::sandbox::Sandboxed>,
-    _bash_env: Option<OsString>,
-) -> Option<Arc<rhema_bash::decision::Wiring>> {
-    let (instance, key) = rhema_decision_registry::selection(Some(profile), secrets)?;
-    let endpoint = crate::cap::wire(
-        session_key,
-        sandboxed,
-        crate::cap::Block::Decision(crate::cap::DecisionSetup { instance, key }),
-    )?;
-    let wiring = rhema_bash::decision::provision_host_call(endpoint.env(), endpoint);
-    Some(Arc::new(wiring))
-}
 
 /// One parsed invocation: the request, and whether to print the raw
 /// response instead of the lines. `parse` is the whole argv contract,
@@ -165,16 +142,7 @@ pub(crate) fn request_from_json(text: &str) -> Result<DecisionRequest, String> {
     DecisionRequest::from_json(text).map_err(|err| format!("not a request: {err}"))
 }
 
-/// One invocation's whole answer before it reaches a stream. The host
-/// endpoint serializes it.
-// Only the Unix host endpoint reads it; the stub has no request to
-// answer, so the fields go unread there.
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) struct Outcome {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
+type Outcome = rhema_bash::cap::Reply;
 
 /// Runs one invocation against a caller-supplied provider. The future
 /// runs on its own thread: the binary's `main` is `#[tokio::main]`, so
@@ -228,9 +196,6 @@ pub(crate) fn run_outcome(invocation: &Invocation, provider: Arc<dyn DecisionPro
 /// Parses and runs one host endpoint request: the argv the shell
 /// sent, plus its stdin, against the instance the host resolved at
 /// wiring time.
-// Only the Unix host endpoint calls this; the stub has no request
-// to run.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn execute_argv(
     argv: &[String],
     stdin: &str,
@@ -270,18 +235,22 @@ pub(crate) fn execute_argv(
             };
         }
     };
-    let provider =
-        match rhema_decision_registry::build(instance, key.unwrap_or_default().to_owned()) {
-            Ok(provider) => provider,
-            Err(err) => {
-                return Outcome {
-                    code: 1,
-                    stdout: String::new(),
-                    stderr: format!("decide: {err}\n"),
-                };
-            }
-        };
+    let provider = match crate::build(instance, key.unwrap_or_default().to_owned()) {
+        Ok(provider) => provider,
+        Err(err) => {
+            return Outcome {
+                code: 1,
+                stdout: String::new(),
+                stderr: format!("decide: {err}\n"),
+            };
+        }
+    };
     run_outcome(&invocation, provider)
+}
+
+/// Builds the endpoint handler for a resolved decision instance.
+pub fn handler(instance: DecisionInstance, key: Option<String>) -> rhema_bash::cap::Handler {
+    Arc::new(move |call| execute_argv(&call.argv, &call.stdin, &instance, key.as_deref()))
 }
 
 #[cfg(test)]
@@ -476,42 +445,6 @@ mod tests {
         assert_eq!(untouched.calls(), 0);
     }
 
-    #[test]
-    fn the_wiring_gate_closes_on_sandbox_and_on_no_provider() {
-        let profile = Profile::default();
-        assert!(
-            wire_for_session("personal", &profile, None, None, None).is_none(),
-            "no providers, no wiring"
-        );
-        // The sandbox case needs a Sandboxed handle, the assembly's
-        // own; its None arm is the same early return the providerless
-        // case exercises, and app tests cover the gated path.
-    }
-
-    #[test]
-    fn the_profiles_off_switch_closes_the_wiring() {
-        let mut profile = Profile::default();
-        let section = profile
-            .decision
-            .get_or_insert_with(rhema_config::DecisionSettings::default);
-        section.instances.insert(
-            "Jev".into(),
-            rhema_config::DecisionInstance {
-                provider: "jev".into(),
-                api_key: Some("k".into()),
-                secret_ref: None,
-                model: None,
-                account_id: None,
-                base_url: None,
-            },
-        );
-        profile.decision_enabled = Some(false);
-        assert!(
-            wire_for_session("personal", &profile, None, None, None).is_none(),
-            "a stored instance and its key stay out while the switch is off"
-        );
-    }
-
     #[tokio::test]
     async fn a_run_inside_a_runtime_does_not_panic() {
         // The binary's main is #[tokio::main], and the host endpoint
@@ -530,130 +463,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome.code, 0);
-    }
-}
-
-#[cfg(test)]
-mod sandbox_tests {
-    use super::*;
-    use crate::args::SandboxChoice;
-    use crate::sandbox::Sandboxed;
-    use rhema_bash::ShellTools;
-    use rhema_config::{DecisionInstance, DecisionSettings, SandboxSettings};
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    fn sandboxed() -> (Sandboxed, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let sandboxed = Sandboxed {
-            choice: SandboxChoice::Docker,
-            target: "test".to_owned(),
-            label: "test".to_owned(),
-            tools: Arc::new(ShellTools::new("/workspace")),
-            workspace: "/workspace".to_owned(),
-            skills: Vec::new(),
-            instance_lock: None,
-            managed: None,
-            shared: Some(rhema_sandbox::kit::SharedRoot::new(dir.path())),
-            mcp: crate::mcp_config::McpStore::local(None, &std::collections::BTreeSet::new()),
-            session: Default::default(),
-            sandbox: None,
-            remote: None,
-            remote_session: Default::default(),
-        };
-        (sandboxed, dir)
-    }
-
-    fn profile(inject: bool) -> Profile {
-        Profile {
-            sandbox: Some(SandboxSettings {
-                inject_credentials: inject,
-                ..SandboxSettings::default()
-            }),
-            decision: Some(DecisionSettings {
-                instance: None,
-                instances: BTreeMap::from([(
-                    "local".to_owned(),
-                    DecisionInstance {
-                        provider: "jev".into(),
-                        api_key: Some("literal-key".into()),
-                        model: Some("m".into()),
-                        base_url: Some("http://box".into()),
-                        ..DecisionInstance::default()
-                    },
-                )]),
-            }),
-            ..Profile::default()
-        }
-    }
-
-    fn remote_sandbox() -> Sandboxed {
-        Sandboxed {
-            choice: SandboxChoice::Ssh,
-            target: "deploy@box".to_owned(),
-            label: "deploy@box".to_owned(),
-            tools: Arc::new(ShellTools::new("/workspace")),
-            workspace: "/workspace".to_owned(),
-            skills: Vec::new(),
-            instance_lock: None,
-            managed: None,
-            shared: None,
-            mcp: crate::mcp_config::McpStore::local(None, &std::collections::BTreeSet::new()),
-            session: Default::default(),
-            sandbox: None,
-            remote: Some(rhema_sandbox::kit::SandboxKit {
-                helper: "/home/sandbox/.cache/rhema/kit/3/rhema".into(),
-                helper_dir: "/home/sandbox/.cache/rhema/kit/3".into(),
-                init: "/home/sandbox/.cache/rhema/runtime/init.sh".into(),
-                root: "/home/sandbox/.cache/rhema/runtime".into(),
-                gob: true,
-            }),
-            remote_session: Default::default(),
-        }
-    }
-
-    #[test]
-    fn a_remote_sandbox_with_no_forward_path_does_not_wire() {
-        let sandboxed = remote_sandbox();
-        assert!(
-            wire_for_session(
-                "sandbox-decision-ssh-no-forward",
-                &profile(true),
-                None,
-                Some(&sandboxed),
-                None,
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn a_mounted_sandbox_wires_the_endpoint_and_never_the_key() {
-        let (sandboxed, _dir) = sandboxed();
-        let wiring = wire_for_session(
-            "sandbox-decision-endpoint",
-            &profile(true),
-            None,
-            Some(&sandboxed),
-            None,
-        )
-        .expect("the mounted session wires");
-        let socket = wiring
-            .shell_env
-            .get(rhema_bash::runtime::VAR_CAP_SOCKET)
-            .expect("the cap socket");
-        assert!(socket.ends_with("cap.sock"), "{socket}");
-        assert!(
-            wiring
-                .shell_env
-                .get(rhema_bash::runtime::VAR_CAP_TOKEN)
-                .is_some_and(|token| token.len() == 64)
-        );
-        assert!(
-            wiring
-                .shell_env
-                .values()
-                .all(|value| !value.contains("literal-key"))
-        );
     }
 }

@@ -14,6 +14,8 @@
 //! wiring, not settings (`specs/rhema-websearch.md` §8).
 #![forbid(unsafe_code)]
 
+pub mod host;
+
 use std::sync::Arc;
 
 use rhema_config::secrets::SecretStore;

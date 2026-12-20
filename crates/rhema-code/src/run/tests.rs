@@ -324,23 +324,15 @@ mod system_tests {
             for (n, section) in [(1usize, "decision"), (2, "websearch")] {
                 // The local session each preview section assumes, and
                 // the wire's own answer for the same inputs.
+                let host_calls = rhema_host_calls::wire(
+                    &format!("sync-{name}-{n}"),
+                    profile,
+                    Some(&store),
+                    rhema_host_calls::Route::Local,
+                );
                 let wired = match section {
-                    "decision" => crate::decision_wire::wire_for_session(
-                        &format!("sync-{name}-{n}"),
-                        profile,
-                        Some(&store),
-                        None,
-                        None,
-                    )
-                    .is_some(),
-                    _ => crate::search_wire::wire_for_session(
-                        &format!("sync-{name}-{n}"),
-                        profile,
-                        Some(&store),
-                        None,
-                        None,
-                    )
-                    .is_some(),
+                    "decision" => host_calls.decision.is_some(),
+                    _ => host_calls.search.is_some(),
                 };
                 let previewed = match section {
                     "decision" => decision_section(None, Some(profile), Some(&store)),

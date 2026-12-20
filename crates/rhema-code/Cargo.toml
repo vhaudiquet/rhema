@@ -35,6 +35,7 @@ rhema-session-store = { path = "../rhema-session-store", version = "0.6.4" }
 rhema-session-store-file = { path = "../rhema-session-store-file", version = "0.6.4" }
 rhema-config = { path = "../rhema-config", version = "0.6.4" }
 rhema-bash = { path = "../rhema-bash", version = "0.6.4" }
+rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.4" }
 rhema-prompt = { path = "../rhema-prompt", version = "0.6.4" }
 rhema-host-agent = { path = "../rhema-host-agent", version = "0.6.4" }
 # Skill discovery: the tiers, the frontmatter, the shadowing
@@ -129,8 +130,6 @@ serde-saphyr.workspace = true
 sha2 = "0.11"
 # A private, uniquely named file for the fetched install script
 tempfile = "3"
-# The host endpoint's per-session bearer token
-rand = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 # The XTVERSION probe's bounded read: fcntl to hold the tty nonblocking

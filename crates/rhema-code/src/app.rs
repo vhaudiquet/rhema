@@ -41,8 +41,8 @@ pub use setup::{
     AppSetup, Backend, Candidate, Effect, OnboardingHit, RunOptions, Screen, SettingsHit,
 };
 pub(crate) use setup::{
-    NO_PROVIDER_HELP, context_tokens, decision_shell, jobs_shell, kit_for_shell, search_shell,
-    startup_profile, startup_sandbox, subagent_providers, vision_shell,
+    NO_PROVIDER_HELP, context_tokens, jobs_shell, kit_for_shell, startup_profile, startup_sandbox,
+    subagent_providers, vision_shell,
 };
 use setup::{estimate_history_tokens, profile_sandbox, session_agent_config, skill_rows};
 

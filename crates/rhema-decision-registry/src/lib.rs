@@ -17,6 +17,8 @@
 //! `rhema-websearch-registry` arrangement).
 #![forbid(unsafe_code)]
 
+pub mod host;
+
 use std::sync::Arc;
 
 use rhema_config::secrets::SecretStore;

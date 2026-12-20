@@ -26,18 +26,7 @@ fn registry() -> &'static Mutex<BTreeMap<String, Wirings>> {
 /// characters a directory can take, plus the process id so two live
 /// sessions never share a tree.
 pub(crate) fn runtime_session_key(session_key: &str) -> String {
-    let clean: String = session_key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(96)
-        .collect();
-    format!("{clean}-{}", std::process::id())
+    rhema_host_calls::runtime_session_key(session_key)
 }
 
 /// The session's wirings, built once per key. `key` is the runtime

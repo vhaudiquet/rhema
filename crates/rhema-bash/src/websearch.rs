@@ -78,6 +78,11 @@ printf '%s' "$__rhema_reply" | jq -j '.stderr // ""' 2>/dev/null >&2
 return "$__rhema_code"
 "#;
 
+/// The shell function definition for the runtime kit.
+pub fn shell() -> crate::runtime::Shell {
+    crate::runtime::Shell::new(NAME, SHELL_BODY).expect("the search macro is valid shell")
+}
+
 /// One process's wiring: the env map a frontend layers over
 /// `HostAgentConfig::shell_env`, the prompt section to render, and the
 /// endpoint owner kept alive beside it. The endpoint is a socket

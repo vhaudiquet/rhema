@@ -38,15 +38,19 @@ of the `see`/`job` family. If wiring this needed a new type in
   `rhema-provider-anthropic` shape), offline tests against an
   in-process wiremock.
 - `rhema-websearch-registry`: the kind-to-adapter spelling, the
-  `rhema-provider-registry` precedent at search scale (§12.5).
+  `rhema-provider-registry` precedent at search scale (§12.5), and the
+  host request handler that parses argv and runs the chain.
 - `rhema-config`: per-profile websearch instances and their chain
   order, keys on the same three tiers as provider keys: environment,
   secret store, stored literal.
-- `rhema-bash::websearch`: the `search` function body, the prompt
-  section, and the host-endpoint wiring.
+- `rhema-bash::websearch`: the `search` function body and prompt
+  section. `rhema-bash::cap` owns the generic authenticated socket
+  transport.
+- `rhema-host-calls`: the per-session endpoint and the session wiring
+  shared by the TUI and ACP frontends.
 - `rhema-host-agent`: one prompt-section field, `websearch`.
-- `rhema-code`: the per-session host endpoint, the session wiring,
-  the settings menu.
+- `rhema-code`: the sandbox route and settings menu. `rhema-acp` uses
+  the local route.
 
 **OUT of v1** (each deliberately out, with the reason):
 
@@ -80,9 +84,12 @@ Four layers, each owning one thing:
 the agent's bash          search "rust async book" --news
         |                 $RHEMA_CAP_SOCKET + token (a shell body)
         v
-rhema-code (cap)          POST /v1/search {"argv": [...]}
-        |                 settings + secrets -> ordered instances
-        v                 registry -> adapters -> Chain
+rhema-host-calls          POST /v1/search {"argv": [...]}
+        |                 one authenticated endpoint per session
+        v
+registry host handler     settings + secrets -> ordered instances
+        |                 registry -> adapters -> Chain
+        v
 rhema-websearch           Chain: try in order, first success wins
         |                 render_markdown -> stdout
         v
@@ -93,19 +100,19 @@ adapter crates            one HTTP call each, reqwest behind `native`
   `SearchQuery` is what the CLI builds from argv; a `Vec<SearchResult>`
   is what an adapter answers; the `Chain` is the fallback policy. The
   chain holds `(name, Arc<dyn WebSearchProvider>)` pairs, so the
-  frontend names each entry after its config instance (`brave-main`)
+  registry names each entry after its config instance (`brave-main`)
   and error text reads like the config does.
 - The **macro half** lives in `rhema-bash::websearch`: the shell
-  body, the prompt section, and the host-endpoint wiring. It holds no
-  HTTP, no config types, no knowledge of vendors. It depends on
-  `rhema-websearch` for nothing; the body only needs `curl` and `jq`.
+  body and prompt section. It holds no HTTP, no config types, no
+  knowledge of vendors. It depends on `rhema-websearch` for nothing;
+  the body only needs `curl` and `jq`. `rhema-bash::cap` carries the
+  request without knowing what search is.
 - The **settings** live in `rhema-config`: two new `Profile` fields.
-- The **assembly** lives in the frontend: rhema-code's endpoint parses
-  the argv, resolves keys through the three tiers, builds adapters
-  through the registry, runs the chain, and answers. The endpoint is
-  the only place in the tree where settings, secrets, and adapters
-  meet, which is the same shape the provider backends have
-  (`Backend::named`).
+- The **assembly** lives in `rhema-host-calls` and the registry's
+  `host` module, not in a frontend. The router resolves keys through
+  the three tiers and owns the endpoint; the handler parses argv,
+  builds adapters, runs the chain, and answers. The TUI and ACP install
+  the same kits and prompt section.
 
 The claw and the cloud harness can reuse the vocabulary, the chain,
 and the adapters without the macro: they assemble their own agents,
@@ -369,14 +376,15 @@ crates/
   rhema-websearch-searxng/    -> rhema-websearch
   rhema-websearch-registry/   -> rhema-websearch + the five adapters
                               + rhema-config (the profile assembly)
-  rhema-bash/                 websearch module; no fleet dependency,
-                              the function is strings
+                              + host.rs (argv, chain, renderer)
+  rhema-bash/                 websearch module and the generic cap
+                              transport; no fleet dependency
+  rhema-host-calls/           the session router shared by frontends
   rhema-config/               WebSearchInstance, the three Profile fields,
                               key-tier resolution
   rhema-host-agent/         the `websearch` prompt-section field
-  rhema-code/                 search_wire.rs (the host end: parse, chain,
-                              render), cap.rs (the session socket),
-                              setup wiring, the settings screen
+  rhema-code/                 sandbox route, setup wiring, settings screen
+  rhema-acp/                  local route and the same setup wiring
 ```
 
 `rhema-websearch` depends on `tokio` (time, for the budgets) and
@@ -404,10 +412,9 @@ place, so a fifth vendor is one arm there and no frontend edits.
   literal), Debug redaction, order entries naming no instance skipped,
   instances missing from the order inert, unknown `provider` spelling
   fails registry build at use time, not load time.
-- `rhema-code`: the endpoint end-to-end over a settings file pointing
-  at the registry's mock (the registry grows a `mock` feature for
-  this), exit codes 0/1/2/4; the settings screen's rows, add flow,
-  and reorder.
+- `rhema-host-calls` and `rhema-websearch-registry`: the endpoint
+  end-to-end with mock providers, real bash calls, and handler outcomes.
+- `rhema-code`: the settings screen's rows, add flow, and reorder.
 
 No live-network test lands in CI; each adapter crate keeps a
 feature-gated `live` test like `rhema-provider-anthropic/tests/live.rs`,
@@ -432,13 +439,12 @@ The gate is `configured` plus a route to the host endpoint.
 as on), and it holds at least one instance whose key resolves, or any of
 the four environment variables is set. The switch closes both tiers, so
 a disabled profile wires nothing even on a machine with an environment
-key. `search_wire::wire_for_session` resolves the chain once on the host
-and asks `cap::wire` for the session endpoint. Every wired session gets
-the shell function that posts its argv to the endpoint, local and
-sandboxed alike; keys never leave the host process. HTTP has no route,
-so `cap::wire` returns `None` and the macro and its prompt section stay
-off. A backend with no forward path, such as an LXD VM, still gets the
-function but its calls exit 4.
+key. `rhema_host_calls::wire` resolves the chain once on the host and
+reuses the session endpoint. Every wired session gets the shell function
+that posts its argv to the endpoint, local and sandboxed alike; keys
+never leave the host process. HTTP has no route, so the router returns
+no search wiring and the macro and its prompt section stay off. A
+backend with no forward path, such as an LXD VM, wires nothing.
 
 **`rhema-code`, headless (`rhema -p`).** `run/headless.rs` extends
 the same wiring, the same gate, the same profile.

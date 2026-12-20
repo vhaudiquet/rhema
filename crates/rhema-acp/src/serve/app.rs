@@ -448,12 +448,30 @@ impl App {
             );
             vision_section = Some(wiring.section.to_owned());
         }
+        let host_calls = rhema_host_calls::wire(
+            session_id,
+            &self.effective,
+            self.secrets.as_deref(),
+            rhema_host_calls::Route::Local,
+        );
+        host_calls.keep(&self.kits);
+        kits.extend(host_calls.kits());
+        let search_section = host_calls
+            .search
+            .as_ref()
+            .map(|wiring| wiring.section.to_owned());
+        let decision_section = host_calls
+            .decision
+            .as_ref()
+            .map(|wiring| wiring.section.to_owned());
         if !kits.is_empty() {
             let inherited = std::env::var_os("BASH_ENV");
             if let Some(placed) = self.kits.place(&kits, inherited.as_deref()) {
                 config.shell_env = placed.env.clone();
                 config.jobs = jobs_section;
                 config.vision = vision_section;
+                config.websearch = search_section;
+                config.decision = decision_section;
             }
         }
         // The environment probe and the user's preferences, the same
@@ -1330,9 +1348,33 @@ mod wiring_tests {
     /// quietly narrowing the desktop.
     #[test]
     fn the_agent_config_wires_the_session_kits() {
+        let mut settings = rhema_config::Settings::default();
+        settings.set_for_profile(None, |profile| {
+            profile.websearch.insert(
+                "brave-main".into(),
+                rhema_config::WebSearchInstance {
+                    provider: "brave".into(),
+                    api_key: Some("search-literal-key".into()),
+                    secret_ref: None,
+                    base_url: None,
+                },
+            );
+            profile.websearch_order = vec!["brave-main".into()];
+            profile.decision = Some(rhema_config::DecisionSettings {
+                instances: std::collections::BTreeMap::from([(
+                    "local".into(),
+                    rhema_config::DecisionInstance {
+                        provider: "jev".into(),
+                        api_key: Some("decision-literal-key".into()),
+                        ..rhema_config::DecisionInstance::default()
+                    },
+                )]),
+                ..rhema_config::DecisionSettings::default()
+            });
+        });
         let options = AcpOptions {
             mock_replies: Some(Vec::new()),
-            config: Some(rhema_config::Settings::default()),
+            config: Some(settings),
             ..AcpOptions::default()
         };
         let app = App::new(options);
@@ -1347,6 +1389,32 @@ mod wiring_tests {
         );
         assert!(config.jobs.is_some(), "the jobs kit is not wired");
         assert!(config.vision.is_some(), "the vision kit is not wired");
+        assert!(config.websearch.is_some(), "the search kit is not wired");
+        assert!(config.decision.is_some(), "the decision kit is not wired");
+        assert!(
+            config.shell_env.contains_key("RHEMA_CAP_SOCKET"),
+            "the host-call socket is not in the shell environment"
+        );
+        assert!(
+            config.shell_env.contains_key("RHEMA_CAP_TOKEN"),
+            "the host-call token is not in the shell environment"
+        );
+        assert!(
+            config
+                .shell_env
+                .values()
+                .all(|value| !value.contains("literal-key")),
+            "a provider key leaked into the shell environment"
+        );
+        let init = std::fs::read_to_string(config.shell_env.get("BASH_ENV").unwrap()).unwrap();
+        assert!(
+            init.contains("search()"),
+            "the init file has no search function"
+        );
+        assert!(
+            init.contains("decide()"),
+            "the init file has no decide function"
+        );
         assert!(
             config
                 .environment

@@ -3528,15 +3528,9 @@ mod scroll_tests {
                 .collect::<Vec<_>>()
         };
         // A running call shows the described name, indented like the rest.
-        assert_eq!(
-            render("mystery", "{}", None)[0],
-            "        ⌁ mystery"
-        );
+        assert_eq!(render("mystery", "{}", None)[0], "        ⌁ mystery");
         // A succeeded call shows the description with no failure mark.
-        assert_eq!(
-            render("mystery", "{}", Some(true))[0],
-            "        ⌁ mystery"
-        );
+        assert_eq!(render("mystery", "{}", Some(true))[0], "        ⌁ mystery");
         // A failed call says what was tried, in the error color, with the
         // trailing failure mark.
         let failed = render("search", "{}", Some(false))[0].clone();
@@ -3544,7 +3538,10 @@ mod scroll_tests {
             failed.contains("Tried unknown tool 'search'"),
             "the failed call names the tool: {failed}"
         );
-        assert!(failed.starts_with("        "), "the row is indented: {failed}");
+        assert!(
+            failed.starts_with("        "),
+            "the row is indented: {failed}"
+        );
         assert!(failed.ends_with('✗'), "the failure mark trails: {failed}");
     }
 

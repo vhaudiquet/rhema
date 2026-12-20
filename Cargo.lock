@@ -4390,6 +4390,7 @@ dependencies = [
  "rhema-config",
  "rhema-core",
  "rhema-host-agent",
+ "rhema-host-calls",
  "rhema-provider",
  "rhema-provider-registry",
  "rhema-session-store",
@@ -4407,6 +4408,7 @@ version = "0.6.4"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "rand 0.10.5",
  "rhema-core",
  "rhema-submissions",
  "serde",
@@ -4450,7 +4452,6 @@ dependencies = [
  "nix 0.32.0",
  "openssl",
  "pulldown-cmark",
- "rand 0.10.5",
  "ratatui",
  "rhema-acp",
  "rhema-bash",
@@ -4460,6 +4461,7 @@ dependencies = [
  "rhema-decision-opencode",
  "rhema-decision-registry",
  "rhema-host-agent",
+ "rhema-host-calls",
  "rhema-prompt",
  "rhema-provider",
  "rhema-provider-anthropic",
@@ -4588,6 +4590,7 @@ dependencies = [
 name = "rhema-decision-registry"
 version = "0.6.4"
 dependencies = [
+ "rhema-bash",
  "rhema-config",
  "rhema-decision",
  "rhema-decision-clef",
@@ -4642,6 +4645,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "rhema-host-calls"
+version = "0.6.4"
+dependencies = [
+ "rhema-bash",
+ "rhema-config",
+ "rhema-decision-registry",
+ "rhema-sandbox",
+ "rhema-websearch",
+ "rhema-websearch-registry",
+ "tempfile",
  "tokio",
 ]
 
@@ -5157,6 +5174,7 @@ dependencies = [
 name = "rhema-websearch-registry"
 version = "0.6.4"
 dependencies = [
+ "rhema-bash",
  "rhema-config",
  "rhema-websearch",
  "rhema-websearch-brave",

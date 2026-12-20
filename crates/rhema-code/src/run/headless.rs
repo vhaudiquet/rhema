@@ -314,46 +314,20 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
         ));
         sections.insert(rhema_bash::runtime::Feature::Vision, section);
     }
-    let search = crate::search_wire::wire_for_session(
+    let host_calls = rhema_host_calls::wire(
         &profile,
         &effective,
         secrets.as_deref(),
-        sandboxed.as_ref(),
-        None,
+        crate::sandbox::host_call_route(sandboxed.as_ref()),
     );
-    if let Some(wiring) = &search {
-        kits_registry.keep(wiring.clone());
+    host_calls.keep(&kits_registry);
+    if let Some(wiring) = &host_calls.search {
+        sections.insert(rhema_bash::runtime::Feature::Search, wiring.section);
     }
-    let search = search.map(|wiring| (wiring.shell_env.clone(), wiring.section));
-    if let Some((env, section)) = search {
-        kits.push(crate::app::kit_for_shell(
-            rhema_bash::runtime::Feature::Search,
-            env,
-            crate::app::search_shell(),
-            rhema_bash::runtime::Needs::HOST_CALL,
-        ));
-        sections.insert(rhema_bash::runtime::Feature::Search, section);
+    if let Some(wiring) = &host_calls.decision {
+        sections.insert(rhema_bash::runtime::Feature::Decision, wiring.section);
     }
-    let decision = crate::decision_wire::wire_for_session(
-        &profile,
-        &effective,
-        secrets.as_deref(),
-        sandboxed.as_ref(),
-        None,
-    );
-    if let Some(wiring) = &decision {
-        kits_registry.keep(wiring.clone());
-    }
-    let decision = decision.map(|wiring| (wiring.shell_env.clone(), wiring.section));
-    if let Some((env, section)) = decision {
-        kits.push(crate::app::kit_for_shell(
-            rhema_bash::runtime::Feature::Decision,
-            env,
-            crate::app::decision_shell(),
-            rhema_bash::runtime::Needs::HOST_CALL,
-        ));
-        sections.insert(rhema_bash::runtime::Feature::Decision, section);
-    }
+    kits.extend(host_calls.kits());
     let mut mcp = match &sandboxed {
         Some(sandboxed) => sandboxed.mcp().clone(),
         None => {

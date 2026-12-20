@@ -301,6 +301,52 @@ pub fn split_switch(
     ))
 }
 
+/// The provider one stored instance calls for, by the instance's name
+/// in the profile: the raw adapter under the shared retry. The
+/// subagent wire's `<namespace>/<model>` spellings resolve through
+/// this, one namespace per logged-in instance. `None` when the
+/// profile holds no such instance or its credentials do not resolve.
+pub fn provider_for_instance(
+    name: &str,
+    profile: &Profile,
+    llama_url: Option<&str>,
+    secrets: Option<&dyn SecretStore>,
+) -> Option<Arc<dyn ModelProvider>> {
+    let instance = profile.instances.get(name)?;
+    let kind = known_kind(&instance.provider).ok()?;
+    let llama_url = llama_url
+        .map(str::to_owned)
+        .unwrap_or_else(|| profile.llama_cpp_url());
+    let base_url = profile.instance_url(instance);
+    // The route override travels with the kinds that carry one, the
+    // same rule `provider_for` applies to the kind's active instance.
+    let route = matches!(kind, "zai" | "opencode" | "mistral" | "mistral-vibe")
+        .then(|| base_url.clone())
+        .flatten();
+    let api = instance.api.map(rhema_config::ProviderApi::as_str);
+    let upstream = (kind == "openrouter")
+        .then_some(instance.upstream.as_ref())
+        .flatten()
+        .and_then(rhema_config::UpstreamRouting::provider_object);
+    let key = profile.instance_api_key(instance, secrets);
+    let built = match kind {
+        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
+        _ => {
+            let key = key.as_deref()?;
+            build(
+                kind,
+                Some(key),
+                None,
+                route.as_deref(),
+                api,
+                upstream.as_ref(),
+            )
+        }
+    }
+    .ok()?;
+    Some(Arc::new(rhema_provider::Retrying::new(built.provider)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,50 +610,4 @@ mod tests {
         let err = split_switch("openrouterish/model", "llama-cpp").expect_err("a near miss");
         assert!(err.contains("openrouterish"));
     }
-}
-
-/// The provider one stored instance calls for, by the instance's name
-/// in the profile: the raw adapter under the shared retry. The
-/// subagent wire's `<namespace>/<model>` spellings resolve through
-/// this, one namespace per logged-in instance. `None` when the
-/// profile holds no such instance or its credentials do not resolve.
-pub fn provider_for_instance(
-    name: &str,
-    profile: &Profile,
-    llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
-) -> Option<Arc<dyn ModelProvider>> {
-    let instance = profile.instances.get(name)?;
-    let kind = known_kind(&instance.provider).ok()?;
-    let llama_url = llama_url
-        .map(str::to_owned)
-        .unwrap_or_else(|| profile.llama_cpp_url());
-    let base_url = profile.instance_url(instance);
-    // The route override travels with the kinds that carry one, the
-    // same rule `provider_for` applies to the kind's active instance.
-    let route = matches!(kind, "zai" | "opencode" | "mistral" | "mistral-vibe")
-        .then(|| base_url.clone())
-        .flatten();
-    let api = instance.api.map(rhema_config::ProviderApi::as_str);
-    let upstream = (kind == "openrouter")
-        .then_some(instance.upstream.as_ref())
-        .flatten()
-        .and_then(rhema_config::UpstreamRouting::provider_object);
-    let key = profile.instance_api_key(instance, secrets);
-    let built = match kind {
-        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
-        _ => {
-            let key = key.as_deref()?;
-            build(
-                kind,
-                Some(key),
-                None,
-                route.as_deref(),
-                api,
-                upstream.as_ref(),
-            )
-        }
-    }
-    .ok()?;
-    Some(Arc::new(rhema_provider::Retrying::new(built.provider)))
 }

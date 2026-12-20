@@ -1484,47 +1484,20 @@ pub(crate) fn session_agent_config(
         sections.insert(Feature::Vision, section);
     }
 
-    let search = crate::search_wire::wire_for_session(
+    let host_calls = rhema_host_calls::wire(
         session_key,
         profile,
         secrets.map(|secrets| secrets.as_ref()),
-        sandboxed,
-        None,
+        crate::sandbox::host_call_route(sandboxed),
     );
-    if let Some(wiring) = &search {
-        kits_registry.keep(wiring.clone());
+    host_calls.keep(kits_registry);
+    if let Some(wiring) = &host_calls.search {
+        sections.insert(Feature::Search, wiring.section);
     }
-    let search = search.map(|wiring| (wiring.shell_env.clone(), wiring.section));
-    if let Some((env, section)) = search {
-        kits.push(kit_for_shell(
-            Feature::Search,
-            env,
-            search_shell(),
-            Needs::HOST_CALL,
-        ));
-        sections.insert(Feature::Search, section);
+    if let Some(wiring) = &host_calls.decision {
+        sections.insert(Feature::Decision, wiring.section);
     }
-
-    let decision = crate::decision_wire::wire_for_session(
-        session_key,
-        profile,
-        secrets.map(|secrets| secrets.as_ref()),
-        sandboxed,
-        None,
-    );
-    if let Some(wiring) = &decision {
-        kits_registry.keep(wiring.clone());
-    }
-    let decision = decision.map(|wiring| (wiring.shell_env.clone(), wiring.section));
-    if let Some((env, section)) = decision {
-        kits.push(kit_for_shell(
-            Feature::Decision,
-            env,
-            decision_shell(),
-            Needs::HOST_CALL,
-        ));
-        sections.insert(Feature::Decision, section);
-    }
+    kits.extend(host_calls.kits());
 
     let placed_env = if kits.is_empty() {
         None
@@ -1651,21 +1624,6 @@ pub(crate) fn jobs_shell() -> Shell {
 pub(crate) fn vision_shell() -> Shell {
     Shell::new(rhema_bash::vision::NAME, rhema_bash::vision::SHELL_BODY)
         .expect("the vision macro is valid shell")
-}
-
-/// The `search` macro's host-endpoint body.
-pub(crate) fn search_shell() -> Shell {
-    Shell::new(
-        rhema_bash::websearch::NAME,
-        rhema_bash::websearch::SHELL_BODY,
-    )
-    .expect("the search macro is valid shell")
-}
-
-/// The `decide` macro's host-endpoint body.
-pub(crate) fn decision_shell() -> Shell {
-    Shell::new(rhema_bash::decision::NAME, rhema_bash::decision::SHELL_BODY)
-        .expect("the decide macro is valid shell")
 }
 
 /// The prompt's two optional sections, through the one gate the

@@ -58,6 +58,22 @@ pub fn resolve_choice(profile: &Profile) -> SandboxChoice {
     choice_from_kind(profile.sandbox_kind().as_deref())
 }
 
+/// The host-call route this assembly gives a session.
+pub(crate) fn host_call_route(sandboxed: Option<&Sandboxed>) -> rhema_host_calls::Route {
+    match sandboxed {
+        None => rhema_host_calls::Route::Local,
+        Some(sandboxed) => {
+            if let Some(shared) = &sandboxed.shared {
+                rhema_host_calls::Route::Shared(shared.clone())
+            } else if let Some(sandbox) = &sandboxed.sandbox {
+                rhema_host_calls::Route::Forward(sandbox.clone())
+            } else {
+                rhema_host_calls::Route::Unavailable
+            }
+        }
+    }
+}
+
 /// [`resolve_choice`] over the already-env-layered kind, the testable
 /// form. The env tier is injected the way `rhema-config`'s env-wins
 /// tests inject it: as the value [`Profile::sandbox_kind`] would have

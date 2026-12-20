@@ -6,6 +6,7 @@
 //! costs the tool list nothing:
 //!
 //! - [`approval`]: the `Approval` hook and `AllowAll`/`DenyAll`
+//! - [`cap`]: the authenticated host-call socket shell macros use
 //! - [`exec`]: the `ShellExecutor` seam: where `bash` commands run
 //! - [`shell`]: `ShellTools`, one approval-gated `bash` scoped to a
 //!   workspace; reading, listing, and editing are shell work, not
@@ -33,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod cap;
 pub mod decision;
 pub mod exec;
 pub mod init;

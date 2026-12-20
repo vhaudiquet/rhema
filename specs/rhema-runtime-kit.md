@@ -311,7 +311,9 @@ but have no feed yet.
 
 The MCP bridge described in this section is history. The search and
 decide host endpoint uses the same Unix socket shape, without a
-long-lived server process on the host.
+long-lived server process on the host. `rhema-bash::cap` owns the
+transport, the registry crates own their request handlers, and
+`rhema-host-calls` owns the session router shared by the TUI and ACP.
 
 `mcp` is the one kit whose state is live. The bridge is a host process
 holding the MCP client sessions (stdio children or HTTP connections),
@@ -578,6 +580,9 @@ except ecrou, whose one-command rootfs would lose the install.
    and the init text. `rhema-sandbox::kit`, behind a `kit` feature, owns
    `place` and the `Sandbox` calls. `rhema-code`, `rhema-cloud-agent`,
    and the external claw call the same function; none of them owns it.
+   `rhema-host-calls` likewise owns the search and decision session
+   router. `rhema-code` and `rhema-acp` call that router; neither owns
+   a second copy.
    The cloud agent adds the sandbox handle its frontend already drives.
    `rhema-code`'s own doc calls the crate a leaf consumer, and a
    non-terminal frontend must not pull ratatui and crossterm to place a

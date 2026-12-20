@@ -23,6 +23,8 @@ rhema-session-store = { path = "../rhema-session-store", version = "0.6.4" }
 rhema-session-store-file = { path = "../rhema-session-store-file", version = "0.6.4" }
 # The vision wiring's env map, for the agent config's shell_env
 rhema-bash = { path = "../rhema-bash", version = "0.6.4" }
+# The search and decision host calls, resolved and routed once per session
+rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.4" }
 # The adapter family, resolved from config the same way the other
 # frontends resolve it
 rhema-provider = { path = "../rhema-provider", version = "0.6.4" }

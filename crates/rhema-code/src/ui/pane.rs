@@ -1195,14 +1195,7 @@ pub(crate) fn tool_call_rows(
     };
     let icon_color = if failed { theme.error } else { theme.text3 };
     vec![layout_tool_row(
-        "⌁",
-        icon_color,
-        &label,
-        None,
-        false,
-        suffix,
-        width,
-        theme,
+        "⌁", icon_color, &label, None, false, suffix, width, theme,
     )]
 }
 

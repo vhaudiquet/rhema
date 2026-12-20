@@ -1,0 +1,25 @@
+[package]
+name = "rhema-host-calls"
+description = "Shared session wiring for shell macros whose providers run in the host process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rhema-bash = { path = "../rhema-bash", version = "0.6.4", default-features = false }
+rhema-config = { path = "../rhema-config", version = "0.6.4" }
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.4" }
+rhema-websearch-registry = { path = "../rhema-websearch-registry", version = "0.6.4" }
+rhema-decision-registry = { path = "../rhema-decision-registry", version = "0.6.4" }
+tempfile = "3"
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+rhema-websearch = { path = "../rhema-websearch", features = ["mock"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

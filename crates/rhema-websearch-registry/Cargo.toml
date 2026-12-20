@@ -12,6 +12,7 @@ authors.workspace = true
 # The Profile the chain assembles from and the SecretStore its keys
 # resolve through
 rhema-config = { path = "../rhema-config", version = "0.6.4" }
+rhema-bash = { path = "../rhema-bash", version = "0.6.4", default-features = false }
 rhema-websearch = { path = "../rhema-websearch", version = "0.6.4", default-features = false }
 rhema-websearch-brave = { path = "../rhema-websearch-brave", version = "0.6.4" }
 rhema-websearch-exa = { path = "../rhema-websearch-exa", version = "0.6.4" }
@@ -19,8 +20,10 @@ rhema-websearch-tavily = { path = "../rhema-websearch-tavily", version = "0.6.4"
 rhema-websearch-opencode = { path = "../rhema-websearch-opencode", version = "0.6.4" }
 rhema-websearch-searxng = { path = "../rhema-websearch-searxng", version = "0.6.4" }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
+rhema-websearch = { path = "../rhema-websearch", features = ["mock"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [lints]

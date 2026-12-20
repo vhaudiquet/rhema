@@ -1,8 +1,7 @@
-//! The `search` macro's host end: the session wiring and the request
-//! the shell posts to it.
+//! The `search` macro's host operation: parsing and execution.
 //!
 //! The agent's shell calls the session's `search` function, which posts
-//! the argv to the host endpoint in [`crate::cap`]. The host parses it,
+//! the argv to a host endpoint. The host parses it,
 //! runs the profile's chain, and returns the rendered markdown. One
 //! parser, one chain, one renderer, so no two transports can drift.
 //!
@@ -17,9 +16,6 @@
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use rhema_config::Profile;
-use rhema_config::secrets::SecretStore;
-
 /// The usage text the host endpoint returns on stderr, and the model reads, on
 /// a query it cannot serve as typed.
 const USAGE: &str = "search: web search through this session's providers
@@ -30,23 +26,6 @@ const USAGE: &str = "search: web search through this session's providers
 
     exit 0: results printed      exit 1: every provider failed
     exit 2: bad usage            exit 4: not wired in this shell";
-
-/// Wires the session's search macro: the profile's chain is resolved
-/// here, in the host process, and the shell only gets the session
-/// endpoint's socket and token. `None` when the profile has no chain
-/// or the backend has no route to the host endpoint.
-pub(crate) fn wire_for_session(
-    session_key: &str,
-    profile: &Profile,
-    secrets: Option<&dyn SecretStore>,
-    sandboxed: Option<&crate::sandbox::Sandboxed>,
-    _bash_env: Option<OsString>,
-) -> Option<Arc<rhema_bash::websearch::Wiring>> {
-    let chain = rhema_websearch_registry::assemble_chain(Some(profile), secrets)?;
-    let endpoint = crate::cap::wire(session_key, sandboxed, crate::cap::Block::Search(chain))?;
-    let wiring = rhema_bash::websearch::provision_host_call(endpoint.env(), endpoint);
-    Some(Arc::new(wiring))
-}
 
 /// One parsed invocation: the query text and the two flags. `parse`
 /// is the whole argv contract, so it is testable without a process or
@@ -97,16 +76,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Invocation, ()> {
     })
 }
 
-/// One invocation's whole answer before it reaches a stream. The host
-/// endpoint serializes it.
-// Only the Unix host endpoint reads it; the stub has no request to
-// answer, so the fields go unread there.
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) struct Outcome {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
+type Outcome = rhema_bash::cap::Reply;
 
 /// Runs one invocation against the chain the host resolved at wiring
 /// time.
@@ -141,9 +111,6 @@ pub(crate) fn run_outcome(invocation: &Invocation, chain: &rhema_websearch::Chai
 
 /// Parses and runs one host endpoint request: the argv the shell
 /// sent, against the chain the host resolved at wiring time.
-// Only the Unix host endpoint calls this; the stub has no request
-// to run.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn execute_argv(argv: &[String], chain: &rhema_websearch::Chain) -> Outcome {
     let args: Vec<OsString> = argv.iter().map(OsString::from).collect();
     match parse(&args) {
@@ -154,6 +121,11 @@ pub(crate) fn execute_argv(argv: &[String], chain: &rhema_websearch::Chain) -> O
             stderr: format!("{USAGE}\n"),
         },
     }
+}
+
+/// Builds the endpoint handler for a resolved provider chain.
+pub fn handler(chain: Arc<rhema_websearch::Chain>) -> rhema_bash::cap::Handler {
+    Arc::new(move |call| execute_argv(&call.argv, &chain))
 }
 
 #[cfg(test)]
@@ -232,51 +204,6 @@ mod tests {
         assert_eq!(run_outcome(&invocation, &chain).code, 1);
     }
 
-    #[test]
-    fn the_wiring_gate_closes_on_sandbox_and_on_no_providers() {
-        let profile = Profile::default();
-        assert!(
-            wire_for_session("personal", &profile, None, None, None).is_none(),
-            "no providers, no wiring"
-        );
-        // The sandbox case needs a Sandboxed handle, the assembly's
-        // own; its None arm is the same early return the providerless
-        // case exercises, and app tests cover the gated path.
-    }
-
-    #[test]
-    fn the_profiles_off_switch_closes_the_wiring() {
-        let mut profile = Profile::default();
-        profile.websearch.insert(
-            "brave-main".into(),
-            rhema_config::WebSearchInstance {
-                provider: "brave".into(),
-                api_key: Some("k".into()),
-                secret_ref: None,
-                base_url: None,
-            },
-        );
-        profile.websearch_order.push("brave-main".into());
-        profile.websearch_enabled = Some(false);
-        assert!(
-            wire_for_session("personal", &profile, None, None, None).is_none(),
-            "a stored provider and its key stay out while the switch is off"
-        );
-    }
-}
-
-#[cfg(test)]
-mod runtime_tests {
-    use super::*;
-    use rhema_websearch::mock::MockSearchProvider;
-
-    /// The regression: the binary's main is #[tokio::main], and the
-    /// host endpoint can be asked from inside that runtime. A runtime
-    /// of its own, built or blocked on here, panics
-    /// with the nested-runtime error before a single provider is
-    /// asked. The worker-thread escape survives the same context —
-    /// and the plain #[test]s already pin the outside-a-runtime
-    /// side, so both shapes of caller stay covered.
     #[tokio::test]
     async fn a_run_inside_a_runtime_does_not_panic() {
         let winner = MockSearchProvider::new("exa").shared();
@@ -289,127 +216,5 @@ mod runtime_tests {
             .await
             .unwrap();
         assert_eq!(outcome.code, 0, "the mock answers, the row exits clean");
-    }
-}
-
-#[cfg(test)]
-mod sandbox_tests {
-    use super::*;
-    use crate::args::SandboxChoice;
-    use crate::sandbox::Sandboxed;
-    use rhema_bash::ShellTools;
-    use rhema_config::{SandboxSettings, WebSearchInstance};
-    use std::sync::Arc;
-
-    fn sandboxed(shared: bool) -> (Sandboxed, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let sandboxed = Sandboxed {
-            choice: SandboxChoice::Docker,
-            target: "test".to_owned(),
-            label: "test".to_owned(),
-            tools: Arc::new(ShellTools::new("/workspace")),
-            workspace: "/workspace".to_owned(),
-            skills: Vec::new(),
-            instance_lock: None,
-            managed: None,
-            shared: shared.then(|| rhema_sandbox::kit::SharedRoot::new(dir.path())),
-            mcp: crate::mcp_config::McpStore::local(None, &std::collections::BTreeSet::new()),
-            session: Default::default(),
-            sandbox: None,
-            remote: None,
-            remote_session: Default::default(),
-        };
-        (sandboxed, dir)
-    }
-
-    fn profile(inject: bool) -> Profile {
-        let mut profile = Profile {
-            sandbox: Some(SandboxSettings {
-                inject_credentials: inject,
-                ..SandboxSettings::default()
-            }),
-            ..Profile::default()
-        };
-        profile.websearch.insert(
-            "exa-work".into(),
-            WebSearchInstance {
-                provider: "exa".into(),
-                api_key: Some("literal-key".into()),
-                secret_ref: None,
-                base_url: None,
-            },
-        );
-        profile.websearch_order = vec!["exa-work".into()];
-        profile
-    }
-
-    fn remote_sandbox() -> Sandboxed {
-        Sandboxed {
-            choice: SandboxChoice::Ssh,
-            target: "deploy@box".to_owned(),
-            label: "deploy@box".to_owned(),
-            tools: Arc::new(ShellTools::new("/workspace")),
-            workspace: "/workspace".to_owned(),
-            skills: Vec::new(),
-            instance_lock: None,
-            managed: None,
-            shared: None,
-            mcp: crate::mcp_config::McpStore::local(None, &std::collections::BTreeSet::new()),
-            session: Default::default(),
-            sandbox: None,
-            remote: Some(rhema_sandbox::kit::SandboxKit {
-                helper: "/home/sandbox/.cache/rhema/kit/3/rhema".into(),
-                helper_dir: "/home/sandbox/.cache/rhema/kit/3".into(),
-                init: "/home/sandbox/.cache/rhema/runtime/init.sh".into(),
-                root: "/home/sandbox/.cache/rhema/runtime".into(),
-                gob: true,
-            }),
-            remote_session: Default::default(),
-        }
-    }
-
-    #[test]
-    fn a_remote_sandbox_with_no_forward_path_does_not_wire() {
-        let sandboxed = remote_sandbox();
-        assert!(
-            wire_for_session(
-                "sandbox-search-ssh-no-forward",
-                &profile(true),
-                None,
-                Some(&sandboxed),
-                None,
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn a_mounted_sandbox_wires_the_endpoint_and_never_the_key() {
-        let (sandboxed, _dir) = sandboxed(true);
-        let wiring = wire_for_session(
-            "sandbox-search-endpoint",
-            &profile(true),
-            None,
-            Some(&sandboxed),
-            None,
-        )
-        .expect("the mounted session wires");
-        let socket = wiring
-            .shell_env
-            .get(rhema_bash::runtime::VAR_CAP_SOCKET)
-            .expect("the cap socket");
-        assert!(socket.ends_with("cap.sock"), "{socket}");
-        assert!(
-            wiring
-                .shell_env
-                .get(rhema_bash::runtime::VAR_CAP_TOKEN)
-                .is_some_and(|token| token.len() == 64)
-        );
-        assert!(
-            wiring
-                .shell_env
-                .values()
-                .all(|value| !value.contains("literal-key"))
-        );
     }
 }
