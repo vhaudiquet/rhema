@@ -1,0 +1,33 @@
+[package]
+name = "rhema-runtime-kit"
+description = "Shared jobs and vision monitoring and session state for rhema frontends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# Constructors used by frontend unit tests to drive a feed without a
+# backend process. Production frontends do not enable this feature.
+test-support = []
+
+[dependencies]
+rhema-bash = { path = "../rhema-bash", version = "0.6.4", default-features = false }
+rhema-host-agent = { path = "../rhema-host-agent", version = "0.6.4", default-features = false }
+rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.4" }
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.4", default-features = false }
+rhema-session-store = { path = "../rhema-session-store", version = "0.6.4" }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+rhema-sandbox = { path = "../rhema-sandbox", features = ["mock"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

@@ -61,7 +61,6 @@ CRATES=(
   rhema-provider-mistral
   rhema-provider-openrouter
   rhema-provider-registry
-  rhema-acp
   rhema-websearch
   rhema-websearch-opencode
   rhema-websearch-brave
@@ -76,6 +75,9 @@ CRATES=(
   rhema-decision-openrouter
   rhema-decision-registry
   rhema-subagents
+  rhema-host-calls
+  rhema-runtime-kit
+  rhema-acp
 )
 
 index_of() {

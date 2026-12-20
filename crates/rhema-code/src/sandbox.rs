@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use rhema_bash::ShellTools;
-use rhema_bash::runtime::{Feature, KIT_VERSION, Kit, Needs, Shell};
+use rhema_bash::runtime::KIT_VERSION;
 use rhema_config::Profile;
 use rhema_host_agent::HostAgentConfig;
 use rhema_prompt::Skill;
@@ -36,6 +36,9 @@ use rhema_sandbox_docker::DockerSandbox;
 use rhema_sandbox_ecrou::{DEFAULT_IMAGE, EcrouSandbox};
 use rhema_sandbox_lxd::LxdSandbox;
 use rhema_sandbox_ssh::SshSandbox;
+
+pub(crate) use rhema_runtime_kit::kits::{remote_kit_env, sandbox_stub_kits};
+pub(crate) use rhema_runtime_kit::vision::SandboxVisionPull;
 
 use crate::args::SandboxChoice;
 
@@ -152,6 +155,17 @@ pub(crate) struct JobsFiles {
     pub session_file: String,
 }
 
+/// The SSH poller reads the same runtime-keyed tag file the shell env
+/// names. The conversation tag is only the gob ownership filter; using
+/// it as the directory key would make the poller watch a different file.
+fn ssh_jobs_files(remote: &rhema_sandbox::kit::SandboxKit, session_key: &str) -> JobsFiles {
+    let key = crate::shared_kit::runtime_session_key(session_key);
+    JobsFiles {
+        init: remote.init.clone(),
+        session_file: remote.jobs_session(&key),
+    }
+}
+
 impl Drop for Sandboxed {
     fn drop(&mut self) {
         let Some(sandbox) = self.sandbox.clone() else {
@@ -177,86 +191,6 @@ fn spawn_remote_remove(sandbox: Arc<dyn Sandbox>, path: String) {
     handle.spawn(async move {
         let _ = rhema_sandbox::kit::remove_sandbox_dir(&*sandbox, &path).await;
     });
-}
-
-/// The remote vision pull: asks the sandbox for its staged files, reads
-/// them through `read_file`, and removes them. The host never guesses a
-/// host path for a sandbox path.
-pub(crate) struct SandboxVisionPull {
-    /// The sandbox the command ran in.
-    pub sandbox: Arc<dyn Sandbox>,
-    /// The workspace the command runs from, the one directory every
-    /// backend mount exposes.
-    pub workspace: String,
-    /// The staging directory, sandbox path.
-    pub staging: String,
-}
-
-#[async_trait::async_trait]
-impl rhema_bash::vision::VisionPull for SandboxVisionPull {
-    async fn take(&self) -> Vec<Vec<u8>> {
-        let command = format!(
-            "find {} -maxdepth 1 -type f -print 2>/dev/null || true",
-            shell_quote(&self.staging)
-        );
-        let mut progress = OutputOnly(|_| {});
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        let Ok(outcome) = self
-            .sandbox
-            .run(
-                rhema_sandbox::RunRequest {
-                    command,
-                    cwd: PathBuf::from(&self.workspace),
-                    timeout: Duration::from_secs(10),
-                    env: std::collections::BTreeMap::new(),
-                },
-                &cancel,
-                &mut progress,
-            )
-            .await
-        else {
-            return Vec::new();
-        };
-        let listing = String::from_utf8_lossy(&outcome.stdout);
-        let paths: Vec<&str> = listing
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with('/'))
-            .collect();
-        if paths.is_empty() {
-            return Vec::new();
-        }
-        let mut files = Vec::new();
-        for path in &paths {
-            if let Ok(bytes) = self.sandbox.read_file(path).await {
-                files.push(bytes);
-            }
-        }
-        // Consume unconditionally: a file the read failed on is not
-        // left to fail the next result too.
-        let rm = format!(
-            "rm -f {}",
-            paths
-                .iter()
-                .map(|path| shell_quote(path))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        let _ = self
-            .sandbox
-            .run(
-                rhema_sandbox::RunRequest {
-                    command: rm,
-                    cwd: PathBuf::from(&self.workspace),
-                    timeout: Duration::from_secs(10),
-                    env: std::collections::BTreeMap::new(),
-                },
-                &cancel,
-                &mut progress,
-            )
-            .await;
-        files
-    }
 }
 
 /// The backend of a managed instance, the stop argv's program.
@@ -457,69 +391,6 @@ async fn install_mcp_client(sandbox: &dyn Sandbox, workspace: &str) -> anyhow::R
             format!(": {detail}")
         }
     ))
-}
-
-/// The env for a sandbox with no shared root: the kits' vars, then the
-/// installed helper as every stub's binary, then the static init and
-/// the per-session state paths. The helper wins over a wiring's host
-/// binary, the same order `place_shared` applies.
-pub(crate) fn remote_kit_env(
-    remote: &rhema_sandbox::kit::SandboxKit,
-    key: &str,
-    jobs: bool,
-    vision: bool,
-    kits: &[Kit],
-) -> std::collections::BTreeMap<String, String> {
-    let mut env = std::collections::BTreeMap::new();
-    for kit in kits {
-        env.extend(kit.vars.clone());
-    }
-    for kit in kits {
-        for stub in &kit.stubs {
-            env.insert(stub.bin_var.clone(), remote.helper.clone());
-        }
-    }
-    env.insert(
-        rhema_bash::init::VAR_BASH_ENV.to_owned(),
-        remote.init.clone(),
-    );
-    if jobs {
-        env.insert(
-            rhema_bash::jobs::VAR_SESSION_FILE.to_owned(),
-            remote.jobs_session(key),
-        );
-    }
-    if vision {
-        env.insert(
-            rhema_bash::vision::VAR_STAGING.to_owned(),
-            remote.vision_staging(key),
-        );
-    }
-    env
-}
-
-/// The static kit set every sandbox init carries. The per-session env
-/// decides which features are available; a kit with no env is absent,
-/// not broken.
-fn sandbox_stub_kits() -> Vec<Kit> {
-    vec![
-        Kit::new(Feature::Jobs, Vec::new(), Needs::MACRO).with_shell(rhema_bash::jobs::shell()),
-        Kit::new(Feature::Vision, Vec::new(), Needs::SHELL_STATE).with_shell(
-            Shell::new(rhema_bash::vision::NAME, rhema_bash::vision::SHELL_BODY)
-                .expect("the built-in vision macro is valid shell"),
-        ),
-        Kit::new(Feature::Search, Vec::new(), Needs::HOST_CALL).with_shell(
-            Shell::new(
-                rhema_bash::websearch::NAME,
-                rhema_bash::websearch::SHELL_BODY,
-            )
-            .expect("the built-in search macro is valid shell"),
-        ),
-        Kit::new(Feature::Decision, Vec::new(), Needs::HOST_CALL).with_shell(
-            Shell::new(rhema_bash::decision::NAME, rhema_bash::decision::SHELL_BODY)
-                .expect("the built-in decide macro is valid shell"),
-        ),
-    ]
 }
 
 /// Single-quotes one word for a sandbox shell.
@@ -926,7 +797,7 @@ impl Sandboxed {
         session_key: &str,
     ) -> Option<crate::jobs::JobsHandle> {
         match self.choice {
-            crate::args::SandboxChoice::Ssh => self.spawn_ssh_jobs(tag),
+            crate::args::SandboxChoice::Ssh => self.spawn_ssh_jobs(tag, session_key),
             crate::args::SandboxChoice::Bwrap => self.spawn_bwrap_jobs(tag, session_key),
             _ => None,
         }
@@ -945,18 +816,19 @@ impl Sandboxed {
         })
     }
 
-    fn spawn_ssh_jobs(&self, tag: &str) -> Option<crate::jobs::JobsHandle> {
+    fn spawn_ssh_jobs(&self, tag: &str, session_key: &str) -> Option<crate::jobs::JobsHandle> {
         let remote = self.remote.as_ref()?;
         if !remote.gob {
             return None;
         }
         let sandbox = self.sandbox.clone()?;
+        let files = ssh_jobs_files(remote, session_key);
         crate::jobs::JobsHandle::spawn_remote(
             sandbox,
             self.workspace.clone(),
             tag.to_owned(),
-            remote.init.clone(),
-            remote.jobs_session(tag),
+            files.init,
+            files.session_file,
             std::collections::BTreeMap::new(),
         )
     }

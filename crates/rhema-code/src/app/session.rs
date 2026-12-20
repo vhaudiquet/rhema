@@ -162,10 +162,9 @@ impl App {
                 .push_notice(&format!("the job tag was not updated: {err}"));
         }
         // The subscription restarts before the agent builds, so the rebuilt
-        // steering chain reads the new feed.
-        if self.sandboxed.is_none() {
-            self.jobs = crate::jobs::JobsHandle::spawn(tag.clone());
-        }
+        // steering chain reads the new feed. A sandbox has its own poller
+        // and keeper, and both must follow the conversation too.
+        self.respawn_jobs();
         // The children's store is keyed by the same session: a
         // conversation switched under a live agent (a clear, whose
         // children are the next conversation's) must not keep filing

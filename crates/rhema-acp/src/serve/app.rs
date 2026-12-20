@@ -6,6 +6,7 @@ use super::wire::*;
 use super::*;
 use agent_client_protocol::v1::schema::SessionInfo;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
+use rhema_runtime_kit::jobs::JobsHandle;
 use rhema_session_store::SessionStore;
 
 use agent_client_protocol::v1::schema::PromptResponse;
@@ -177,6 +178,33 @@ impl Drop for SlotRestore {
     }
 }
 
+/// The host-side runtime one ACP session owns. Keeping the wirings beside
+/// the monitor gives both the same lifetime and keeps local sessions'
+/// tag files and image staging directories separate.
+struct SessionRuntime {
+    jobs: Option<Arc<JobsHandle>>,
+    jobs_wiring: Option<Arc<rhema_bash::jobs::Wiring>>,
+    vision_wiring: Option<Arc<rhema_bash::vision::Wiring>>,
+}
+
+impl SessionRuntime {
+    fn new(session_id: &str) -> Self {
+        let wiring = rhema_runtime_kit::shared::wire_local_with(session_id, |message| {
+            eprintln!("rhema-acp: warning: {message}");
+        });
+        let jobs = if wiring.jobs.is_some() {
+            JobsHandle::spawn(session_id.to_owned())
+        } else {
+            None
+        };
+        Self {
+            jobs: jobs.map(Arc::new),
+            jobs_wiring: wiring.jobs,
+            vision_wiring: wiring.vision,
+        }
+    }
+}
+
 pub(crate) struct App {
     options: AcpOptions,
     /// The profile resolved once at startup: credentials, model, thinking.
@@ -193,6 +221,8 @@ pub(crate) struct App {
     /// load handler reads it directly.
     pub(crate) base: Option<std::path::PathBuf>,
     sessions: Mutex<HashMap<String, SessionSlot>>,
+    /// The monitor and local shell state for each live session.
+    runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
     /// The placed vision kit this connection owns; dropping the app
     /// removes its init directory.
     kits: rhema_bash::placement::Registry,
@@ -261,6 +291,7 @@ impl App {
             base_system,
             base,
             sessions: Mutex::new(HashMap::new()),
+            runtimes: Mutex::new(HashMap::new()),
             kits: rhema_bash::placement::Registry::new(),
             next_id: AtomicU64::new(0),
         }
@@ -398,6 +429,7 @@ impl App {
         // restarts, so a resumed conversation keeps its sticky bucket.
         config.session_id = Some(session_id.to_owned());
         config.subagent_jobs = self.subagent_jobs;
+        let runtime = self.runtime_for(session_id);
         // The session's shell kits, placed together: one placement
         // writes the one init file `BASH_ENV` names, so jobs and vision
         // ride the same shell preamble. The prompt sections land after,
@@ -405,7 +437,7 @@ impl App {
         let mut kits = Vec::new();
         let mut jobs_section = None;
         let mut vision_section = None;
-        if let Some(wiring) = rhema_bash::jobs::wire(session_id) {
+        if let Some(wiring) = runtime.jobs_wiring.as_ref() {
             let vars = wiring
                 .shell_env
                 .iter()
@@ -423,8 +455,7 @@ impl App {
             );
             jobs_section = Some(wiring.section.to_owned());
         }
-        let vision_wiring = rhema_bash::vision::wire();
-        if let Some(wiring) = vision_wiring {
+        if let Some(wiring) = runtime.vision_wiring.as_ref() {
             let vars = wiring
                 .shell_env
                 .iter()
@@ -492,7 +523,17 @@ impl App {
             self.secrets.clone(),
             self.options.llama_url.as_deref(),
         ));
-        let (config, _subagents) = rhema_subagents::wire(config);
+        let (mut config, _subagents) = rhema_subagents::wire(config);
+        config.steering = match (config.steering.take(), runtime.jobs.as_ref()) {
+            (Some(subagents), Some(jobs)) => {
+                Some(Arc::new(rhema_host_agent::SteeringChain::new(vec![
+                    subagents,
+                    jobs.steering(),
+                ])))
+            }
+            (steering, None) => steering,
+            (None, Some(jobs)) => Some(jobs.steering()),
+        };
         config
     }
 
@@ -641,6 +682,17 @@ impl App {
         format!("rhema-{millis:016x}-{n:03}")
     }
 
+    /// Returns the one runtime for `session_id`, creating it on first use.
+    fn runtime_for(&self, session_id: &str) -> Arc<SessionRuntime> {
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(runtime) = runtimes.get(session_id) {
+            return runtime.clone();
+        }
+        let runtime = Arc::new(SessionRuntime::new(session_id));
+        runtimes.insert(session_id.to_owned(), runtime.clone());
+        runtime
+    }
+
     pub(crate) fn lock(&self) -> MutexGuard<'_, HashMap<String, SessionSlot>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -675,6 +727,10 @@ impl App {
                 return;
             };
             sessions.remove(&oldest);
+            self.runtimes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&oldest);
         }
     }
 
@@ -1202,6 +1258,10 @@ impl App {
         {
             return Err(Error::invalid_request().data("a turn is already running for this session"));
         }
+        self.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
         let Some(base) = &self.base else {
             return Ok(false);
         };
@@ -1431,5 +1491,92 @@ mod wiring_tests {
             Some("session-wiring-test"),
             "the conversation key is not stamped"
         );
+    }
+
+    #[test]
+    fn a_session_runtime_steers_job_finishes() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let line = "Background job abc (\"cargo test\") has finished (exit 0).".to_owned();
+        let jobs = JobsHandle::stub_with_finished(vec![rhema_runtime_kit::jobs::JobFinished {
+            id: "abc".to_owned(),
+            command: "cargo test".to_owned(),
+            exit_code: Some(0),
+            line: line.clone(),
+        }]);
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                "acp-job-steering".to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: Some(Arc::new(jobs)),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+        let config = app.agent_config(
+            Arc::new(rhema_core::MockProvider::new(std::iter::empty())),
+            ThinkingEffort::Default,
+            Vec::new(),
+            "test-model",
+            &std::env::temp_dir(),
+            "acp-job-steering",
+        );
+        let steering = config.steering.expect("the job steering chain");
+        assert_eq!(steering.drain(), vec![line]);
+        assert!(steering.drain().is_empty());
+    }
+
+    #[test]
+    fn session_runtimes_are_reused_without_sharing_shell_state() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let workspace = std::env::temp_dir();
+        let config = |session: &str| {
+            app.agent_config(
+                Arc::new(rhema_core::MockProvider::new(std::iter::empty())),
+                ThinkingEffort::Default,
+                Vec::new(),
+                "test-model",
+                &workspace,
+                session,
+            )
+        };
+        let first = config("acp-session-first");
+        let second = config("acp-session-second");
+        let first_again = config("acp-session-first");
+        let staging =
+            |config: &HostAgentConfig| config.shell_env[rhema_bash::vision::VAR_STAGING].clone();
+        assert_ne!(staging(&first), staging(&second));
+        assert_eq!(staging(&first), staging(&first_again));
+        assert!(Arc::ptr_eq(
+            &app.runtime_for("acp-session-first"),
+            &app.runtime_for("acp-session-first")
+        ));
+        assert!(!Arc::ptr_eq(
+            &app.runtime_for("acp-session-first"),
+            &app.runtime_for("acp-session-second")
+        ));
+        if let (Some(first_jobs), Some(second_jobs)) = (
+            first.shell_env.get(rhema_bash::jobs::VAR_SESSION_FILE),
+            second.shell_env.get(rhema_bash::jobs::VAR_SESSION_FILE),
+        ) {
+            assert_ne!(first_jobs, second_jobs);
+            assert_eq!(
+                std::fs::read_to_string(first_jobs).unwrap(),
+                "acp-session-first"
+            );
+            assert_eq!(
+                std::fs::read_to_string(second_jobs).unwrap(),
+                "acp-session-second"
+            );
+        }
     }
 }

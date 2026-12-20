@@ -4393,6 +4393,7 @@ dependencies = [
  "rhema-host-calls",
  "rhema-provider",
  "rhema-provider-registry",
+ "rhema-runtime-kit",
  "rhema-session-store",
  "rhema-session-store-file",
  "rhema-subagents",
@@ -4472,6 +4473,7 @@ dependencies = [
  "rhema-provider-opencode",
  "rhema-provider-openrouter",
  "rhema-provider-registry",
+ "rhema-runtime-kit",
  "rhema-sandbox",
  "rhema-sandbox-bwrap",
  "rhema-sandbox-docker",
@@ -4926,6 +4928,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "rhema-runtime-kit"
+version = "0.6.4"
+dependencies = [
+ "async-trait",
+ "rhema-bash",
+ "rhema-host-agent",
+ "rhema-host-calls",
+ "rhema-sandbox",
+ "rhema-session-store",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 

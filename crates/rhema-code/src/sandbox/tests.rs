@@ -801,6 +801,22 @@ fn the_assembly_applies_tools_before_and_workspace_after_the_wire_order() {
 }
 
 #[test]
+fn ssh_jobs_poll_the_runtime_keyed_session_file() {
+    let remote = rhema_sandbox::kit::SandboxKit {
+        helper: "/home/u/.cache/rhema/kit/3/rhema".into(),
+        helper_dir: "/home/u/.cache/rhema/kit/3".into(),
+        init: "/home/u/.cache/rhema/runtime/init.sh".into(),
+        root: "/home/u/.cache/rhema/runtime".into(),
+        gob: true,
+    };
+    let files = ssh_jobs_files(&remote, "work");
+    let key = crate::shared_kit::runtime_session_key("work");
+    assert_eq!(files.init, remote.init);
+    assert_eq!(files.session_file, remote.jobs_session(&key));
+    assert_ne!(files.session_file, remote.jobs_session("work"));
+}
+
+#[test]
 fn a_remote_kit_env_names_the_helper_and_the_session_state() {
     let remote = rhema_sandbox::kit::SandboxKit {
         helper: "/home/u/.cache/rhema/kit/3/rhema".into(),

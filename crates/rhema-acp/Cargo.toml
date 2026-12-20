@@ -25,6 +25,7 @@ rhema-session-store-file = { path = "../rhema-session-store-file", version = "0.
 rhema-bash = { path = "../rhema-bash", version = "0.6.4" }
 # The search and decision host calls, resolved and routed once per session
 rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.4" }
+rhema-runtime-kit = { path = "../rhema-runtime-kit", version = "0.6.4" }
 # The adapter family, resolved from config the same way the other
 # frontends resolve it
 rhema-provider = { path = "../rhema-provider", version = "0.6.4" }
@@ -49,6 +50,7 @@ tokio = { workspace = true, features = ["io-std", "rt-multi-thread", "sync"] }
 datealgo = { workspace = true }
 
 [dev-dependencies]
+rhema-runtime-kit = { path = "../rhema-runtime-kit", features = ["test-support"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 

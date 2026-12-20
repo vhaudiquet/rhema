@@ -160,6 +160,10 @@ Rules:
     request view decorator, the slot algebra, the `zoom` tool
     (`crates/rhema-transcript/`)
   - `agent`: the host-agent driver and tools (`crates/rhema-host-agent/`)
+  - `host-calls`: the authenticated host endpoint and session router for
+    shell macros whose providers run on the host (`crates/rhema-host-calls/`)
+  - `runtime-kit`: the job and vision monitoring and session state shared
+    by frontends (`crates/rhema-runtime-kit/`)
   - `rhema-code`: the frontend crate: terminal UI and headless
     one-shot (`crates/rhema-code/`); its binary is `rhema`
   - `cloud-agent`: the cloud harness the frontends share: the

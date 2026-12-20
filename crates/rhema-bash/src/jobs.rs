@@ -108,8 +108,12 @@ impl Wiring {
     /// Rewrites the tag the shells read. The init file and the env map
     /// stay as wired: only the tag follows the frontend, which is the
     /// one thing that changes when it attaches another conversation.
-    fn set_session(&self, session: &str) -> std::io::Result<()> {
+    pub fn retag(&self, session: &str) -> std::io::Result<()> {
         std::fs::write(self.session_path(), session.as_bytes())
+    }
+
+    fn set_session(&self, session: &str) -> std::io::Result<()> {
+        self.retag(session)
     }
 }
 
@@ -157,7 +161,7 @@ pub fn retag(session: &str) -> Option<std::io::Result<()>> {
     WIRED
         .get()
         .and_then(|wired| wired.as_ref())
-        .map(|wiring| wiring.set_session(session))
+        .map(|wiring| wiring.retag(session))
 }
 
 /// What the one edition of the backend on `PATH` can do.

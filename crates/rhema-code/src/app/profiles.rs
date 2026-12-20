@@ -196,7 +196,7 @@ impl App {
     /// stream for local, a sandbox listing for a remote assembly, and
     /// nothing for a kind that cannot observe its backend. The shell
     /// tag does not move here; [`Self::adopt_conversation`] owns that.
-    fn respawn_jobs(&mut self) {
+    pub(crate) fn respawn_jobs(&mut self) {
         self.jobs = match &self.sandboxed {
             None => crate::jobs::JobsHandle::spawn(self.jobs_tag.clone()),
             Some(assembled) => assembled.spawn_jobs_handle(

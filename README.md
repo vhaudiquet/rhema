@@ -65,6 +65,13 @@ let reply = agent
     .await?;
 ```
 
+## rhema-runtime-kit
+
+The shared host-side runtime for frontends. It watches background jobs,
+delivers finish notifications to the agent, provisions per-session job
+and image state, and transfers images staged inside a sandbox.
+`rhema-code` and `rhema-acp` use the same implementation.
+
 ## rhema-core
 
 Rhema Core is the generic primitive: a provider, one `ToolResolver`, a

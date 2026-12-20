@@ -36,6 +36,7 @@ rhema-session-store-file = { path = "../rhema-session-store-file", version = "0.
 rhema-config = { path = "../rhema-config", version = "0.6.4" }
 rhema-bash = { path = "../rhema-bash", version = "0.6.4" }
 rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.4" }
+rhema-runtime-kit = { path = "../rhema-runtime-kit", version = "0.6.4" }
 rhema-prompt = { path = "../rhema-prompt", version = "0.6.4" }
 rhema-host-agent = { path = "../rhema-host-agent", version = "0.6.4" }
 # Skill discovery: the tiers, the frontmatter, the shadowing
@@ -138,6 +139,7 @@ tempfile = "3"
 nix = { version = "0.32", default-features = false, features = ["fs", "poll", "term"] }
 
 [dev-dependencies]
+rhema-runtime-kit = { path = "../rhema-runtime-kit", features = ["test-support"] }
 # The __search mode tests drive a scripted chain
 rhema-websearch = { path = "../rhema-websearch", version = "0.6.4", features = ["mock"] }
 # The __decision mode tests drive a scripted chain

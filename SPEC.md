@@ -945,7 +945,7 @@ the wordmark.
 markers, and rules through `chrome.rs`, so the visual vocabulary
 changes in one place, the coherence is in the calls, not in copies.
 
-## 15. Background shells (`rhema-code/src/jobs.rs`)
+## 15. Background shells (`rhema-runtime-kit/src/jobs.rs`)
 
 The `job` bash function is a shim over an external backend (`gob`
 today; `BACKEND` is the only place its name may appear): a dev
@@ -1024,9 +1024,12 @@ parent's tag and the parent hears the finish, the subagent's own
 turn steers from nothing, and that is by design: the job outlives
 the subagent, the parent owns it. Headless gets the steering path
 only (the one-shot has no idle tick): a job outliving the run is
-the daemon's, visible to the next session only through `job ls`. A
-sandbox session wires no `job` function. Its shells run elsewhere,
-and it spawns no subscription.
+the daemon's, visible to the next session only through `job ls`. A sandbox
+session uses the same shell macro and monitoring implementation. A local
+session holds the backend event stream; a remote session polls
+its backend through the sandbox. `rhema-runtime-kit` owns both paths,
+the finish feed, and the sandbox image pull, so `rhema-code` and
+`rhema-acp` do not maintain separate copies.
 
 **Self-stops.** A job the session ended through its own shim
 (`job stop`, `job rm`, `job shutdown`) is no finish at all: the
