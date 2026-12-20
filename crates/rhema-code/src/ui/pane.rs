@@ -1183,7 +1183,27 @@ pub(crate) fn tool_call_rows(
             theme,
         )];
     }
-    vec![generic_tool_line(name, args, ok, theme)]
+    // A tool with no dedicated renderer: the work-log row shape, with
+    // a clear message when the call failed (an unknown tool name, most
+    // often) instead of the bare name beside a cryptic mark.
+    let suffix = tool_suffix(ok, code, theme);
+    let failed = ok == Some(false);
+    let label = if failed {
+        format!("Tried unknown tool '{name}'")
+    } else {
+        transcript::describe(name, args)
+    };
+    let icon_color = if failed { theme.error } else { theme.text3 };
+    vec![layout_tool_row(
+        "⌁",
+        icon_color,
+        &label,
+        None,
+        false,
+        suffix,
+        width,
+        theme,
+    )]
 }
 
 /// One bash tool call's rows, built at the terminal's width: one row
@@ -1331,17 +1351,27 @@ fn inline_native_tool_row(
     Line::from(spans)
 }
 
-/// A tool with no dedicated renderer: its glyph, success or failure
-/// mark, and the generic argument description.
+/// A tool with no dedicated renderer, for previews and selection copy
+/// outside the transcript pane: its glyph, success or failure mark, and
+/// the generic argument description. A failed call names the tool it
+/// tried instead of showing the bare name beside a cryptic mark.
 fn generic_tool_line(name: &str, args: &str, ok: Option<bool>, theme: &Theme) -> Line<'static> {
     let mut spans = vec![Span::raw("⌁ ").fg(theme.text3)];
     match ok {
-        Some(true) => spans.push(Span::raw("✓ ").fg(theme.text3)),
-        Some(false) => spans.push(Span::raw("✗ ").fg(theme.error)),
+        Some(true) => {
+            spans.push(Span::raw("✓ ").fg(theme.text3));
+            spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
+        }
+        Some(false) => {
+            spans.push(Span::raw("✗ ").fg(theme.error));
+            spans.push(Span::raw(format!("Tried unknown tool '{name}'")).fg(theme.error));
+        }
         // Still running: keep the mark column aligned.
-        None => spans.push(Span::raw("  ")),
+        None => {
+            spans.push(Span::raw("  "));
+            spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
+        }
     }
-    spans.push(Span::raw(transcript::describe(name, args)).fg(theme.text3));
     Line::from(spans)
 }
 

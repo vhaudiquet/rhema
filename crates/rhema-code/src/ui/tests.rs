@@ -3501,6 +3501,52 @@ mod scroll_tests {
         assert!(failed.ends_with('✗'), "the failure mark trails: {failed}");
     }
 
+    /// A tool with no dedicated renderer falls back to the work-log row
+    /// shape: indented like the native rows, and a failed call names the
+    /// tool it tried instead of showing the bare name beside a mark.
+    #[test]
+    fn a_generic_tool_row_indents_and_names_a_failed_call() {
+        let render = |name: &str, args: &str, ok| {
+            let rows = super::pane::tool_call_rows(
+                name,
+                args,
+                ok,
+                None,
+                None,
+                80,
+                &DARK,
+                &crate::icons::UNICODE,
+            );
+            rows.into_iter()
+                .map(|line| {
+                    line.spans
+                        .into_iter()
+                        .map(|span| span.content.into_owned())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        // A running call shows the described name, indented like the rest.
+        assert_eq!(
+            render("mystery", "{}", None)[0],
+            "        ⌁ mystery"
+        );
+        // A succeeded call shows the description with no failure mark.
+        assert_eq!(
+            render("mystery", "{}", Some(true))[0],
+            "        ⌁ mystery"
+        );
+        // A failed call says what was tried, in the error color, with the
+        // trailing failure mark.
+        let failed = render("search", "{}", Some(false))[0].clone();
+        assert!(
+            failed.contains("Tried unknown tool 'search'"),
+            "the failed call names the tool: {failed}"
+        );
+        assert!(failed.starts_with("        "), "the row is indented: {failed}");
+        assert!(failed.ends_with('✗'), "the failure mark trails: {failed}");
+    }
+
     /// The providers page lists one row per instance with its provider,
     /// without an active mark, and closes the list with the add row.
     #[test]
