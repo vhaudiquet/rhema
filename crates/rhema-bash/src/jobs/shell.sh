@@ -21,6 +21,16 @@ if [ -z "$session" ]; then
 fi
 session="${session%"${session##*[![:space:]]}"}"
 local stopped_file="${TMPDIR:-/tmp}/rhema-jobs-${session}-stopped"
+# The job id survives a restart. The run key does not, so a self-stop
+# record can be matched to the exact run that ended. The log path is the
+# current gob's run-id carrier; started_at is the fallback for older ones.
+local run_key_def='def run_key:
+  (.run_id // .current_run_id) as $id
+  | if $id != null then $id
+    elif ((.stdout_path // "") | endswith(".stdout.log")) then
+      (.stdout_path | split("/") | last | sub("\\.stdout\\.log$"; ""))
+    else .started_at
+    end;'
 
 case "$verb" in
   run)
@@ -113,7 +123,7 @@ case "$verb" in
     local listing
     listing="$(gob list --json $allflag 2>/dev/null)" || { echo "job: cannot list gob jobs" >&2; return 1; }
     local rows
-    rows="$(printf '%s' "$listing" | jq -c --arg scope "$scope" --arg tag "$filter" '
+    rows="$(printf '%s' "$listing" | jq -c --arg scope "$scope" --arg tag "$filter" "$run_key_def"'
       [ .[]
         | select(
             if $scope == "session" then
@@ -121,6 +131,7 @@ case "$verb" in
             else true end)
         | {
             id: .id,
+            run_key: run_key,
             status: .status,
             exit_code: (.exit_code // null),
             command: (if ((.command|length) == 3 and .command[0] == "bash" and .command[1] == "-c") then .command[2] else (.command|join(" ")) end),
@@ -145,11 +156,29 @@ case "$verb" in
     ;;
   stop)
     command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    # Capture the run key before stopping. If jq or the listing is
+    # unavailable, retain the old bare-id record rather than refusing
+    # the stop; the frontend fails open when the row has a run key.
+    local listing=""
+    if [ -n "$session" ] && command -v jq >/dev/null 2>&1; then
+      listing="$(gob list --json --all 2>/dev/null || true)"
+    fi
     local code=0
     gob stop "$@" || code=$?
     if [ "$code" = 0 ] && [ -n "$session" ]; then
-      local id
-      for id in "$@"; do printf '%s\n' "$id" >> "$stopped_file"; done
+      local id run_key
+      for id in "$@"; do
+        run_key=""
+        if [ -n "$listing" ]; then
+          run_key="$(printf '%s' "$listing" | jq -r --arg id "$id" "$run_key_def"'
+            first(.[] | select(.id == $id)) | run_key // empty' 2>/dev/null || true)"
+        fi
+        if [ -n "$run_key" ]; then
+          printf '%s\t%s\n' "$id" "$run_key" >> "$stopped_file"
+        else
+          printf '%s\n' "$id" >> "$stopped_file"
+        fi
+      done
     fi
     return "$code"
     ;;
@@ -159,11 +188,26 @@ case "$verb" in
     ;;
   rm|remove)
     command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    local listing=""
+    if [ -n "$session" ] && command -v jq >/dev/null 2>&1; then
+      listing="$(gob list --json --all 2>/dev/null || true)"
+    fi
     local code=0
     gob remove "$@" || code=$?
     if [ "$code" = 0 ] && [ -n "$session" ]; then
-      local id
-      for id in "$@"; do printf '%s\n' "$id" >> "$stopped_file"; done
+      local id run_key
+      for id in "$@"; do
+        run_key=""
+        if [ -n "$listing" ]; then
+          run_key="$(printf '%s' "$listing" | jq -r --arg id "$id" "$run_key_def"'
+            first(.[] | select(.id == $id)) | run_key // empty' 2>/dev/null || true)"
+        fi
+        if [ -n "$run_key" ]; then
+          printf '%s\t%s\n' "$id" "$run_key" >> "$stopped_file"
+        else
+          printf '%s\n' "$id" >> "$stopped_file"
+        fi
+      done
     fi
     return "$code"
     ;;
@@ -174,19 +218,25 @@ case "$verb" in
     fi
     command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
     command -v jq >/dev/null 2>&1 || { echo "job: jq is required for the job macro" >&2; return 1; }
-    local ids
-    ids="$(gob list --json --all 2>/dev/null | jq -r --arg tag "$session" '
-      .[] | select((.status | startswith("running")) and ((.description // "") | startswith("[" + $tag + "]"))) | .id')" || { echo "job: cannot list gob jobs" >&2; return 1; }
-    local count=0 failed=0 id
-    while IFS= read -r id; do
+    local listing
+    listing="$(gob list --json --all 2>/dev/null)" || { echo "job: cannot list gob jobs" >&2; return 1; }
+    local rows
+    rows="$(printf '%s' "$listing" | jq -r --arg tag "$session" "$run_key_def"'
+      .[] | select((.status | startswith("running")) and ((.description // "") | startswith("[" + $tag + "]"))) | [.id, (run_key // "")] | @tsv')" || { echo "job: cannot read the listing" >&2; return 1; }
+    local count=0 failed=0 id run_key
+    while IFS=$'\t' read -r id run_key; do
       [ -n "$id" ] || continue
       if gob stop "$id" >/dev/null 2>&1; then
         count=$((count + 1))
-        printf '%s\n' "$id" >> "$stopped_file"
+        if [ -n "$run_key" ]; then
+          printf '%s\t%s\n' "$id" "$run_key" >> "$stopped_file"
+        else
+          printf '%s\n' "$id" >> "$stopped_file"
+        fi
       else
         failed=$((failed + 1))
       fi
-    done <<< "$ids"
+    done <<< "$rows"
     echo "stopped $count job(s)"
     if [ "$failed" -gt 0 ]; then
       echo "job: $failed job(s) would not stop" >&2

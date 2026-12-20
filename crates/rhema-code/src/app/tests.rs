@@ -144,6 +144,7 @@ fn a_live_background_shell_animates() {
     app.jobs = Some(crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
         row: rhema_bash::jobs::JobRow {
             id: "abc".to_owned(),
+            run_key: None,
             status: "running".to_owned(),
             exit_code: None,
             command: "npm run dev".to_owned(),
@@ -4872,6 +4873,7 @@ fn switching_to_local_restarts_the_jobs_view() {
     let stale = crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
         row: rhema_bash::jobs::JobRow {
             id: "abc".to_owned(),
+            run_key: None,
             status: "running".to_owned(),
             exit_code: None,
             command: "npm run dev".to_owned(),
@@ -4902,6 +4904,7 @@ fn moving_to_a_sandbox_drops_the_host_jobs_view() {
     h.app.jobs = Some(crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
         row: rhema_bash::jobs::JobRow {
             id: "abc".to_owned(),
+            run_key: None,
             status: "running".to_owned(),
             exit_code: None,
             command: "npm run dev".to_owned(),

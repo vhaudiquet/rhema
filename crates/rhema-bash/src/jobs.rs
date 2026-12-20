@@ -22,10 +22,11 @@
 //!   description tag becomes the owner, and a job started outside the
 //!   macro is nobody's.
 //! - **The self-stop record.** The body's ending verbs (`stop`, `rm`,
-//!   `shutdown`) append the ids they stopped to a session-scoped file
-//!   under the temp dir, and the frontend reads it ([`stopped_ids`])
-//!   before minting a finish: a job the model ordered stopped must not
-//!   come back as a notice telling it what it just did.
+//!   `shutdown`) append the ids and run keys they stopped to a
+//!   session-scoped file under the temp dir, and the frontend reads it
+//!   ([`stopped_records`]) before minting a finish: a job the model
+//!   ordered stopped must not come back as a notice telling it what it
+//!   just did. The run key keeps an old stop from suppressing a restart.
 //! - **The gate.** [`available`] probes `gob add --description` once per
 //!   process. Without the flag there is no `job` function and no prompt
 //!   section.
@@ -265,6 +266,10 @@ fn provision_in_dir(dir: PathBuf, session: &str) -> std::io::Result<Wiring> {
 pub struct JobRow {
     /// The backend's job id: what `logs`, `stop`, and `wait` take.
     pub id: String,
+    /// An opaque key for the current run. It changes when the backend
+    /// restarts a job, and falls back to `started_at` when no run id is
+    /// exposed.
+    pub run_key: Option<String>,
     /// `running`, `stopped`, or whatever the backend names it.
     pub status: String,
     /// The process's exit code once stopped, when the backend reports one.
@@ -276,6 +281,14 @@ pub struct JobRow {
     pub session: Option<String>,
     /// When the backend says the job started (its own clock and format).
     pub started_at: Option<String>,
+}
+
+impl JobRow {
+    /// The key used to match a self-stop record to this run. Rows from
+    /// older producers may only carry `started_at`.
+    pub fn run_key(&self) -> Option<&str> {
+        self.run_key.as_deref().or(self.started_at.as_deref())
+    }
 }
 
 /// The backend's listing entry: only the fields this module reads, with
@@ -292,13 +305,39 @@ struct BackendJob {
     exit_code: Option<i32>,
     #[serde(default)]
     started_at: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    current_run_id: Option<String>,
+    #[serde(default)]
+    stdout_path: Option<String>,
 }
 
 impl BackendJob {
+    /// The current run's key, preferring the backend's explicit id and
+    /// then the run id in its log path. The timestamp is only a fallback
+    /// for backends that expose neither.
+    fn run_key(&self) -> Option<String> {
+        self.run_id
+            .clone()
+            .or_else(|| self.current_run_id.clone())
+            .or_else(|| {
+                self.stdout_path.as_deref().and_then(|path| {
+                    Path::new(path)
+                        .file_name()?
+                        .to_str()?
+                        .strip_suffix(".stdout.log")
+                        .map(str::to_owned)
+                })
+            })
+            .or_else(|| self.started_at.clone())
+    }
+
     /// The row the listing prints and the frontend parses.
     fn row(&self) -> JobRow {
         JobRow {
             id: self.id.clone(),
+            run_key: self.run_key(),
             status: self.status.clone(),
             exit_code: self.exit_code,
             command: unwrap_command(&self.command),
@@ -326,23 +365,75 @@ fn owner_of(description: Option<&str>) -> Option<String> {
     (!id.is_empty() && id.chars().count() <= MAX_ID_CHARS).then(|| id.to_owned())
 }
 
+/// One self-stop record. The run key distinguishes two runs that share
+/// a backend job id.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StopRecord {
+    /// The backend's job id.
+    pub id: String,
+    /// The run key captured before the stop, when the backend exposed one.
+    pub run_key: Option<String>,
+}
+
+impl StopRecord {
+    /// Builds a record for a job id and its optional run key.
+    pub fn new(id: impl Into<String>, run_key: Option<String>) -> Self {
+        Self {
+            id: id.into(),
+            run_key,
+        }
+    }
+
+    /// Parses one `id` or `id<TAB>run_key` line. The tab-separated form
+    /// is written by the current shell macro; the bare form is accepted
+    /// for records left by older versions.
+    pub fn parse(line: &str) -> Option<Self> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let (id, run_key) = line
+            .split_once('\t')
+            .map_or((line, None), |(id, key)| (id, Some(key)));
+        if id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: id.to_owned(),
+            run_key: run_key.filter(|key| !key.is_empty()).map(str::to_owned),
+        })
+    }
+
+    /// Whether this record describes the run in `row`. A legacy bare id
+    /// matches only when the row has no run key either. If just one side
+    /// has a key, the record is ambiguous and fails open so it cannot
+    /// hide a finish.
+    pub fn matches(&self, row: &JobRow) -> bool {
+        if self.id != row.id {
+            return false;
+        }
+        match (self.run_key.as_deref(), row.run_key()) {
+            (Some(expected), Some(actual)) => expected == actual,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
 /// The record of the jobs a session stopped through this macro: one id
-/// per line, in the temp dir, keyed by the session tag. The ending
-/// verbs append; the frontend's subscription reads before minting. The file
-/// is append-only and never pruned: a record without its stop
-/// suppresses a mint for an id that never mints anyway, and a session's
-/// ids are short, so the file stays a list of a few tokens for the
-/// session's life.
+/// and optional run key per line, in the temp dir, keyed by the session
+/// tag. The ending verbs append; the frontend's subscription reads
+/// before minting. Records stay append-only, but a restart's new run key
+/// makes an earlier record irrelevant to the replacement run.
 fn stopped_record_path(session: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rhema-jobs-{session}-stopped"))
 }
 
-/// The ids recorded at `path`. An absent file records nothing; a line
-/// torn by a failing write simply never matches an id, and an id that
-/// never matches mints as before.
-fn stopped_ids_in(path: &Path) -> HashSet<String> {
+/// The records at `path`. An absent file records nothing; a line torn by
+/// a failing write simply never matches a row.
+fn stopped_records_in(path: &Path) -> HashSet<StopRecord> {
     std::fs::read_to_string(path)
-        .map(|text| text.lines().map(str::trim).map(str::to_owned).collect())
+        .map(|text| text.lines().filter_map(StopRecord::parse).collect())
         .unwrap_or_default()
 }
 
@@ -352,10 +443,20 @@ fn forget_stopped_in(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-/// The ids this session stopped through the macro: what the frontend's
+/// The runs this session stopped through the macro: what the frontend's
 /// subscription consults before minting a finish.
+pub fn stopped_records(session: &str) -> HashSet<StopRecord> {
+    stopped_records_in(&stopped_record_path(session))
+}
+
+/// The ids in the self-stop record, without their run keys. Kept for
+/// callers that only need the legacy id view; notification matching uses
+/// [`stopped_records`] so a restart cannot inherit an old suppression.
 pub fn stopped_ids(session: &str) -> HashSet<String> {
-    stopped_ids_in(&stopped_record_path(session))
+    stopped_records(session)
+        .into_iter()
+        .map(|record| record.id)
+        .collect()
 }
 
 /// Forgets the record: the session's process is on its way out.

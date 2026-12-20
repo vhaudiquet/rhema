@@ -83,6 +83,38 @@ fn every_job_level_event_kind_parses() {
     }
 }
 
+#[test]
+fn a_stop_record_matches_only_its_own_run() {
+    let line = r#"{"type":"job_stopped","job":{"id":"abc","status":"stopped","command":["bash","-c","x"],"stdout_path":"/tmp/abc-2.stdout.log","started_at":"2026-11-11T11:20:38+01:00"}}"#;
+    let row = parse_event_line(line).expect("the event parses").row;
+    assert_eq!(row.run_key.as_deref(), Some("abc-2"));
+    assert!(
+        StopRecord::parse("abc\tabc-2")
+            .expect("a run-scoped record")
+            .matches(&row)
+    );
+    assert!(
+        !StopRecord::parse("abc\tabc-1")
+            .expect("an older run record")
+            .matches(&row)
+    );
+    let legacy = StopRecord::parse("abc").expect("a legacy record");
+    assert!(!legacy.matches(&row), "an ambiguous record fails open");
+    let mut without_key = row.clone();
+    without_key.run_key = None;
+    without_key.started_at = None;
+    assert!(legacy.matches(&without_key));
+
+    let mut timestamp_only = row.clone();
+    timestamp_only.run_key = None;
+    assert!(!legacy.matches(&timestamp_only));
+    assert!(
+        StopRecord::parse("abc\t2026-11-11T11:20:38+01:00")
+            .expect("a timestamp-scoped record")
+            .matches(&timestamp_only)
+    );
+}
+
 /// The shell macro's own body, run in a fresh bash with the fake backend
 /// on PATH. `None` when jq is absent: the macro needs it, and a test host
 /// without it cannot answer the question.
@@ -223,6 +255,7 @@ fn entry_in(
     format!(
         "{{\"id\":\"{id}\",\"status\":\"{status}\",\"command\":[\"bash\",\"-c\",\"npm run dev\"],\
          \"description\":\"{description}\",\"exit_code\":{exit},\
+         \"stdout_path\":\"/tmp/{id}-1.stdout.log\",\
          \"workdir\":{workdir},\
          \"started_at\":\"2026-11-11T11:20:38+01:00\"}}"
     )
@@ -557,6 +590,7 @@ fn the_shell_macro_lists_the_shims_rows_as_json() {
     assert_eq!(rows[0].status, "running");
     assert_eq!(rows[0].command, "npm run dev");
     assert_eq!(rows[0].session.as_deref(), Some("s1"));
+    assert_eq!(rows[0].run_key.as_deref(), Some("abc-1"));
 }
 
 #[cfg(unix)]
@@ -570,6 +604,21 @@ fn the_shell_macro_records_a_self_stop() {
     let record = fake.dir.path().join("rhema-jobs-s1-stopped");
     let text = std::fs::read_to_string(record).expect("the stop record");
     assert_eq!(text.trim(), "abc");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shell_macro_records_the_run_key_for_ending_verbs() {
+    for body in ["job stop abc", "job rm abc", "job shutdown"] {
+        let fake = Fake::new(&listing(&entry("abc", "running", "[s1] npm run dev", None)));
+        let Some(out) = shell_output(&fake, body) else {
+            return;
+        };
+        assert!(out.status.success(), "{body}: {out:?}");
+        let record = fake.dir.path().join("rhema-jobs-s1-stopped");
+        let text = std::fs::read_to_string(record).expect("the stop record");
+        assert_eq!(text.trim(), "abc\tabc-1", "{body}");
+    }
 }
 
 #[cfg(unix)]

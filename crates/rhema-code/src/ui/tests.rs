@@ -2976,6 +2976,7 @@ mod scroll_tests {
         app.jobs = Some(crate::jobs::JobsHandle::stub(vec![crate::jobs::JobEntry {
             row: rhema_bash::jobs::JobRow {
                 id: "abc".to_owned(),
+                run_key: None,
                 status: "running".to_owned(),
                 exit_code: None,
                 command: "npm run dev".to_owned(),

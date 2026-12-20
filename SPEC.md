@@ -1032,12 +1032,17 @@ and it spawns no subscription.
 (`job stop`, `job rm`, `job shutdown`) is no finish at all: the
 model ordered the end, and the stop's own output is the
 confirmation, so a notice would spend a turn telling it what it
-just did. The ending verbs record the ids they stopped in a
+just did. The ending verbs record the id and current run key in a
 session-scoped file under the temp dir (append-only, one short
 write per record, removed when the session's handle drops); the
 subscription reads the record before minting, so an ordered stop
 leaves the strip silently, and a job `shutdown` failed to stop
-still announces. Record and event race now that latency is the
+still announces. The run key comes from the backend's run id or
+current log path, with `started_at` as a fallback. A restart gets
+a new key, so an earlier stop cannot suppress the replacement
+run's finish. Bare-id records from older versions match only when
+the row has no run key either; otherwise they fail open rather
+than hide a finish. Record and event race now that latency is the
 daemon's emit: `gob stop` returns before the shim's append lands,
 so an end of a tracked job re-reads the record once, a moment
 later, before minting. The record is keyed by the session tag: a stop aimed at

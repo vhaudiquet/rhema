@@ -28,11 +28,13 @@
 //! own macro (`job stop`, `job rm`, `job shutdown`) mints nothing. The
 //! model ordered that end, the stop's own output was the confirmation,
 //! and a notice would spend a turn telling the model what it just did.
-//! The macro's ending verbs
-//! record the ids they stopped; the subscription reads the session's
-//! record before minting, so an ordered stop leaves the strip silently
-//! while a stop from anywhere else (the user's terminal, another
-//! session, the kernel) still announces. The suppression keeps the
+//! The macro's ending verbs record the ids and run keys they stopped;
+//! the subscription reads the session's record before minting, so an
+//! ordered stop leaves the strip silently while a stop from anywhere
+//! else (the user's terminal, another session, the kernel) still
+//! announces. A restart has a new run key, so the previous run's record
+//! cannot suppress its finish. A legacy bare-id record fails open when
+//! the ending row has a run key. The suppression keeps the
 //! notice, not the settle: the end still retires the ledger record,
 //! because a record left Running is the one a later resume recovers
 //! into the very announcement the model never deserved. The record
@@ -62,7 +64,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rhema_bash::jobs::{EventKind, JobEvent, JobRow};
+use rhema_bash::jobs::{EventKind, JobEvent, JobRow, StopRecord};
 use rhema_host_agent::Steering;
 use rhema_sandbox::{OutputOnly, RunRequest, Sandbox};
 
@@ -289,24 +291,28 @@ impl Watch {
 /// listing is the only way to catch a finish that landed while the
 /// stream was down). Every tracked job the listing no longer reports
 /// as running has finished: a stopped row gives the exit code, a
-/// vanished row finishes with none. An id in `stopped`, the
-/// session's self-stop record, leaves the running set without
-/// minting but still settles its record, so a later load cannot
-/// recover the stop into the finish the model never deserved: the
-/// end was the model's own order. The running set keeps
+/// vanished row finishes with none. A record in `stopped` matching the
+/// ending row's id and run key leaves the running set without minting
+/// but still settles its record, so a later load cannot recover the
+/// stop into the finish the model never deserved. The running set keeps
 /// the first-seen order, so finishes mint oldest first.
 ///
 /// A running row this subscription never tracked is adopted, with the
 /// start its ledger record needs. A stopped row it never tracked is
 /// history (it ended before the seed, or inside a gap before this
 /// listing) and mints nothing.
-fn reconcile(watch: &mut Watch, feed: &mut Feed, rows: &[JobRow], stopped: &HashSet<String>) {
+fn stop_matches(stopped: &HashSet<StopRecord>, row: &JobRow) -> bool {
+    stopped.iter().any(|record| record.matches(row))
+}
+
+fn reconcile(watch: &mut Watch, feed: &mut Feed, rows: &[JobRow], stopped: &HashSet<StopRecord>) {
     let mut alive: Vec<(String, JobRow)> = Vec::new();
     for (id, last) in watch.running.drain(..) {
         match rows.iter().find(|row| row.id == id) {
             Some(row) if row.status.starts_with("running") => alive.push((id, row.clone())),
-            _ if stopped.contains(&id) => feed.note_settle(&id),
+            Some(row) if stop_matches(stopped, row) => feed.note_settle(&id),
             Some(row) => feed.mint(last, row.exit_code),
+            None if stop_matches(stopped, &last) => feed.note_settle(&id),
             None => feed.mint(last, None),
         }
     }
@@ -325,7 +331,7 @@ fn reconcile(watch: &mut Watch, feed: &mut Feed, rows: &[JobRow], stopped: &Hash
 /// for. An end for a job never tracked is history, it began before
 /// the subscription opened, and mints nothing, which is what keeps
 /// the seed listing's already-ended rows from announcing twice.
-fn on_event(watch: &mut Watch, feed: &mut Feed, stopped: &HashSet<String>, event: &JobEvent) {
+fn on_event(watch: &mut Watch, feed: &mut Feed, stopped: &HashSet<StopRecord>, event: &JobEvent) {
     let id = event.row.id.as_str();
     match event.kind {
         EventKind::Added | EventKind::Started => {
@@ -348,7 +354,7 @@ fn on_event(watch: &mut Watch, feed: &mut Feed, stopped: &HashSet<String>, event
                 .map(|(_, row)| row.clone());
             watch.untrack(id);
             watch.finished.insert(event.row.id.clone());
-            if stopped.contains(id) {
+            if stop_matches(stopped, &event.row) {
                 // The suppression keeps the notice, not the settle:
                 // the record must not outlive the turn as Running,
                 // or the next load recovers it into the very finish
@@ -941,7 +947,7 @@ kill "$2" 2>/dev/null"#,
         match listing(&session) {
             Listing::NoBackend => return,
             Listing::Rows(rows) => {
-                let stopped = rhema_bash::jobs::stopped_ids(&session);
+                let stopped = rhema_bash::jobs::stopped_records(&session);
                 if let Ok(mut feed) = feed.lock() {
                     reconcile(&mut watch, &mut feed, &rows, &stopped);
                 }
@@ -976,12 +982,12 @@ kill "$2" 2>/dev/null"#,
             // either way.
             let ends = matches!(event.kind, EventKind::Stopped | EventKind::Removed);
             let stopped = if ends && watch.is_tracked(&event.row.id) {
-                let mut stopped = rhema_bash::jobs::stopped_ids(&session);
-                if !stopped.contains(&event.row.id) && sleep_slices(&stop, STOP_RECORD_GRACE) {
+                let mut stopped = rhema_bash::jobs::stopped_records(&session);
+                if !stop_matches(&stopped, &event.row) && sleep_slices(&stop, STOP_RECORD_GRACE) {
                     return;
                 }
-                if !stopped.contains(&event.row.id) {
-                    stopped = rhema_bash::jobs::stopped_ids(&session);
+                if !stop_matches(&stopped, &event.row) {
+                    stopped = rhema_bash::jobs::stopped_records(&session);
                 }
                 stopped
             } else {
@@ -1037,7 +1043,7 @@ fn poll_remote(
     };
     let mut watch = Watch::default();
     let mut seen: HashMap<String, Instant> = HashMap::new();
-    let mut stopped: HashSet<String> = HashSet::new();
+    let mut stopped: HashSet<StopRecord> = HashSet::new();
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -1048,6 +1054,16 @@ fn poll_remote(
             if let Ok(mut feed) = feed.lock() {
                 reconcile(&mut watch, &mut feed, &rows, &stopped);
             }
+            // A remote listing consumes the file. Keep only records that
+            // still belong to a running row, so a stop recorded just
+            // before a listing race gets another chance, while old runs
+            // and consumed records do not accumulate forever.
+            stopped.retain(|record| {
+                watch
+                    .running
+                    .iter()
+                    .any(|(id, row)| id == &record.id && record.matches(row))
+            });
             publish(&shared, &mut seen, &watch);
         }
         if sleep_slices(&stop, REMOTE_POLL_INTERVAL) {
@@ -1063,7 +1079,7 @@ fn poll_remote(
 async fn remote_listing(
     jobs: &RemoteJobs,
     stop: &AtomicBool,
-) -> Option<(Vec<JobRow>, HashSet<String>)> {
+) -> Option<(Vec<JobRow>, HashSet<StopRecord>)> {
     let tag = rhema_sandbox::exec_util::shquote(&jobs.session);
     let init = rhema_sandbox::exec_util::shquote(&jobs.init);
     // The init file defines `job` and puts the installed `gob` on PATH.
@@ -1112,21 +1128,16 @@ async fn remote_listing(
 }
 
 /// Parses the listing script's output: the JSON rows, the marker, then
-/// the self-stop ids. `None` for a failed or malformed poll, which the
-/// loop skips instead of reconciling.
-fn parse_remote_listing(stdout: &str) -> Option<(Vec<JobRow>, HashSet<String>)> {
+/// the self-stop records. `None` for a failed or malformed poll, which
+/// the loop skips instead of reconciling.
+fn parse_remote_listing(stdout: &str) -> Option<(Vec<JobRow>, HashSet<StopRecord>)> {
     let (rows, stopped) = stdout.split_once(REMOTE_STOPPED_MARKER)?;
     let rows = rows.trim();
     if rows.is_empty() || rows == REMOTE_FAILED_MARKER {
         return None;
     }
     let rows = serde_json::from_str::<Vec<JobRow>>(rows).ok()?;
-    let stopped = stopped
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let stopped = stopped.lines().filter_map(StopRecord::parse).collect();
     Some((rows, stopped))
 }
 
@@ -1138,6 +1149,7 @@ mod tests {
     fn row(id: &str, status: &str, exit_code: Option<i32>) -> JobRow {
         JobRow {
             id: id.to_owned(),
+            run_key: None,
             status: status.to_owned(),
             exit_code,
             command: "npm run dev".to_owned(),
@@ -1157,6 +1169,20 @@ mod tests {
             kind,
             row: row(id, status, exit_code),
         }
+    }
+
+    /// One row with an explicit run key, for restart regressions.
+    fn run_row(id: &str, status: &str, exit_code: Option<i32>, run_key: &str) -> JobRow {
+        let mut row = row(id, status, exit_code);
+        row.run_key = Some(run_key.to_owned());
+        row
+    }
+
+    /// One event with an explicit run key.
+    fn run_event(kind: EventKind, id: &str, exit_code: Option<i32>, run_key: &str) -> JobEvent {
+        let mut event = event(kind, id, exit_code);
+        event.row.run_key = Some(run_key.to_owned());
+        event
     }
 
     /// A subscription that has watched `rows` running since its seed:
@@ -1316,6 +1342,83 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_after_a_self_stop_mints_the_new_runs_finish() {
+        let mut watch = Watch::default();
+        let mut feed = Feed::default();
+        let none = HashSet::new();
+        on_event(
+            &mut watch,
+            &mut feed,
+            &none,
+            &run_event(EventKind::Added, "abc", None, "abc-1"),
+        );
+        let mut stopped: HashSet<StopRecord> =
+            [StopRecord::new("abc", Some("abc-1".to_owned()))].into();
+        on_event(
+            &mut watch,
+            &mut feed,
+            &stopped,
+            &run_event(EventKind::Stopped, "abc", Some(143), "abc-1"),
+        );
+        assert!(feed.pending.is_empty(), "the ordered stop stays silent");
+
+        on_event(
+            &mut watch,
+            &mut feed,
+            &none,
+            &run_event(EventKind::Started, "abc", None, "abc-2"),
+        );
+        on_event(
+            &mut watch,
+            &mut feed,
+            &stopped,
+            &run_event(EventKind::Stopped, "abc", Some(0), "abc-2"),
+        );
+        assert_eq!(feed.pending.len(), 1, "the replacement run announces");
+        assert_eq!(feed.pending[0].finished.exit_code, Some(0));
+
+        // A new intentional stop still suppresses its own run. The old
+        // record remains in the set, as it does in the append-only file.
+        stopped.insert(StopRecord::new("abc", Some("abc-3".to_owned())));
+        on_event(
+            &mut watch,
+            &mut feed,
+            &none,
+            &run_event(EventKind::Started, "abc", None, "abc-3"),
+        );
+        on_event(
+            &mut watch,
+            &mut feed,
+            &stopped,
+            &run_event(EventKind::Stopped, "abc", Some(143), "abc-3"),
+        );
+        assert_eq!(feed.pending.len(), 1, "only the natural finish announced");
+    }
+
+    #[test]
+    fn a_restart_in_a_reconnect_gap_does_not_inherit_the_old_stop() {
+        let mut watch = watching(&[run_row("abc", "running", None, "abc-1")]);
+        let mut feed = Feed::default();
+        let stopped: HashSet<StopRecord> =
+            [StopRecord::new("abc", Some("abc-1".to_owned()))].into();
+        reconcile(
+            &mut watch,
+            &mut feed,
+            &[run_row("abc", "running", None, "abc-2")],
+            &stopped,
+        );
+        assert!(feed.pending.is_empty());
+        reconcile(
+            &mut watch,
+            &mut feed,
+            &[run_row("abc", "stopped", Some(0), "abc-2")],
+            &stopped,
+        );
+        assert_eq!(feed.pending.len(), 1, "the new run is not suppressed");
+        assert_eq!(feed.pending[0].finished.exit_code, Some(0));
+    }
+
+    #[test]
     fn an_end_the_session_ordered_is_silent() {
         let mut watch = Watch::default();
         let mut feed = Feed::default();
@@ -1325,7 +1428,7 @@ mod tests {
             &HashSet::new(),
             &event(EventKind::Added, "abc", None),
         );
-        let stopped: HashSet<String> = ["abc".to_owned()].into();
+        let stopped: HashSet<StopRecord> = [StopRecord::new("abc", None)].into();
         on_event(
             &mut watch,
             &mut feed,
@@ -1394,7 +1497,7 @@ mod tests {
         // reconcile consults the record the same way an event does.
         let mut watch = watching(&[row("abc", "running", None)]);
         let mut feed = Feed::default();
-        let stopped: HashSet<String> = ["abc".to_owned()].into();
+        let stopped: HashSet<StopRecord> = [StopRecord::new("abc", None)].into();
         reconcile(
             &mut watch,
             &mut feed,
@@ -1558,7 +1661,7 @@ esac
         };
         let (rows, stopped) = remote_listing(&jobs, &stop).await.expect("a listing");
         assert!(rows.is_empty());
-        assert!(stopped.contains("zz"));
+        assert!(stopped.contains(&StopRecord::new("zz", None)));
         let command = sandbox.executed().remove(0);
         assert!(command.contains("job ls --json --session"));
         assert!(command.contains(". '/runtime/sessions/s1/init.sh'"));
@@ -1568,13 +1671,14 @@ esac
     #[test]
     fn a_remote_listing_splits_rows_and_stop_ids() {
         let text = concat!(
-            r#"[{"id":"a","status":"running","exit_code":null,"command":"npm run dev","session":"s1","started_at":null}]"#,
-            "\n__RHEMA_JOBS_STOPPED__\nb\n"
+            r#"[{"id":"a","run_key":"a-2","status":"running","exit_code":null,"command":"npm run dev","session":"s1","started_at":null}]"#,
+            "\n__RHEMA_JOBS_STOPPED__\nb\tb-7\n"
         );
         let (rows, stopped) = parse_remote_listing(text).expect("a listing");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "a");
-        assert!(stopped.contains("b"));
+        assert_eq!(rows[0].run_key.as_deref(), Some("a-2"));
+        assert!(stopped.contains(&StopRecord::new("b", Some("b-7".to_owned()))));
     }
 
     #[test]
