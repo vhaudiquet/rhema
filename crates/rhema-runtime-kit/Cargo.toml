@@ -15,17 +15,17 @@ default = []
 test-support = []
 
 [dependencies]
-rhema-config = { path = "../rhema-config", version = "0.6.4" }
-rhema-core = { path = "../rhema-core", version = "0.6.4" }
-rhema-submissions = { path = "../rhema-submissions", version = "0.6.4" }
-rhema-subagents = { path = "../rhema-subagents", version = "0.6.4" }
-rhema-transcript = { path = "../rhema-transcript", version = "0.6.4" }
-rhema-bash = { path = "../rhema-bash", version = "0.6.4", default-features = false }
-rhema-host-agent = { path = "../rhema-host-agent", version = "0.6.4", default-features = false }
-rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.4" }
+rhema-config = { path = "../rhema-config", version = "0.6.5" }
+rhema-core = { path = "../rhema-core", version = "0.6.5" }
+rhema-submissions = { path = "../rhema-submissions", version = "0.6.5" }
+rhema-subagents = { path = "../rhema-subagents", version = "0.6.5" }
+rhema-transcript = { path = "../rhema-transcript", version = "0.6.5" }
+rhema-bash = { path = "../rhema-bash", version = "0.6.5", default-features = false }
+rhema-host-agent = { path = "../rhema-host-agent", version = "0.6.5", default-features = false }
+rhema-host-calls = { path = "../rhema-host-calls", version = "0.6.5" }
 serde = { workspace = true }
-rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.4", default-features = false }
-rhema-session-store = { path = "../rhema-session-store", version = "0.6.4" }
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.5", default-features = false }
+rhema-session-store = { path = "../rhema-session-store", version = "0.6.5" }
 async-trait = { workspace = true }
 base64 = "0.23"
 serde_json = { workspace = true }

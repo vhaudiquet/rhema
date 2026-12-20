@@ -11,7 +11,7 @@ authors.workspace = true
 [dependencies]
 # The seam and the process family's shared machinery (`spawn`): the
 # stream pump, the textual path guard, the shell quoting
-rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.4", features = ["spawn"] }
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.5", features = ["spawn"] }
 # The built-in ssh client: the sandbox speaks the protocol in-process,
 # no `ssh` binary assumed on the machine that runs it. 0.66 gates every
 # algorithm behind a feature, so the list below is the old build: the
