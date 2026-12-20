@@ -895,3 +895,21 @@ async fn a_queued_job_never_starts_after_the_registry_drops() {
     drop(slot);
     assert!(waiter.await.unwrap().is_none(), "no permit past the drop");
 }
+
+#[test]
+fn recovered_finish_queries_distinguish_delivery_from_bookkeeping() {
+    let registry = registry();
+    registry.note_finished(JobFinished {
+        id: "job-9".into(),
+        name: "scout".into(),
+        line: "Subagent scout (job-9) has finished.".into(),
+    });
+    assert!(registry.has_undelivered());
+    assert!(!registry.has_bookkeeping());
+
+    assert_eq!(registry.take_finished().len(), 1);
+    assert!(registry.has_undelivered(), "the extra model line remains");
+    assert_eq!(registry.take_notifications().len(), 1);
+    assert!(!registry.has_undelivered());
+    assert!(!registry.has_bookkeeping());
+}

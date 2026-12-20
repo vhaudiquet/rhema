@@ -196,6 +196,7 @@ fn options(replies: Vec<ModelOutput>, session_dir: &Path) -> AcpOptions {
     AcpOptions {
         session_dir: Some(session_dir.to_path_buf()),
         mock_replies: Some(replies),
+        home: Some(rhema_config::Home::under_home(&session_dir.join("home"))),
         ..AcpOptions::default()
     }
 }
@@ -795,6 +796,100 @@ async fn session_load_replays_history_and_continues() {
                 .await
                 .expect("post-load prompt");
             assert_eq!(response.stop_reason, StopReason::EndTurn);
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_load_replays_an_automatic_card_once_with_repeated_annotations_without_a_user_bubble()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let store_id = StoreSessionId::new("automatic-replay").unwrap();
+    let session_id = SessionId::new("automatic-replay");
+    let line = "Background job abc has finished (exit 0).";
+    let mut automatic = Message::text(Role::User, line);
+    automatic.annotate(
+        "rhema",
+        json!({
+            "automatic": true,
+            "notices": [{"kind": "job", "text": line}]
+        }),
+    );
+    FileStore::new(&session_dir)
+        .save(
+            &store_id,
+            &rhema_core::Session {
+                history: vec![
+                    Message::text(Role::User, "before"),
+                    Message::text(Role::Assistant, "answer"),
+                    automatic.clone(),
+                    automatic,
+                ],
+                driver_state: json!({
+                    "automatic_cards": [{"after": 2, "kind": "job", "text": line}]
+                }),
+                ..rhema_core::Session::default()
+            },
+        )
+        .unwrap();
+
+    let updates = updates();
+    let collected = updates.clone();
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+    let outcome = with_agent(
+        options(Vec::new(), &session_dir),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            use agent_client_protocol::v1::schema::{
+                ClientCapabilities, ClientSessionCapabilities, NoticeCapabilities,
+            };
+            cx.send_request(
+                InitializeRequest::new(agent_client_protocol::schema::ProtocolVersion::V1)
+                    .client_capabilities(ClientCapabilities::new().session(
+                        ClientSessionCapabilities::new().notices(NoticeCapabilities::new()),
+                    )),
+            )
+            .block_task()
+            .await
+            .expect("initialize with notices");
+            cx.send_request(LoadSessionRequest::new(session_id, workspace.to_path_buf()))
+                .block_task()
+                .await
+                .expect("session/load");
+
+            let replay: Vec<String> = collected
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|update| match update {
+                    SessionUpdate::UserMessageChunk(chunk) => match &chunk.content {
+                        ContentBlock::Text(text) => Some(format!("user: {}", text.text)),
+                        _ => None,
+                    },
+                    SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
+                        ContentBlock::Text(text) => Some(format!("agent: {}", text.text)),
+                        _ => None,
+                    },
+                    SessionUpdate::Notice(notice) => Some(format!("notice: {}", notice.title)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                replay,
+                vec![
+                    "user: before".to_owned(),
+                    "agent: answer".to_owned(),
+                    format!("notice: {line}"),
+                ]
+            );
             Ok(())
         },
     )
@@ -1994,6 +2089,114 @@ async fn a_cancel_answers_the_parked_prompts() {
             assert!(
                 !texts.iter().any(|text| text == "never"),
                 "nothing queued ran past the cancel"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn vendor_mcp_request_round_trips_through_v1() {
+    use rhema_acp::serve::mcp::{McpEntryDto, McpRequest};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let home = rhema_config::Home::under_home(&dir.path().join("home"));
+    let bin = home.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mcp = bin.join("mcp");
+    std::fs::write(
+        &mcp,
+        "#!/bin/sh\nprintf 'wire MCP prompt disabled=%s\\n' \"$MCP_DISABLED\"\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&mcp).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(mcp, permissions).unwrap();
+    let mut options = options(Vec::new(), &session_dir);
+    options.config = Some(rhema_config::Settings::default());
+    options.home = Some(home.clone());
+
+    let outcome = with_agent(
+        options,
+        updates(),
+        Arc::new(Mutex::new(Vec::new())),
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let session_id = session.0.to_string();
+
+            let listed = cx
+                .send_request(McpRequest::List {
+                    session_id: session_id.clone(),
+                })
+                .block_task()
+                .await
+                .expect("MCP list");
+            assert!(listed.servers.is_empty());
+            assert!(!home.config.join("mcp/config.json").exists());
+
+            let put = cx
+                .send_request(McpRequest::Put {
+                    session_id: session_id.clone(),
+                    name: "jira".to_owned(),
+                    entry: McpEntryDto {
+                        description: "Jira issues".to_owned(),
+                        command: Some(vec!["fake".to_owned()]),
+                        args: Vec::new(),
+                        env: Default::default(),
+                        url: None,
+                        headers: Default::default(),
+                    },
+                })
+                .block_task()
+                .await
+                .expect("MCP put");
+            assert_eq!(put.servers["jira"].description, "Jira issues");
+            assert!(home.config.join("mcp/config.json").exists());
+
+            let muted = cx
+                .send_request(McpRequest::SetDisabled {
+                    session_id: session_id.clone(),
+                    name: "jira".to_owned(),
+                    disabled: true,
+                })
+                .block_task()
+                .await
+                .expect("MCP mute");
+            assert!(muted.disabled.contains("jira"));
+            assert!(muted.prompt.unwrap().contains("disabled=jira"));
+            let document = rhema_config::SettingsDocument::load_from(&home.config_file()).unwrap();
+            assert!(document.settings.disabled_mcp_servers.contains("jira"));
+
+            let removed = cx
+                .send_request(McpRequest::Remove {
+                    session_id: session_id.clone(),
+                    name: "jira".to_owned(),
+                })
+                .block_task()
+                .await
+                .expect("MCP remove");
+            assert!(removed.servers.is_empty());
+            assert!(removed.disabled.is_empty());
+
+            let error = cx
+                .send_request(McpRequest::List {
+                    session_id: "missing".to_owned(),
+                })
+                .block_task()
+                .await
+                .expect_err("an unknown session is invalid params");
+            assert_eq!(
+                error.code,
+                agent_client_protocol::v1::schema::ErrorCode::InvalidParams
             );
             Ok(())
         },

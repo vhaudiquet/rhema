@@ -1122,6 +1122,19 @@ impl SubagentTools {
         self
     }
 
+    /// Reuses a registry across a config rebuild and moves its concurrency
+    /// cap to the new config. Jobs already spawned keep the `Inner` they
+    /// cloned; this tool's new calls use its own `Inner`.
+    pub(crate) fn with_shared_registry(
+        mut self,
+        registry: Arc<Registry>,
+        max_running: usize,
+    ) -> Self {
+        registry.set_max_running(max_running);
+        self.registry = Some(registry);
+        self
+    }
+
     /// The status handle backed by this tool's registry: the UI's
     /// subscription, and, through [`Registry`]'s [`Steering`](rhema_host_agent::Steering)
     /// implementation, the driver's notification source. The same

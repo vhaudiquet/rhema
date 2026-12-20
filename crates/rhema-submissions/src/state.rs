@@ -194,6 +194,35 @@ pub fn next_id(session: &Session, at: Millis) -> Result<SubmissionId, Submission
     Ok(Ledger::parse(&session.driver_state)?.next_id(at))
 }
 
+/// Merges a retained frontend checkpoint into a newer session snapshot.
+///
+/// A commit hook can save a clone while the live agent keeps running. The
+/// frontend drains feed-owned job and subagent records into that clone, so a
+/// failed write must leave those records in its retained checkpoint. The next
+/// save unions both ledgers. The live snapshot wins turn records, which the
+/// agent itself mutates. The retained checkpoint wins feed-owned conflicts,
+/// where its drain is newer, and records present on only one side survive.
+/// The usual settled-record cap applies after the union.
+///
+/// A checkpoint without a submission ledger leaves `session` untouched.
+pub fn merge_checkpoint(
+    session: &mut Session,
+    checkpoint: &serde_json::Value,
+) -> Result<(), SubmissionError> {
+    if checkpoint.get(KEY).is_none() {
+        return Ok(());
+    }
+    let durable = Ledger::parse(checkpoint)?;
+    let live = Ledger::parse(&session.driver_state)?;
+    let mut merged = live;
+    for (id, stored) in durable.items {
+        if stored.kind.as_str() != crate::turn::NAME || !merged.items.contains_key(&id) {
+            merged.items.insert(id, stored);
+        }
+    }
+    merged.finish(session)
+}
+
 /// Accepts a request as `Queued`. The caller saves before any side effect.
 pub fn submit(
     session: &mut Session,

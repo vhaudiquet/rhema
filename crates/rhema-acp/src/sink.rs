@@ -48,23 +48,62 @@ pub(crate) struct SessionMeter {
     /// its reply, the shape of the next request. Zero before the first
     /// step.
     context_used: u64,
+    /// The most recent model call, saved as the turn accounting baseline.
+    last_usage: Option<Usage>,
 }
 
 impl SessionMeter {
+    /// Restores cumulative cost and the last call from a saved session.
+    pub(crate) fn from_session(session: &rhema_core::Session) -> Self {
+        let saved = rhema_runtime_kit::accounting::from_session(session);
+        let last_usage = saved.as_ref().and_then(|saved| saved.last_turn);
+        let cumulative = saved.and_then(|saved| saved.cumulative).unwrap_or_default();
+        Self {
+            input_tokens: cumulative.input_tokens,
+            output_tokens: cumulative.output_tokens,
+            cached_read_tokens: cumulative.cached_input_tokens,
+            cost_usd: session.cost_usd,
+            context_used: last_usage
+                .map(|usage| u64::from(usage.input_tokens) + u64::from(usage.output_tokens))
+                .unwrap_or(0),
+            last_usage,
+        }
+    }
+
     /// Records one step's usage and prices it. A provider's own bill
     /// wins over the card's rate, including a reported zero.
     pub(crate) fn record(&mut self, usage: &Usage, pricing: Option<&Pricing>) {
+        self.add_usage(usage, pricing);
+        self.context_used = u64::from(usage.input_tokens) + u64::from(usage.output_tokens);
+        self.last_usage = Some(*usage);
+    }
+
+    /// Adds a delegate's spend without replacing the parent turn's
+    /// current-context gauge or last-call usage.
+    pub(crate) fn record_delegate(&mut self, usage: &Usage, pricing: Option<&Pricing>) {
+        self.add_usage(usage, pricing);
+    }
+
+    fn add_usage(&mut self, usage: &Usage, pricing: Option<&Pricing>) {
         let input = u64::from(usage.input_tokens);
         let output = u64::from(usage.output_tokens);
         let cached = u64::from(usage.cached_input_tokens);
-        self.input_tokens += input;
-        self.output_tokens += output;
-        self.cached_read_tokens += cached;
-        self.context_used = input + output;
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.cached_read_tokens = self.cached_read_tokens.saturating_add(cached);
         if let Some(cost) = usage.cost_usd {
             self.cost_usd += cost;
         } else if let Some(pricing) = pricing {
             self.cost_usd += pricing.cost(input, output, cached);
+        }
+    }
+
+    /// The cumulative token counters a checkpoint carries across resume.
+    pub(crate) fn cumulative(&self) -> rhema_runtime_kit::accounting::CumulativeUsage {
+        rhema_runtime_kit::accounting::CumulativeUsage {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cached_input_tokens: self.cached_read_tokens,
         }
     }
 
@@ -79,6 +118,10 @@ impl SessionMeter {
             self.cached_read_tokens,
             self.cost_usd,
         )
+    }
+
+    pub(crate) fn last_usage(&self) -> Option<Usage> {
+        self.last_usage
     }
 
     /// Tokens in context after the most recent step.

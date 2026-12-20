@@ -11,8 +11,32 @@ use rhema_core::{
     Content, Event, EventSink, Message, ModelOutput, ModelProvider, ModelRequest, ProviderError,
     Role, StopReason, ToolCall, Usage, async_trait,
 };
-use rhema_host_agent::{AllowAll, HostAgent, HostAgentConfig, Steering};
+use rhema_host_agent::{
+    AllowAll, HostAgent, HostAgentConfig, Steering, SteeringChain, SteeringKind,
+};
+use serde::Deserialize;
 use serde_json::json;
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum StoredKind {
+    Job,
+    Subagent,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct StoredNotice {
+    kind: StoredKind,
+    text: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct StoredAutomaticPrompt {
+    automatic: bool,
+    notices: Vec<StoredNotice>,
+}
 
 struct NullSink;
 
@@ -74,6 +98,31 @@ impl Steering for Scripted {
         } else {
             batches.remove(0)
         }
+    }
+}
+
+/// A steering source whose lines all belong to one automatic feed.
+struct Tagged {
+    lines: Vec<String>,
+    kind: SteeringKind,
+}
+
+impl Tagged {
+    fn new(lines: &[&str], kind: SteeringKind) -> Arc<Self> {
+        Arc::new(Self {
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            kind,
+        })
+    }
+}
+
+impl Steering for Tagged {
+    fn drain(&self) -> Vec<String> {
+        self.lines.clone()
+    }
+
+    fn automatic_kind(&self) -> Option<SteeringKind> {
+        Some(self.kind)
     }
 }
 
@@ -147,6 +196,13 @@ fn user_texts(messages: &[Message]) -> Vec<String> {
             })
         })
         .collect()
+}
+
+fn message_text(message: &Message) -> &str {
+    match message.content.as_slice() {
+        [Content::Text(text)] => text,
+        content => panic!("expected one text block, got {content:?}"),
+    }
 }
 
 #[tokio::test]
@@ -239,10 +295,166 @@ async fn several_finishes_coalesce_into_one_message() {
     agent.turn("run it", &mut NullSink).await.unwrap();
 
     let requests = recorder.requests();
+    assert!(
+        requests[0][0].annotations.is_empty(),
+        "untagged steering keeps the plain message shape"
+    );
     let users = user_texts(&requests[0]);
     assert_eq!(users.len(), 2, "the input plus one announcement message");
     assert!(users[0].contains("scout (job-3)") && users[0].contains("reviewer (job-4)"));
     assert_eq!(users[0].lines().count(), 2, "one line per finished job");
+}
+
+#[tokio::test]
+async fn tagged_finishes_share_one_parseable_automatic_annotation() {
+    let recorder = Recorder::new(0);
+    let steering = Arc::new(SteeringChain::new(vec![
+        Tagged::new(&["Background job abc has finished."], SteeringKind::Job),
+        Tagged::new(&["Subagent scout has finished."], SteeringKind::Subagent),
+        Tagged::new(&["Background job def has finished."], SteeringKind::Job),
+    ]));
+    let config = HostAgentConfig {
+        steering: Some(steering),
+        ..HostAgentConfig::new(recorder.clone(), "m", std::env::temp_dir(), AllowAll)
+    };
+    let mut agent = HostAgent::new(config).unwrap();
+    agent.turn("run it", &mut NullSink).await.unwrap();
+
+    let notification = &agent.session().history[0];
+    assert_eq!(notification.role, Role::User);
+    assert_eq!(
+        message_text(notification),
+        "Background job abc has finished.\nSubagent scout has finished.\nBackground job def has finished."
+    );
+    let expected = json!({
+        "automatic": true,
+        "notices": [
+            { "kind": "job", "text": "Background job abc has finished." },
+            { "kind": "subagent", "text": "Subagent scout has finished." },
+            { "kind": "job", "text": "Background job def has finished." }
+        ]
+    });
+    assert_eq!(notification.annotation("rhema").cloned(), Some(expected));
+    assert_eq!(
+        agent
+            .session()
+            .history
+            .iter()
+            .filter(|message| message.annotation("rhema").is_some())
+            .count(),
+        1,
+        "one annotated message for the fully tagged drain"
+    );
+
+    let parsed: StoredAutomaticPrompt = serde_json::from_value(
+        notification
+            .annotation("rhema")
+            .expect("automatic annotation")
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        StoredAutomaticPrompt {
+            automatic: true,
+            notices: vec![
+                StoredNotice {
+                    kind: StoredKind::Job,
+                    text: "Background job abc has finished.".to_owned(),
+                },
+                StoredNotice {
+                    kind: StoredKind::Subagent,
+                    text: "Subagent scout has finished.".to_owned(),
+                },
+                StoredNotice {
+                    kind: StoredKind::Job,
+                    text: "Background job def has finished.".to_owned(),
+                },
+            ],
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_mixed_chain_preserves_line_order_and_each_annotation() {
+    let recorder = Recorder::new(0);
+    let steering = Arc::new(SteeringChain::new(vec![
+        Scripted::new(vec![vec!["plain first".to_owned()]]),
+        Tagged::new(&["job one", "job two"], SteeringKind::Job),
+        Scripted::new(vec![vec!["plain last".to_owned()]]),
+        Tagged::new(&["subagent"], SteeringKind::Subagent),
+    ]));
+    let config = HostAgentConfig {
+        steering: Some(steering),
+        ..HostAgentConfig::new(recorder.clone(), "m", std::env::temp_dir(), AllowAll)
+    };
+    let mut agent = HostAgent::new(config).unwrap();
+    agent.turn("run it", &mut NullSink).await.unwrap();
+
+    let users = agent
+        .session()
+        .history
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        users
+            .iter()
+            .map(|message| message_text(message))
+            .collect::<Vec<_>>(),
+        vec![
+            "plain first",
+            "job one\njob two",
+            "plain last",
+            "subagent",
+            "run it"
+        ]
+    );
+    let annotations = users[..4]
+        .iter()
+        .map(|message| message.annotation("rhema").cloned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        annotations,
+        vec![
+            None,
+            Some(json!({
+                "automatic": true,
+                "notices": [
+                    { "kind": "job", "text": "job one" },
+                    { "kind": "job", "text": "job two" }
+                ]
+            })),
+            None,
+            Some(json!({
+                "automatic": true,
+                "notices": [{ "kind": "subagent", "text": "subagent" }]
+            })),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_tagged_finish_is_announced_once_per_turn() {
+    let recorder = Recorder::new(1);
+    let steering = Tagged::new(&["Background job abc has finished."], SteeringKind::Job);
+    let config = HostAgentConfig {
+        steering: Some(steering),
+        ..HostAgentConfig::new(recorder.clone(), "m", std::env::temp_dir(), AllowAll)
+    };
+    let mut agent = HostAgent::new(config).unwrap();
+    agent.turn("run it", &mut NullSink).await.unwrap();
+
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1]
+            .iter()
+            .filter(|message| message.annotation("rhema").is_some())
+            .count(),
+        1,
+        "the repeated drain does not append a second tagged notice"
+    );
 }
 
 #[tokio::test]

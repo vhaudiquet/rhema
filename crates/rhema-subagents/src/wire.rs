@@ -106,6 +106,16 @@ impl SubagentHandle {
         self.registry.take_spend()
     }
 
+    /// Whether a finish card or model notification is still pending.
+    pub fn has_undelivered(&self) -> bool {
+        self.registry.has_undelivered()
+    }
+
+    /// Whether starts, settlements, or spend still need a parent save.
+    pub fn has_bookkeeping(&self) -> bool {
+        self.registry.has_bookkeeping()
+    }
+
     /// The finish events, oldest first, one per job, exactly once per
     /// job. The transcript notice feed: a frontend pushes each event's
     /// `line` the moment the job ends, whatever turn is running.
@@ -170,6 +180,29 @@ pub fn wire(mut config: HostAgentConfig) -> (HostAgentConfig, SubagentHandle) {
 /// its subagents, unless the configured default or a call's `model`
 /// names another instance through the frontend's factory.
 pub fn wire_at(config: &mut HostAgentConfig) -> SubagentHandle {
+    wire_at_inner(config, None)
+}
+
+/// Rebuilds the subagent wiring over `previous`'s registry. Running and
+/// queued jobs keep their state and their captured provider. New calls use
+/// `config`'s provider, model, shell, and prompt. The registry's concurrency
+/// cap moves to `config.subagent_jobs`.
+///
+/// Pass a fresh config rebuild, as the frontend does for a model or thinking
+/// switch. Other extensions already on that config remain chained, as with
+/// [`wire`].
+pub fn rewire(
+    mut config: HostAgentConfig,
+    previous: &SubagentHandle,
+) -> (HostAgentConfig, SubagentHandle) {
+    let handle = wire_at_inner(&mut config, Some(previous));
+    (config, handle)
+}
+
+fn wire_at_inner(
+    config: &mut HostAgentConfig,
+    previous: Option<&SubagentHandle>,
+) -> SubagentHandle {
     // The concurrency cap the settings carry, the framework's own when
     // they carry none, so the status handle and the tool agree.
     let jobs = config
@@ -188,23 +221,25 @@ pub fn wire_at(config: &mut HostAgentConfig) -> SubagentHandle {
             &config.shell_env,
         ))
     });
-    let tools = Arc::new(
-        SubagentTools::new(config.provider.clone(), shell.clone(), config.model.clone())
-            // The parent's effort, already clamped onto the running
-            // model's advertised levels: a child on that same model asks
-            // for what it speaks. A child on another model has no card
-            // here to clamp against, so it inherits the parent's level as
-            // the best-known posture.
-            .with_thinking(config.reasoned_thinking())
-            .with_max_jobs(jobs)
-            .with_base_system(subagent_base_system(config, shell.workspace()))
-            .with_subagent_model(config.subagent_model.clone())
-            // The frontend's credential answers, when it carries any:
-            // the `model` argument's and the configured default's
-            // `<namespace>/<model>` spellings resolve through these, and
-            // the spec's namespace list is their wire-time snapshot.
-            .with_providers_if(config.subagent_providers.clone()),
-    );
+    let tools = SubagentTools::new(config.provider.clone(), shell.clone(), config.model.clone())
+        // The parent's effort, already clamped onto the running
+        // model's advertised levels: a child on that same model asks
+        // for what it speaks. A child on another model has no card
+        // here to clamp against, so it inherits the parent's level as
+        // the best-known posture.
+        .with_thinking(config.reasoned_thinking())
+        .with_base_system(subagent_base_system(config, shell.workspace()))
+        .with_subagent_model(config.subagent_model.clone())
+        // The frontend's credential answers, when it carries any:
+        // the `model` argument's and the configured default's
+        // `<namespace>/<model>` spellings resolve through these, and
+        // the spec's namespace list is their wire-time snapshot.
+        .with_providers_if(config.subagent_providers.clone());
+    let tools = match previous {
+        Some(previous) => tools.with_shared_registry(Arc::clone(&previous.registry), jobs),
+        None => tools.with_max_jobs(jobs),
+    };
+    let tools = Arc::new(tools);
     let handle = tools.handle();
     config.tools = Some(shell);
     // An extension already in either slot stays reachable: the
@@ -343,6 +378,30 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Recording {
+        requests: std::sync::Mutex<Vec<rhema_core::ModelRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for Recording {
+        async fn complete(
+            &self,
+            req: rhema_core::ModelRequest,
+            _sink: &mut dyn EventSink,
+        ) -> Result<ModelOutput, ProviderError> {
+            self.requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(req);
+            Ok(ModelOutput {
+                message: Message::text(Role::Assistant, "the new report"),
+                stop_reason: StopReason::EndTurn,
+                usage: rhema_core::Usage::default(),
+            })
+        }
+    }
+
     fn start_call(id: &'static str) -> rhema_core::ToolCall {
         rhema_core::ToolCall {
             id: id.into(),
@@ -474,6 +533,124 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn rewire_preserves_running_work_and_moves_new_calls_to_the_new_config() {
+        use rhema_core::ToolResolver;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let held = Arc::new(Held::default());
+        let mut old_config = HostAgentConfig::new(
+            held.clone(),
+            "old-model",
+            workspace.path(),
+            rhema_host_agent::AllowAll,
+        );
+        old_config.subagent_jobs = Some(1);
+        old_config.system = Some("OLD-PROMPT".into());
+        let (old_config, old_handle) = wire(old_config);
+        let ctx = rhema_core::ToolContext {
+            cwd: workspace.path().to_path_buf(),
+            run_id: "turn-1".into(),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let result = old_config
+            .extra_resolver
+            .as_ref()
+            .expect("the old tool is wired")
+            .resolve(start_call("old-call"), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = old_handle.status();
+            if status.len() == 1 && status[0].phase == "thinking" {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the old job never started: {status:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let old_id = old_handle.status()[0].id.clone();
+
+        let recording = Arc::new(Recording::default());
+        let mut new_config = HostAgentConfig::new(
+            recording.clone(),
+            "new-model",
+            workspace.path(),
+            rhema_host_agent::AllowAll,
+        );
+        new_config.subagent_jobs = Some(2);
+        new_config.system = Some("NEW-PROMPT".into());
+        let (new_config, new_handle) = rewire(new_config, &old_handle);
+        assert_eq!(new_handle.max_running(), 2);
+        assert_eq!(new_handle.status()[0].id, old_id);
+
+        // The old resolver, steering, and handle all let go of their registry.
+        // The running job must still finish through the replacement wiring.
+        drop(old_config);
+        drop(old_handle);
+        assert_eq!(new_handle.status()[0].id, old_id);
+
+        let result = new_config
+            .extra_resolver
+            .as_ref()
+            .expect("the new tool is wired")
+            .resolve(start_call("new-call"), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        loop {
+            if !recording
+                .requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the new resolver did not use the new provider"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let requests = recording
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(requests[0].params.model, "new-model");
+        let system = requests[0].system.as_deref().expect("the new prompt");
+        assert!(system.contains("NEW-PROMPT"), "{system}");
+        assert!(!system.contains("OLD-PROMPT"), "{system}");
+
+        held.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        held.ready.notify_one();
+        loop {
+            if new_handle.status().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a job never finished after rewire: {:?}",
+                new_handle.status()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let finished = new_handle.take_finished();
+        assert!(finished.iter().any(|event| event.id == old_id));
+        assert!(finished.iter().any(|event| event.id == "job-2"));
+        let steering = new_config
+            .steering
+            .as_ref()
+            .expect("the new steering is wired")
+            .drain();
+        assert!(steering.iter().any(|line| line.contains(&old_id)));
+        assert!(steering.iter().any(|line| line.contains("job-2")));
     }
 
     #[tokio::test]

@@ -172,6 +172,10 @@ impl EventSink for AcpSink2 {
                             .map(|args| serde_json::from_str(args).unwrap_or_else(|_| args.into())),
                     )
                     .raw_output(code.map(|exit| serde_json::json!({ "exitCode": exit })));
+                let fields = match name {
+                    Some(name) => fields.name(name),
+                    None => fields,
+                };
                 let fields = match args.as_deref().and_then(locations_of) {
                     Some(locations) => fields.locations(locations),
                     None => fields,

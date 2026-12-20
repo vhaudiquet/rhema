@@ -27,8 +27,8 @@
 //!   (crate-private)
 //!
 //! Wire discipline: stdin/stdout carry only ACP frames (the SDK owns
-//! them); everything rhema has to say goes to stderr. The SDK speaks
-//! protocol v1, the stable baseline every current client implements.
+//! them); everything rhema has to say goes to stderr. The binary serves
+//! protocol v2 by default and retains v1 for clients that request it.
 
 #![forbid(unsafe_code)]
 

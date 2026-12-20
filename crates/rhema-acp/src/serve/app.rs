@@ -2,12 +2,15 @@
 //! slot bookkeeping the prompt lifecycle leans on (take, put, cancel,
 //! evict), and the config/select and slash-command machinery.
 
+use super::mcp::McpState;
 use super::wire::*;
 use super::*;
 use agent_client_protocol::v1::schema::SessionInfo;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use rhema_runtime_kit::jobs::JobsHandle;
+use rhema_runtime_kit::monitor::{AutomaticKind, AutomaticNotice, AutomaticPrompt};
 use rhema_session_store::SessionStore;
+use rhema_subagents::SubagentHandle;
 
 use agent_client_protocol::v1::schema::PromptResponse;
 
@@ -67,6 +70,7 @@ pub(crate) fn paginate(
 /// answers it when its turn ends, in arrival order.
 pub(crate) struct QueuedPrompt {
     pub(crate) prompt: String,
+    pub(crate) automatic: Option<AutomaticPrompt>,
     pub(crate) images: Vec<rhema_core::Image>,
     /// v1 answers when the turn ends; v2 answered on acceptance, so
     /// there is nothing left to settle.
@@ -81,10 +85,20 @@ const MAX_QUEUED: usize = 8;
 /// its memory, and the prompt whole.
 pub(crate) struct RunRoute {
     pub(crate) agent: HostAgent,
+    pub(crate) automatic: Option<AutomaticPrompt>,
     pub(crate) memory: Arc<Mutex<AlwaysMemory>>,
     pub(crate) responder: Option<Responder<PromptResponse>>,
     pub(crate) prompt: String,
     pub(crate) images: Vec<rhema_core::Image>,
+    /// Installed before the route returns, so an immediate cancel cannot
+    /// fall between acceptance and the prompt task starting.
+    pub(crate) cancelled: watch::Receiver<bool>,
+}
+
+/// The next step in a prompt chain, decided under the session lock.
+pub(crate) enum ChainNext {
+    Prompt(Box<QueuedPrompt>, watch::Receiver<bool>),
+    Idle,
 }
 
 /// What [`App::route_prompt`] did with a prompt.
@@ -109,6 +123,9 @@ pub(crate) struct SessionSlot {
     pub(crate) provider: Arc<dyn ModelProvider>,
     /// Gone while a turn runs; the prompt task puts it back after.
     pub(crate) agent: Option<HostAgent>,
+    /// True from routing a chain's first prompt until that chain ends.
+    /// The agent comes home between queued turns, but the chain does not.
+    pub(crate) chain_active: bool,
     /// The last moment this slot served a request. Eviction reads it:
     /// the oldest idle slot goes when the map passes its cap.
     pub(crate) last_used: std::time::Instant,
@@ -136,6 +153,9 @@ pub(crate) struct SessionSlot {
     /// The meter the session's turns record into: cumulative tokens
     /// and cost, alive across turns and model switches.
     pub(crate) meter: Arc<Mutex<crate::sink::SessionMeter>>,
+    /// The live transcript mirror, kept beside the slot so commit-hook
+    /// saves can stamp accounting while the agent is checked out.
+    pub(crate) transcript: Option<Arc<Mutex<rhema_transcript::Transcript>>>,
     /// The session's title: the first prompt's first line, or the
     /// title a restored session already carries. Sent once as a
     /// `SessionInfoUpdate` and then kept, so every save volunteers it
@@ -144,6 +164,9 @@ pub(crate) struct SessionSlot {
     pub(crate) titled: bool,
     /// The watch sender the prompt task listens to; `None` when idle.
     pub(crate) cancel: Option<watch::Sender<bool>>,
+    /// Serializes command dispatch with cancellation. A command either
+    /// finishes before cancel takes this lock or sees the cancelled flag.
+    pub(crate) dispatch: Arc<Mutex<()>>,
     /// The done flag of the turn's commit-hook save still in flight,
     /// if the cancel caught one: the blocking task flips it after its
     /// write, and a cancelled turn watches it before its own settle
@@ -156,6 +179,31 @@ pub(crate) struct SessionSlot {
     pub(crate) queued: std::collections::VecDeque<QueuedPrompt>,
     /// Shared with the session's approval hooks.
     pub(crate) memory: Arc<Mutex<AlwaysMemory>>,
+}
+
+/// Clears the chain marker when a prompt task returns or unwinds. The
+/// agent is home between queued turns, but new prompts must keep parking
+/// until the whole chain has ended.
+pub(crate) struct ChainRestore {
+    pub(crate) app: Arc<App>,
+    pub(crate) id: Arc<str>,
+    /// False after the prompt loop atomically found an empty queue and
+    /// marked the chain idle itself. A late guard drop must not clear a
+    /// newer chain that started in the meantime.
+    pub(crate) armed: bool,
+}
+
+impl Drop for ChainRestore {
+    fn drop(&mut self) {
+        if self.armed {
+            // A commit hook owns a blocking clone write even after its
+            // turn future unwinds. Do not reopen the slot until that
+            // older snapshot has landed; a newer turn must never save
+            // first and then be overwritten by it.
+            self.app.wait_inflight_save_blocking(&self.id);
+            self.app.end_chain(&self.id);
+        }
+    }
 }
 
 /// The connection-wide state every handler closes over.
@@ -178,11 +226,41 @@ impl Drop for SlotRestore {
     }
 }
 
+/// A display card waiting for its drain-time history position.
+#[derive(Debug, Clone)]
+struct PendingCard {
+    notice: AutomaticNotice,
+    id: Option<String>,
+}
+
+impl PendingCard {
+    fn at(self, after: usize) -> AutomaticCard {
+        AutomaticCard {
+            notice: self.notice,
+            id: self.id,
+            after,
+        }
+    }
+}
+
 /// The host-side runtime one ACP session owns. Keeping the wirings beside
 /// the monitor gives both the same lifetime and keeps local sessions'
 /// tag files and image staging directories separate.
 struct SessionRuntime {
     jobs: Option<Arc<JobsHandle>>,
+    subagents: Mutex<Option<SubagentHandle>>,
+    cards: Mutex<Vec<PendingCard>>,
+    unsaved_cards: Mutex<Vec<AutomaticCard>>,
+    /// Recovered model lines whose display card is already durable.
+    pending_notifications: Mutex<Vec<PendingCard>>,
+    /// The last history length seen while the agent was checked out.
+    history_len: std::sync::atomic::AtomicUsize,
+    /// Serializes clone checkpoints with final and idle saves.
+    write_lock: Mutex<()>,
+    /// The last drained driver state, retained until a file write lands.
+    checkpoint: Mutex<serde_json::Value>,
+    checkpoint_dirty: AtomicBool,
+    monitor_running: AtomicBool,
     jobs_wiring: Option<Arc<rhema_bash::jobs::Wiring>>,
     vision_wiring: Option<Arc<rhema_bash::vision::Wiring>>,
 }
@@ -199,10 +277,222 @@ impl SessionRuntime {
         };
         Self {
             jobs: jobs.map(Arc::new),
+            subagents: Mutex::new(None),
+            cards: Mutex::new(Vec::new()),
+            unsaved_cards: Mutex::new(Vec::new()),
+            pending_notifications: Mutex::new(Vec::new()),
+            history_len: std::sync::atomic::AtomicUsize::new(0),
+            write_lock: Mutex::new(()),
+            checkpoint: Mutex::new(serde_json::Value::Null),
+            checkpoint_dirty: AtomicBool::new(false),
+            monitor_running: AtomicBool::new(false),
             jobs_wiring: wiring.jobs,
             vision_wiring: wiring.vision,
         }
     }
+
+    /// A finish still waiting for its card or model notification pins
+    /// the session slot until the monitor delivers it. Eviction also
+    /// retains the runtime itself so a later producer cannot lose a feed.
+    fn has_undelivered(&self) -> bool {
+        if !self
+            .pending_notifications
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+        {
+            return true;
+        }
+        if !self
+            .cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+        {
+            return true;
+        }
+        if self
+            .jobs
+            .as_deref()
+            .is_some_and(JobsHandle::has_undelivered)
+        {
+            return true;
+        }
+        self.subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(SubagentHandle::has_undelivered)
+    }
+
+    /// Queues a recovered model line once, without queueing its display card.
+    fn queue_notification(&self, card: PendingCard) {
+        let mut pending = self
+            .pending_notifications
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !pending
+            .iter()
+            .any(|queued| queued.id == card.id && queued.notice == card.notice)
+        {
+            pending.push(card);
+        }
+    }
+
+    /// Cancel retires model lines but leaves finish cards for display and save.
+    fn drain_notifications(&self) {
+        self.pending_notifications
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let subagents = self
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(handle) = subagents.as_ref() {
+            let _ = handle.take_notifications();
+        }
+        if let Some(jobs) = self.jobs.as_deref() {
+            let _ = jobs.take_notifications();
+        }
+    }
+
+    /// Bookkeeping that a write can drain even when no card is pending.
+    fn needs_save(&self) -> bool {
+        self.checkpoint_dirty.load(Ordering::Acquire)
+            || !self
+                .unsaved_cards
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+            || self
+                .jobs
+                .as_deref()
+                .is_some_and(JobsHandle::has_bookkeeping)
+            || self
+                .subagents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(SubagentHandle::has_bookkeeping)
+    }
+}
+
+/// Overlays the listing facts without discarding the driver's other
+/// state. Submission records and the saved environment report live in
+/// the same object, so replacing it would erase durable work on every
+/// turn or model switch.
+fn merge_driver_state(current: &serde_json::Value, facts: serde_json::Value) -> serde_json::Value {
+    let mut merged = current.as_object().cloned().unwrap_or_default();
+    if let serde_json::Value::Object(facts) = facts {
+        merged.extend(facts);
+    }
+    serde_json::Value::Object(merged)
+}
+
+/// The listing and model facts one slot volunteers into driver state.
+fn slot_facts(slot: &SessionSlot) -> serde_json::Value {
+    serde_json::json!({
+        "cwd": slot.workspace.to_string_lossy(),
+        "title": slot.title,
+        "kind": slot.kind,
+        "model": slot.model,
+    })
+}
+
+/// The live accounting a save stamps while the agent is checked out.
+type AccountingMirror = (
+    Arc<Mutex<crate::sink::SessionMeter>>,
+    Option<Arc<Mutex<rhema_transcript::Transcript>>>,
+    Vec<backend::CatalogRow>,
+);
+
+/// Drains delegate spend into the session meter. Each entry prices by
+/// its own model card unless the provider supplied a bill. Delegate usage
+/// adds to cumulative totals but never replaces the parent's context gauge.
+fn account_subagent_spend(
+    runtime: Option<&SessionRuntime>,
+    meter: &Arc<Mutex<crate::sink::SessionMeter>>,
+    rows: &[backend::CatalogRow],
+) {
+    let Some(runtime) = runtime else {
+        return;
+    };
+    let handle = runtime
+        .subagents
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(handle) = handle else {
+        return;
+    };
+    let spend = handle.take_spend();
+    if spend.is_empty() {
+        return;
+    }
+    let mut meter = meter.lock().unwrap_or_else(PoisonError::into_inner);
+    for (model, usage) in spend {
+        let pricing = rows
+            .iter()
+            .find(|row| row.card.id == model)
+            .and_then(|row| row.card.pricing);
+        meter.record_delegate(&usage, pricing.as_ref());
+    }
+}
+
+/// Stamps the live meter and transcript into a checkpoint without
+/// replacing accounting a resumed session already carried.
+fn stamp_accounting(
+    session: &mut Session,
+    meter: &Arc<Mutex<crate::sink::SessionMeter>>,
+    transcript: Option<&Arc<Mutex<rhema_transcript::Transcript>>>,
+    runtime: Option<&SessionRuntime>,
+    rows: &[backend::CatalogRow],
+) {
+    account_subagent_spend(runtime, meter, rows);
+    let previous = rhema_runtime_kit::accounting::from_session(session).unwrap_or_default();
+    let (cost, last_turn, cumulative) = {
+        let meter = meter.lock().unwrap_or_else(PoisonError::into_inner);
+        (meter.cost_usd, meter.last_usage(), meter.cumulative())
+    };
+    let live_stats = transcript
+        .map(|mirror| {
+            mirror
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stats()
+        })
+        .filter(|stats| {
+            *stats != rhema_transcript::TranscriptStats::default() || previous.transcript.is_none()
+        });
+    let live_sections = transcript.map(|mirror| {
+        mirror
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .saved_sections()
+    });
+    let stats = rhema_runtime_kit::accounting::UsageStats {
+        transcript: live_stats.or(previous.transcript),
+        transcript_sections: live_sections
+            .filter(|sections| !sections.is_empty())
+            .or(previous.transcript_sections),
+        last_turn: last_turn.or(previous.last_turn),
+        cumulative: (cumulative != rhema_runtime_kit::accounting::CumulativeUsage::default()
+            || previous.cumulative.is_some())
+        .then_some(cumulative),
+    };
+    session.cost_usd = session.cost_usd.max(cost);
+    session.usage_stats = serde_json::to_value(stats).unwrap_or_default();
+}
+
+/// One monitor tick's output: cards are detected whether or not a turn
+/// runs; only an idle session takes the lines that become its next prompt.
+pub(crate) struct AutomaticPoll {
+    pub(crate) cards: Vec<AutomaticNotice>,
+    /// The prompt is routed in the same critical section that drained
+    /// the feeds. No client prompt or eviction can slip between them.
+    pub(crate) route: Option<Route>,
 }
 
 pub(crate) struct App {
@@ -216,6 +506,15 @@ pub(crate) struct App {
     base_system: Option<String>,
     /// The settings' subagent concurrency cap, when they carry one.
     subagent_jobs: Option<usize>,
+    /// Skill folder names the persisted settings switch off.
+    skills_disabled: std::collections::BTreeSet<String>,
+    /// The local MCP store and the global settings its mutes persist into.
+    pub(crate) mcp: Mutex<McpState>,
+    /// The home that supplied the settings, MCP files, and user prompt.
+    pub(crate) home: Option<rhema_config::Home>,
+    /// Whether this connection's client accepts v1 notice updates. V2
+    /// notices need no capability negotiation.
+    notices: AtomicBool,
     /// Where sessions persist; `None` when no cache dir exists (turns
     /// still run; only `session/load` across restarts is lost). The
     /// load handler reads it directly.
@@ -233,30 +532,45 @@ impl App {
     /// The config in force: the test override when one is injected,
     /// the stored file otherwise.
     #[cfg(feature = "mock")]
-    pub(crate) fn load_config(options: &AcpOptions) -> Result<Settings, rhema_config::ConfigError> {
+    pub(crate) fn load_config(
+        options: &AcpOptions,
+    ) -> Result<rhema_config::SettingsDocument, rhema_config::ConfigError> {
         if let Some(config) = &options.config {
-            return Ok(config.clone());
+            return Ok(rhema_config::SettingsDocument {
+                settings: config.clone(),
+                rest: serde_json::Map::new(),
+            });
         }
-        Ok(rhema_config::SettingsDocument::load()?.settings)
+        match &options.home {
+            Some(home) => rhema_config::SettingsDocument::load_from(&home.config_file()),
+            None => rhema_config::SettingsDocument::load(),
+        }
     }
 
     #[cfg(not(feature = "mock"))]
     pub(crate) fn load_config(
         _options: &AcpOptions,
-    ) -> Result<Settings, rhema_config::ConfigError> {
+    ) -> Result<rhema_config::SettingsDocument, rhema_config::ConfigError> {
         // The whole document loads: the file carries the terminal's
         // look and feel beside the section served here.
-        Ok(rhema_config::SettingsDocument::load()?.settings)
+        rhema_config::SettingsDocument::load()
     }
 
     pub(crate) fn new(options: AcpOptions) -> Self {
-        let config = match Self::load_config(&options) {
-            Ok(config) => config,
+        let document = match Self::load_config(&options) {
+            Ok(document) => document,
             Err(err) => {
                 eprintln!("rhema-acp: warning: ignoring unreadable rhema config: {err}");
-                Settings::default()
+                rhema_config::SettingsDocument::default()
             }
         };
+        let config = document.settings.clone();
+        #[cfg(feature = "mock")]
+        let home = options
+            .home
+            .clone()
+            .or_else(|| rhema_config::Home::discover().ok());
+        #[cfg(not(feature = "mock"))]
         let home = rhema_config::Home::discover().ok();
         let secrets = home.as_ref().map(|home| home.secret_store());
         // The same one-way keyring import the TUI and headless runs
@@ -283,11 +597,16 @@ impl App {
             .map(|home| home.system_prompt())
             .and_then(|path| std::fs::read_to_string(path).ok());
         let base = options.session_dir.clone().or_else(|| base_dir().ok());
+        let mcp = McpState::local(home.as_ref(), document);
         Self {
             options,
             effective,
             secrets,
             subagent_jobs: config.subagent_jobs,
+            skills_disabled: config.skills_disabled,
+            mcp: Mutex::new(mcp),
+            home,
+            notices: AtomicBool::new(false),
             base_system,
             base,
             sessions: Mutex::new(HashMap::new()),
@@ -392,6 +711,35 @@ impl App {
         rhema_submissions::Kinds::new().with(Arc::new(rhema_submissions::turn::Turn))
     }
 
+    /// The submission kinds one session can reconcile at load. Creating
+    /// the runtime here starts its job subscription before recovery, so
+    /// a finished record can re-enter the same feed as a live finish.
+    pub(crate) fn kinds_for(
+        &self,
+        id: &str,
+        workspace: &std::path::Path,
+    ) -> rhema_submissions::Kinds {
+        let mut kinds = self.kinds();
+        if let Some(base) = &self.base
+            && let Ok(parent) = rhema_session_store::SessionId::new(id)
+        {
+            let store: Arc<dyn rhema_session_store::SessionStore> =
+                Arc::new(rhema_session_store_file::FileStore::scoped(base, workspace));
+            kinds = kinds.with(Arc::new(rhema_subagents::SubagentKind::new(store, parent)));
+        }
+        let runtime = self.runtime_for(id);
+        if let Some(jobs) = runtime.jobs.as_deref()
+            && !jobs.is_remote()
+        {
+            kinds = kinds.with(Arc::new(rhema_bash::jobs::kind::JobKind::at(
+                jobs.tag(),
+                std::path::PathBuf::from(rhema_bash::jobs::BACKEND),
+                workspace.to_path_buf(),
+            )));
+        }
+        kinds
+    }
+
     pub(crate) fn thinking(&self) -> ThinkingEffort {
         self.options
             .thinking
@@ -429,6 +777,7 @@ impl App {
         // restarts, so a resumed conversation keeps its sticky bucket.
         config.session_id = Some(session_id.to_owned());
         config.subagent_jobs = self.subagent_jobs;
+        config.disabled_skills = self.skills_disabled.clone();
         let runtime = self.runtime_for(session_id);
         // The session's shell kits, placed together: one placement
         // writes the one init file `BASH_ENV` names, so jobs and vision
@@ -505,14 +854,19 @@ impl App {
                 config.decision = decision_section;
             }
         }
+        let mcp = self.mcp.lock().unwrap_or_else(PoisonError::into_inner);
+        config.shell_env.extend(mcp.store.env.clone());
+        config.mcp = mcp.store.prompt.clone();
+        drop(mcp);
         // The environment probe and the user's preferences, the same
         // prompt sections the TUI stamps: what machine the model is
         // on, and who it is on the machine for.
         let harness = concat!("rhema ", env!("CARGO_PKG_VERSION"));
         let host = rhema_host_agent::host_environment(workspace, model, harness);
         config.environment = Some(host.report);
-        config.user_preferences = rhema_config::Home::discover()
-            .ok()
+        config.user_preferences = self
+            .home
+            .as_ref()
             .and_then(|home| std::fs::read_to_string(home.config.join("USER.md")).ok())
             .filter(|text| !text.trim().is_empty());
         // The subagent tool: cross-provider namespaces resolve through
@@ -523,7 +877,26 @@ impl App {
             self.secrets.clone(),
             self.options.llama_url.as_deref(),
         ));
-        let (mut config, _subagents) = rhema_subagents::wire(config);
+        let previous = runtime
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let (mut config, subagents) = match previous {
+            Some(previous) => rhema_subagents::wire::rewire(config, &previous),
+            None => rhema_subagents::wire(config),
+        };
+        if let Some(base) = &self.base
+            && let Ok(parent) = rhema_session_store::SessionId::new(session_id)
+        {
+            let store: Arc<dyn rhema_session_store::SessionStore> =
+                Arc::new(rhema_session_store_file::FileStore::scoped(base, workspace));
+            subagents.attach_store(store, parent);
+        }
+        *runtime
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(subagents);
         config.steering = match (config.steering.take(), runtime.jobs.as_ref()) {
             (Some(subagents), Some(jobs)) => {
                 Some(Arc::new(rhema_host_agent::SteeringChain::new(vec![
@@ -682,7 +1055,81 @@ impl App {
         format!("rhema-{millis:016x}-{n:03}")
     }
 
+    fn runtime(&self, session_id: &str) -> Option<Arc<SessionRuntime>> {
+        self.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_id)
+            .cloned()
+    }
+
+    pub(crate) fn has_runtime(&self, session_id: &str) -> bool {
+        self.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(session_id)
+    }
+
+    pub(crate) fn note_history_len(&self, session_id: &str, len: usize) {
+        if let Some(runtime) = self.runtime(session_id) {
+            runtime.history_len.store(len, Ordering::Release);
+        }
+    }
+
+    fn dispatch_lock(&self, session_id: &str) -> Option<Arc<Mutex<()>>> {
+        self.lock()
+            .get(session_id)
+            .map(|slot| Arc::clone(&slot.dispatch))
+    }
+
+    /// Runs command dispatch only if this prompt's cancel generation is live.
+    /// Cancel takes the same lock before flipping the flag, so the check and
+    /// dispatch have a definite order.
+    pub(crate) fn dispatch_if_active<T>(
+        &self,
+        session_id: &str,
+        cancelled: &watch::Receiver<bool>,
+        dispatch: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let lock = self.dispatch_lock(session_id)?;
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if *cancelled.borrow() {
+            None
+        } else {
+            Some(dispatch())
+        }
+    }
+
     /// Returns the one runtime for `session_id`, creating it on first use.
+    fn runtime_busy(&self, session_id: &str) -> bool {
+        let runtime = self
+            .runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_id)
+            .cloned();
+        let Some(runtime) = runtime else {
+            return false;
+        };
+        if runtime.jobs.as_deref().is_some_and(|jobs| {
+            jobs.entries()
+                .iter()
+                .any(|entry| entry.row.status.starts_with("running"))
+        }) {
+            return true;
+        }
+        if runtime
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|subagents| !subagents.status().is_empty())
+        {
+            return true;
+        }
+        runtime.has_undelivered()
+    }
+
     fn runtime_for(&self, session_id: &str) -> Arc<SessionRuntime> {
         let mut runtimes = self.runtimes.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(runtime) = runtimes.get(session_id) {
@@ -703,6 +1150,7 @@ impl App {
         let mut sessions = self.lock();
         let slot = sessions.get_mut(id)?;
         let agent = slot.agent.take()?;
+        self.note_history_len(id, agent.session().history.len());
         slot.last_used = std::time::Instant::now();
         Some((agent, slot.memory.clone()))
     }
@@ -713,35 +1161,70 @@ impl App {
     /// session that ran a turn was persisted at the turn's end, and
     /// `session/load` rebuilds the slot from disk. The map is a
     /// server's whole working set; without this, one long-lived
-    /// connection holds every session's agent forever.
+    /// connection holds every session's agent forever. The runtime stays
+    /// after its slot leaves: an independent producer can queue a finish
+    /// after the liveness check, and the retained feed must not lose it.
     pub(crate) fn evict_idle(&self) {
         let mut sessions = self.lock();
         while sessions.len() > MAX_SLOTS {
             let oldest = sessions
                 .iter()
-                .filter(|(_, slot)| slot.agent.is_some() && slot.cancel.is_none())
+                .filter(|(_, slot)| {
+                    slot.agent.is_some() && !slot.chain_active && slot.cancel.is_none()
+                })
+                .filter(|(id, _)| !self.runtime_busy(id))
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(id, _)| id.clone());
             let Some(oldest) = oldest else {
                 // Every slot is mid-turn; try again at the next install.
                 return;
             };
-            sessions.remove(&oldest);
-            self.runtimes
+            let runtime = self
+                .runtimes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .remove(&oldest);
+                .get(&oldest)
+                .cloned();
+            let needs_flush = runtime.as_ref().is_some_and(|runtime| runtime.needs_save());
+            if needs_flush {
+                let runtime = runtime.expect("the flush check found a runtime");
+                let result = {
+                    let slot = sessions
+                        .get_mut(&oldest)
+                        .expect("the eviction candidate exists");
+                    let accounting = (
+                        slot.meter.clone(),
+                        slot.transcript.clone(),
+                        slot.catalog_rows.clone(),
+                    );
+                    let facts = slot_facts(slot);
+                    let agent = slot.agent.as_mut().expect("eviction requires a home agent");
+                    self.write_session(
+                        &oldest,
+                        agent.session_mut(),
+                        Some(runtime),
+                        Some(accounting),
+                        Some(facts),
+                    )
+                };
+                if let Err(err) = result {
+                    // Keep the slot and its retained checkpoint. A later
+                    // install or monitor tick retries instead of dropping
+                    // the only copy of an undrained finish or submission.
+                    eprintln!(
+                        "rhema-acp: warning: session {oldest} was not saved before eviction: {err}"
+                    );
+                    return;
+                }
+            }
+            sessions.remove(&oldest);
         }
     }
 
     /// Routes a prompt for a session: the agent, when it is home, out
     /// for the prompt to run now; `Parked` when a turn is in flight,
     /// the prompt behind it, answered when its own turn ends. The
-    /// route and the take share the lock, so a turn that ends between
-    /// a check and this call is a route, never a lost prompt. An
-    /// unknown session is a plain error, the busy message today's
-    /// clients know.
-    #[allow(clippy::type_complexity)]
+    /// route, agent take, and cancel installation share one lock.
     pub(crate) fn route_prompt(
         &self,
         id: &str,
@@ -755,13 +1238,21 @@ impl App {
                 .data("unknown session, or a turn is already running for it"));
         };
         slot.last_used = std::time::Instant::now();
-        if let Some(agent) = slot.agent.take() {
+        if !slot.chain_active
+            && let Some(agent) = slot.agent.take()
+        {
+            self.note_history_len(id, agent.session().history.len());
+            slot.chain_active = true;
+            let (cancel, cancelled) = watch::channel(false);
+            slot.cancel = Some(cancel);
             return Ok(Route::Run(Box::new(RunRoute {
                 agent,
+                automatic: None,
                 memory: slot.memory.clone(),
                 responder,
                 prompt,
                 images,
+                cancelled,
             })));
         }
         if slot.queued.len() >= MAX_QUEUED {
@@ -771,25 +1262,30 @@ impl App {
         }
         slot.queued.push_back(QueuedPrompt {
             prompt,
+            automatic: None,
             images,
             responder,
         });
         Ok(Route::Parked)
     }
 
-    /// The next parked prompt, oldest first; `None` between turns with
-    /// nothing waiting.
-    pub(crate) fn pop_queued(&self, id: &str) -> Option<QueuedPrompt> {
-        self.lock()
-            .get_mut(id)
-            .and_then(|slot| slot.queued.pop_front())
-    }
-
-    /// Installs a cancel sender for the turn about to run.
-    pub(crate) fn set_cancel(&self, id: &str, cancel: Option<watch::Sender<bool>>) {
-        if let Some(slot) = self.lock().get_mut(id) {
-            slot.cancel = cancel;
+    /// Pops the next parked prompt, or marks the chain idle when the
+    /// queue is empty. Routing takes the same lock, so no prompt can slip
+    /// between an empty check and the idle marker.
+    pub(crate) fn next_in_chain(&self, id: &str) -> Option<ChainNext> {
+        let mut sessions = self.lock();
+        let slot = sessions.get_mut(id)?;
+        if let Some(queued) = slot.queued.pop_front() {
+            // The old turn's sender may already be cancelled. Install
+            // this prompt's receiver before it leaves the queue so a
+            // cancel in the between-turn gap cannot be lost.
+            let (cancel, cancelled) = watch::channel(false);
+            slot.cancel = Some(cancel);
+            return Some(ChainNext::Prompt(Box::new(queued), cancelled));
         }
+        slot.chain_active = false;
+        slot.cancel = None;
+        Some(ChainNext::Idle)
     }
 
     /// Parks the done flag of the commit-hook save that just
@@ -821,23 +1317,56 @@ impl App {
         }
     }
 
-    /// Fires the cancel flag of the session's running turn, and
-    /// answers every prompt parked behind it: a client's stop is a
-    /// stop, not a stop-then-run-the-rest. No turn, no flag to fire —
-    /// an empty queue makes the whole call silent — and cancellation
+    /// Blocking twin used only by unwind cleanup. The write itself is
+    /// already on a blocking task; waiting here keeps its older clone
+    /// from landing after the next turn's save. A dropped sender means
+    /// the write task ended without another value to wait for.
+    fn wait_inflight_save_blocking(&self, id: &str) {
+        let done = self
+            .lock()
+            .get_mut(id)
+            .and_then(|slot| slot.inflight_save.take());
+        let Some(mut done) = done else {
+            return;
+        };
+        loop {
+            if *done.borrow_and_update() || done.has_changed().is_err() {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Fires the cancel flag of the session's running turn, answers
+    /// every prompt parked behind it, and retires pending feed-backed
+    /// automatic notifications. Display cards remain for replay. A
+    /// client's stop is a stop, not a stop-then-run-the-rest; cancellation
     /// is idempotent by protocol.
     pub(crate) fn cancel(&self, id: &str) {
-        if let Some(slot) = self.lock().get(id)
-            && let Some(cancel) = &slot.cancel
-        {
-            let _ = cancel.send(true);
-        }
+        let runtime = self.runtime(id);
+        let dispatch = self.dispatch_lock(id);
+        let _dispatch = dispatch
+            .as_ref()
+            .map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
         let parked: Vec<QueuedPrompt> = {
             let mut sessions = self.lock();
             let Some(slot) = sessions.get_mut(id) else {
+                if let Some(runtime) = runtime.as_ref() {
+                    runtime.drain_notifications();
+                }
                 return;
             };
-            slot.queued.drain(..).collect()
+            // Signalling and draining are one transition. Otherwise a
+            // dequeue can install the next receiver between them and
+            // escape both the old turn's signal and the queue drain.
+            if let Some(cancel) = &slot.cancel {
+                let _ = cancel.send(true);
+            }
+            let parked = slot.queued.drain(..).collect();
+            if let Some(runtime) = runtime.as_ref() {
+                runtime.drain_notifications();
+            }
+            parked
         };
         for queued in parked {
             if let Some(responder) = queued.responder {
@@ -846,12 +1375,38 @@ impl App {
         }
     }
 
-    /// Puts the agent back after a turn and clears the cancel sender.
+    /// Puts the agent back after one turn. The chain marker and cancel
+    /// sender stay until the prompt chain itself ends.
     pub(crate) fn put_agent(&self, id: &str, agent: HostAgent) {
-        if let Some(slot) = self.lock().get_mut(id) {
+        let history_len = agent.session().history.len();
+        let mut sessions = self.lock();
+        if let Some(slot) = sessions.get_mut(id) {
             slot.agent = Some(agent);
-            slot.cancel = None;
+            self.note_history_len(id, history_len);
         }
+    }
+
+    fn end_chain(&self, id: &str) {
+        let parked = {
+            let mut sessions = self.lock();
+            let Some(slot) = sessions.get_mut(id) else {
+                return;
+            };
+            slot.chain_active = false;
+            slot.cancel = None;
+            // This cleanup runs only when a chain unwinds. Its parked
+            // prompts have no task left to run them, so cancel them
+            // instead of letting a later chain execute them out of order.
+            slot.queued.drain(..).collect::<Vec<_>>()
+        };
+        for queued in parked {
+            if let Some(responder) = queued.responder {
+                let _ = responder.respond(prompt_response(StopReason::Cancelled, self, id));
+            }
+        }
+        // A finish polled just after the turn's final save must not
+        // wait for another prompt to become durable.
+        self.flush_automatic(id);
     }
 
     /// Swaps the session's model, and, when the choice names another
@@ -894,16 +1449,23 @@ impl App {
                 None => slot.provider.clone(),
             };
             let kind = kind.unwrap_or(slot.kind);
-            let session = slot
-                .agent
-                .as_ref()
-                .ok_or_else(|| {
-                    Error::invalid_request()
-                        .data("unknown session, or a turn is already running for it")
-                })?
-                .session()
-                .clone();
-            let agent = HostAgent::from_session(
+            let previous_agent = slot.agent.as_ref().ok_or_else(|| {
+                Error::invalid_request()
+                    .data("unknown session, or a turn is already running for it")
+            })?;
+            let mut session = previous_agent.session().clone();
+            stamp_accounting(
+                &mut session,
+                &slot.meter,
+                previous_agent.transcript_mirror().as_ref(),
+                self.runtimes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(id)
+                    .map(Arc::as_ref),
+                &slot.catalog_rows,
+            );
+            let mut agent = HostAgent::from_session(
                 self.agent_config(
                     provider.clone(),
                     slot.thinking,
@@ -920,13 +1482,17 @@ impl App {
             slot.model = model.clone();
             // Stamp from the slot already in hand: `stamp_driver_state`
             // locks again, and this block holds the lock.
-            let mut agent = agent;
-            agent.session_mut().driver_state = serde_json::json!({
+            let saved_accounting = rhema_runtime_kit::accounting::from_session(agent.session());
+            rhema_runtime_kit::accounting::restore(&mut agent, saved_accounting.as_ref());
+            let facts = serde_json::json!({
                 "cwd": slot.workspace.to_string_lossy(),
                 "title": slot.title,
                 "kind": slot.kind,
                 "model": slot.model,
             });
+            agent.session_mut().driver_state =
+                merge_driver_state(&agent.session().driver_state, facts);
+            slot.transcript = agent.transcript_mirror();
             slot.agent = Some(agent);
             let rows = slot.catalog_rows.clone();
             let (context_size, pricing) = Self::card_facts(&rows, kind, &model);
@@ -960,22 +1526,29 @@ impl App {
                 Error::invalid_request()
                     .data("unknown session, or a turn is already running for it")
             })?;
-            let session = slot
-                .agent
-                .as_ref()
-                .ok_or_else(|| {
-                    Error::invalid_request()
-                        .data("unknown session, or a turn is already running for it")
-                })?
-                .session()
-                .clone();
+            let previous_agent = slot.agent.as_ref().ok_or_else(|| {
+                Error::invalid_request()
+                    .data("unknown session, or a turn is already running for it")
+            })?;
+            let mut session = previous_agent.session().clone();
+            stamp_accounting(
+                &mut session,
+                &slot.meter,
+                previous_agent.transcript_mirror().as_ref(),
+                self.runtimes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(id)
+                    .map(Arc::as_ref),
+                &slot.catalog_rows,
+            );
             // The model's card is the authority on what it speaks: a
             // level outside its list moves to the nearest one it does
             // (`medium` -> `high` on a low/high/max model), so the slot,
             // the echoed answer, and the request all read one level.
             let levels = Self::reasoning_levels(&slot.catalog_rows, slot.kind, &slot.model);
             let effort = effort.nearest(&levels);
-            let agent = HostAgent::from_session(
+            let mut agent = HostAgent::from_session(
                 self.agent_config(
                     slot.provider.clone(),
                     effort,
@@ -987,7 +1560,10 @@ impl App {
                 session,
             )
             .map_err(|err| Error::internal_error().data(err.to_string()))?;
+            let saved_accounting = rhema_runtime_kit::accounting::from_session(agent.session());
+            rhema_runtime_kit::accounting::restore(&mut agent, saved_accounting.as_ref());
             slot.thinking = effort;
+            slot.transcript = agent.transcript_mirror();
             slot.agent = Some(agent);
             (
                 slot.kind,
@@ -1165,6 +1741,291 @@ impl App {
         let _ = cx.send_notification(SessionNotification::new(SessionId::new(id), update));
     }
 
+    /// Recovered work re-enters the live feeds after a load. Done work
+    /// becomes an automatic prompt; interrupted and failed subagents are
+    /// cards only, matching the TUI's decision not to steer with them.
+    pub(crate) fn announce_changes(
+        &self,
+        id: &str,
+        workspace: &std::path::Path,
+        session: &Session,
+        changes: &[rhema_submissions::Change],
+    ) {
+        let Some(runtime) = self.runtime(id) else {
+            return;
+        };
+        let Ok(snapshot) = rhema_submissions::snapshot(session) else {
+            return;
+        };
+        let logged = stored_automatic_cards(session).unwrap_or_default();
+        let already_logged = |kind: &str, source_id: &str, text: &str| {
+            logged.iter().any(|card| {
+                card.kind == kind
+                    && match card.id.as_deref() {
+                        Some(logged_id) => logged_id == source_id,
+                        None => card.text == text,
+                    }
+            })
+        };
+        let subagents = runtime
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for change in changes {
+            let rhema_submissions::Change::Recovered { id, kind, to } = change else {
+                continue;
+            };
+            let Some(record) = snapshot.get(id) else {
+                continue;
+            };
+            match kind.as_str() {
+                "job" if *to == rhema_submissions::Status::Done => {
+                    let Ok(payload) = serde_json::from_value::<rhema_bash::jobs::kind::Payload>(
+                        record.payload.clone(),
+                    ) else {
+                        continue;
+                    };
+                    let rows = rhema_bash::jobs::rows_for(
+                        std::path::Path::new(rhema_bash::jobs::BACKEND),
+                        workspace,
+                        &payload.tag,
+                    )
+                    .unwrap_or_default();
+                    let row = rows.iter().find(|row| row.id == payload.id);
+                    let command = row.map_or(payload.command.clone(), |row| row.command.clone());
+                    let exit_code = row.and_then(|row| row.exit_code);
+                    let line =
+                        rhema_runtime_kit::jobs::announcement(&payload.id, &command, exit_code);
+                    let notice = AutomaticNotice {
+                        kind: AutomaticKind::Job,
+                        text: line.clone(),
+                    };
+                    if already_logged("job", &payload.id, &line) {
+                        runtime.queue_notification(PendingCard {
+                            notice,
+                            id: Some(payload.id),
+                        });
+                    } else if let Some(jobs) = runtime.jobs.as_deref() {
+                        jobs.note_finished(rhema_runtime_kit::jobs::JobFinished {
+                            id: payload.id,
+                            line,
+                            command,
+                            exit_code,
+                        });
+                    } else {
+                        runtime
+                            .cards
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(PendingCard {
+                                notice: notice.clone(),
+                                id: Some(payload.id.clone()),
+                            });
+                        runtime.queue_notification(PendingCard {
+                            notice,
+                            id: Some(payload.id),
+                        });
+                    }
+                }
+                "subagent" => {
+                    let Ok(payload) =
+                        serde_json::from_value::<rhema_subagents::Payload>(record.payload.clone())
+                    else {
+                        continue;
+                    };
+                    let child = payload.child.to_string();
+                    let line = match to {
+                        rhema_submissions::Status::Done => {
+                            format!("Subagent {} ({child}) has finished.", payload.def)
+                        }
+                        rhema_submissions::Status::Failed => {
+                            format!(
+                                "subagent {} ({child}) failed; it is not started again",
+                                payload.def
+                            )
+                        }
+                        _ => format!(
+                            "subagent {} ({child}) is interrupted; it is not started, and a later request can resume it",
+                            payload.def
+                        ),
+                    };
+                    let notice = AutomaticNotice {
+                        kind: AutomaticKind::Subagent,
+                        text: line.clone(),
+                    };
+                    let done = *to == rhema_submissions::Status::Done;
+                    if already_logged("subagent", &child, &line) {
+                        if done {
+                            runtime.queue_notification(PendingCard {
+                                notice,
+                                id: Some(child),
+                            });
+                        }
+                    } else if done && let Some(handle) = subagents.as_ref() {
+                        handle.note_finished(rhema_subagents::JobFinished {
+                            id: child,
+                            name: payload.def,
+                            line,
+                        });
+                    } else {
+                        runtime
+                            .cards
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(PendingCard {
+                                notice: notice.clone(),
+                                id: Some(child.clone()),
+                            });
+                        if done {
+                            runtime.queue_notification(PendingCard {
+                                notice,
+                                id: Some(child),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn set_notices(&self, enabled: bool) {
+        self.notices.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn notices(&self) -> bool {
+        self.notices.load(Ordering::Relaxed)
+    }
+
+    /// Claims the one monitor task a session runtime may have.
+    pub(crate) fn claim_monitor(&self, id: &str) -> bool {
+        self.runtime_for(id)
+            .monitor_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Drains finish cards and, only while the session is idle, the
+    /// notification lines that become one automatic prompt. Subagents
+    /// stay ahead of jobs, as they are in the TUI's steering chain.
+    pub(crate) fn poll_automatic(&self, id: &str) -> Option<AutomaticPoll> {
+        let runtime = self.runtime(id)?;
+        // Eviction, deletion, client routing, and this drain all use the
+        // session lock. In particular, do not consume a feed and only
+        // afterwards discover that the slot was evicted or that another
+        // prompt took the idle route.
+        let mut sessions = self.lock();
+        let slot = sessions.get_mut(id)?;
+        let promptable =
+            slot.agent.is_some() && !slot.chain_active && slot.queued.len() < MAX_QUEUED;
+        let after = slot.agent.as_ref().map_or_else(
+            || runtime.history_len.load(Ordering::Acquire),
+            |agent| agent.session().history.len(),
+        );
+        runtime.history_len.store(after, Ordering::Release);
+        let subagents = runtime
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut cards: Vec<AutomaticCard> =
+            std::mem::take(&mut *runtime.cards.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_iter()
+                .map(|card| card.at(after))
+                .collect();
+        let mut lines = Vec::new();
+        if let Some(handle) = subagents.as_ref() {
+            cards.extend(
+                handle
+                    .take_finished()
+                    .into_iter()
+                    .map(|finished| AutomaticCard {
+                        notice: AutomaticNotice {
+                            kind: AutomaticKind::Subagent,
+                            text: finished.line,
+                        },
+                        id: Some(finished.id),
+                        after,
+                    }),
+            );
+            if promptable {
+                lines.extend(
+                    handle
+                        .take_notifications()
+                        .into_iter()
+                        .map(|text| AutomaticNotice {
+                            kind: AutomaticKind::Subagent,
+                            text,
+                        }),
+                );
+            }
+        }
+        if let Some(handle) = runtime.jobs.as_deref() {
+            cards.extend(
+                handle
+                    .take_finished()
+                    .into_iter()
+                    .map(|finished| AutomaticCard {
+                        notice: AutomaticNotice {
+                            kind: AutomaticKind::Job,
+                            text: finished.line,
+                        },
+                        id: Some(finished.id),
+                        after,
+                    }),
+            );
+            if promptable {
+                lines.extend(
+                    handle
+                        .take_notifications()
+                        .into_iter()
+                        .map(|text| AutomaticNotice {
+                            kind: AutomaticKind::Job,
+                            text,
+                        }),
+                );
+            }
+        }
+        if promptable {
+            let pending = std::mem::take(
+                &mut *runtime
+                    .pending_notifications
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            lines.extend(pending.into_iter().map(|card| card.notice));
+        }
+        runtime
+            .unsaved_cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(cards.iter().cloned());
+        let route = (!lines.is_empty()).then(|| {
+            let automatic = AutomaticPrompt { notices: lines };
+            let prompt = automatic.text();
+            let agent = slot
+                .agent
+                .take()
+                .expect("promptable automatic work has a home agent");
+            slot.chain_active = true;
+            slot.last_used = std::time::Instant::now();
+            let (cancel, cancelled) = watch::channel(false);
+            slot.cancel = Some(cancel);
+            Route::Run(Box::new(RunRoute {
+                agent,
+                automatic: Some(automatic),
+                memory: slot.memory.clone(),
+                responder: None,
+                prompt,
+                images: Vec::new(),
+                cancelled,
+            }))
+        });
+        let cards = cards.into_iter().map(|card| card.notice).collect();
+        Some(AutomaticPoll { cards, route })
+    }
+
     /// Volunteers the slot's listing facts into the session's
     /// driver-owned state: the workspace root, the title, the model
     /// and kind the session runs on. The store's listing reads the
@@ -1179,14 +2040,9 @@ impl App {
             let Some(slot) = sessions.get(id) else {
                 return;
             };
-            serde_json::json!({
-                "cwd": slot.workspace.to_string_lossy(),
-                "title": slot.title,
-                "kind": slot.kind,
-                "model": slot.model,
-            })
+            slot_facts(slot)
         };
-        session.driver_state = facts;
+        session.driver_state = merge_driver_state(&session.driver_state, facts);
     }
 
     /// The session's cumulative meter, for the turn about to run.
@@ -1197,7 +2053,7 @@ impl App {
     /// Persists a session after a completed turn. Best effort: a failed
     /// write warns on stderr and the turn still succeeds; stdout stays
     /// reserved for protocol traffic.
-    pub(crate) fn persist(&self, id: &str, session: &Session) {
+    pub(crate) fn persist(&self, id: &str, session: &mut Session) {
         // A turn that succeeded must still write once more: the sink's
         // meter records cost on StepEnd, and the engine's last commit
         // fires before that event, so the final totals reach disk only
@@ -1252,12 +2108,18 @@ impl App {
     /// forgets everything. `Ok(false)` is a session the store never
     /// had, still a successful delete (idempotent by protocol).
     pub(crate) fn delete_session(&self, id: &str) -> Result<bool, Error> {
-        let slot = self.lock().remove(id);
-        if let Some(slot) = &slot
-            && slot.agent.is_none()
         {
-            return Err(Error::invalid_request().data("a turn is already running for this session"));
+            let sessions = self.lock();
+            if sessions
+                .get(id)
+                .is_some_and(|slot| slot.agent.is_none() || slot.chain_active)
+            {
+                return Err(
+                    Error::invalid_request().data("a turn is already running for this session")
+                );
+            }
         }
+        self.lock().remove(id);
         self.runtimes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1277,14 +2139,163 @@ impl App {
     ///
     /// The prompt path uses this before the turn runs: a submission
     /// transition that did not become durable must not start work.
-    pub(crate) fn save(&self, id: &str, session: &Session) -> Result<(), String> {
+    pub(crate) fn save(&self, id: &str, session: &mut Session) -> Result<(), String> {
+        let runtime = self
+            .runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned();
+        let (accounting, facts) = {
+            let sessions = self.lock();
+            sessions.get(id).map_or((None, None), |slot| {
+                (
+                    Some((
+                        slot.meter.clone(),
+                        slot.transcript.clone(),
+                        slot.catalog_rows.clone(),
+                    )),
+                    Some(slot_facts(slot)),
+                )
+            })
+        };
+        self.write_session(id, session, runtime, accounting, facts)
+    }
+
+    /// The save common to turn checkpoints and the idle card flush.
+    /// The caller supplies the slot facts so this never re-locks the
+    /// session map; the idle flush holds that lock across its write.
+    fn write_session(
+        &self,
+        id: &str,
+        session: &mut Session,
+        runtime: Option<Arc<SessionRuntime>>,
+        accounting: Option<AccountingMirror>,
+        facts: Option<serde_json::Value>,
+    ) -> Result<(), String> {
+        // A commit hook saves a clone while the final save writes the live
+        // session. Serializing them keeps an older clone from landing last.
+        let _write_guard = runtime.as_ref().map(|runtime| {
+            runtime
+                .write_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
+        if let Some(runtime) = &runtime {
+            // A clone save can finish after a newer live checkpoint.
+            // Never let that older write move the drain position back.
+            runtime
+                .history_len
+                .fetch_max(session.history.len(), Ordering::AcqRel);
+            let retained = runtime
+                .checkpoint
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if retained.is_object() {
+                rhema_submissions::merge_checkpoint(session, &retained)
+                    .map_err(|err| err.to_string())?;
+                super::wire::merge_automatic_card_checkpoint(session, &retained);
+            }
+            let subagents = runtime
+                .subagents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            rhema_runtime_kit::monitor::drain_submissions(
+                session,
+                runtime.jobs.as_deref(),
+                subagents.as_ref(),
+            );
+            let cards = std::mem::take(
+                &mut *runtime
+                    .unsaved_cards
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            super::wire::record_automatic_cards(session, cards);
+        }
+        if let Some(facts) = facts {
+            session.driver_state = merge_driver_state(&session.driver_state, facts);
+        }
+        if let Some((meter, transcript, rows)) = accounting {
+            stamp_accounting(
+                session,
+                &meter,
+                transcript.as_ref(),
+                runtime.as_deref(),
+                &rows,
+            );
+        }
         let Some(base) = &self.base else {
             return Ok(());
         };
-        let id = rhema_session_store::SessionId::new(id).map_err(|err| err.to_string())?;
-        rhema_session_store_file::FileStore::new(base)
-            .save(&id, session)
-            .map_err(|err| err.to_string())
+        let store_id = rhema_session_store::SessionId::new(id).map_err(|err| err.to_string())?;
+        if let Some(runtime) = &runtime {
+            *runtime
+                .checkpoint
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = session.driver_state.clone();
+            runtime.checkpoint_dirty.store(true, Ordering::Release);
+        }
+        let result = rhema_session_store_file::FileStore::new(base)
+            .save(&store_id, session)
+            .map_err(|err| err.to_string());
+        if result.is_ok()
+            && let Some(runtime) = &runtime
+        {
+            runtime.checkpoint_dirty.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    /// Persists finish cards an idle monitor has already delivered.
+    /// While a turn is checked out its own commit and final saves do
+    /// this work; `end_chain` calls here for a finish that landed just
+    /// after the final save. The session lock stays held across the
+    /// write so a new prompt cannot take the agent halfway through it.
+    pub(crate) fn flush_automatic(&self, id: &str) {
+        let runtime = self
+            .runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned();
+        let Some(runtime) = runtime else {
+            return;
+        };
+        if runtime
+            .unsaved_cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+            && !runtime.checkpoint_dirty.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let mut sessions = self.lock();
+        let Some(slot) = sessions.get_mut(id) else {
+            return;
+        };
+        if slot.chain_active || slot.agent.is_none() {
+            return;
+        }
+        let accounting = (
+            slot.meter.clone(),
+            slot.transcript.clone(),
+            slot.catalog_rows.clone(),
+        );
+        let facts = slot_facts(slot);
+        let agent = slot.agent.as_mut().expect("the idle agent is home");
+        if let Err(err) = self.write_session(
+            id,
+            agent.session_mut(),
+            Some(runtime),
+            Some(accounting),
+            Some(facts),
+        ) {
+            eprintln!("rhema-acp: warning: session {id} cards were not saved: {err}");
+        }
     }
 }
 
@@ -1400,6 +2411,88 @@ pub(crate) fn subagent_providers(
 mod wiring_tests {
     use super::*;
 
+    fn test_slot(app: &App, id: &str, workspace: std::path::PathBuf, home: bool) -> SessionSlot {
+        let provider: Arc<dyn ModelProvider> =
+            Arc::new(rhema_core::MockProvider::new(std::iter::empty()));
+        let config = app.agent_config(
+            provider.clone(),
+            ThinkingEffort::Default,
+            Vec::new(),
+            "test-model",
+            &workspace,
+            id,
+        );
+        let agent = HostAgent::new(config).expect("the host agent");
+        SessionSlot {
+            transcript: agent.transcript_mirror(),
+            meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(
+                agent.session(),
+            ))),
+            chain_active: !home,
+            kind: "mock",
+            provider,
+            agent: home.then_some(agent),
+            model: "test-model".to_owned(),
+            workspace,
+            catalog_rows: Vec::new(),
+            thinking: ThinkingEffort::Default,
+            context_size: None,
+            pricing: None,
+            title: None,
+            titled: false,
+            cancel: None,
+            dispatch: Arc::new(Mutex::new(())),
+            inflight_save: None,
+            queued: std::collections::VecDeque::new(),
+            last_used: std::time::Instant::now(),
+            memory: Arc::new(Mutex::new(AlwaysMemory::default())),
+        }
+    }
+
+    fn test_runtime(jobs: Option<Arc<JobsHandle>>) -> SessionRuntime {
+        SessionRuntime {
+            jobs,
+            subagents: Mutex::new(None),
+            cards: Mutex::new(Vec::new()),
+            unsaved_cards: Mutex::new(Vec::new()),
+            pending_notifications: Mutex::new(Vec::new()),
+            history_len: std::sync::atomic::AtomicUsize::new(0),
+            write_lock: Mutex::new(()),
+            checkpoint: Mutex::new(serde_json::Value::Null),
+            checkpoint_dirty: AtomicBool::new(false),
+            monitor_running: AtomicBool::new(false),
+            jobs_wiring: None,
+            vision_wiring: None,
+        }
+    }
+
+    fn mock_app() -> App {
+        App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        })
+    }
+
+    #[test]
+    fn driver_state_stamps_preserve_submissions_and_environment() {
+        let current = serde_json::json!({
+            "cwd": "/old",
+            "submissions": [{ "id": "turn-1", "status": "Running" }],
+            "environment": "host report",
+            "transcript": { "sections": ["compaction"] }
+        });
+        let merged = merge_driver_state(
+            &current,
+            serde_json::json!({ "cwd": "/new", "title": "A session", "model": "m" }),
+        );
+        assert_eq!(merged["cwd"], "/new");
+        assert_eq!(merged["title"], "A session");
+        assert_eq!(merged["submissions"], current["submissions"]);
+        assert_eq!(merged["environment"], "host report");
+        assert_eq!(merged["transcript"], current["transcript"]);
+    }
+
     /// A session's agent config carries the wiring rhema code's TUI
     /// assembles: the jobs kit, the vision kit, the environment probe,
     /// and the subagent tool with its namespace resolver. The store
@@ -1409,6 +2502,8 @@ mod wiring_tests {
     #[test]
     fn the_agent_config_wires_the_session_kits() {
         let mut settings = rhema_config::Settings::default();
+        settings.skills_disabled.insert("commit".to_owned());
+        settings.subagent_jobs = Some(3);
         settings.set_for_profile(None, |profile| {
             profile.websearch.insert(
                 "brave-main".into(),
@@ -1447,6 +2542,12 @@ mod wiring_tests {
             &workspace,
             "session-wiring-test",
         );
+        assert_eq!(
+            config.disabled_skills,
+            std::collections::BTreeSet::from(["commit".to_owned()]),
+            "the persisted skill switches do not reach the agent"
+        );
+        assert_eq!(config.subagent_jobs, Some(3));
         assert!(config.jobs.is_some(), "the jobs kit is not wired");
         assert!(config.vision.is_some(), "the vision kit is not wired");
         assert!(config.websearch.is_some(), "the search kit is not wired");
@@ -1493,6 +2594,69 @@ mod wiring_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_config_wires_mcp_even_without_placed_kits() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::serve::mcp::test_support::home(dir.path());
+        let config_path = home.config.join("mcp/config.json");
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config_path,
+            r#"{"servers":{"jira":{"description":"Jira","command":["fake"]}}}"#,
+        )
+        .unwrap();
+        let mut settings = rhema_config::Settings::default();
+        settings.disabled_mcp_servers.insert("jira".to_owned());
+        let app = crate::serve::mcp::test_support::app(&home, settings);
+        let id = "acp-mcp-without-kits";
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: None,
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(Vec::new()),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+
+        let config = app.agent_config(
+            Arc::new(rhema_core::MockProvider::new(std::iter::empty())),
+            ThinkingEffort::Default,
+            Vec::new(),
+            "test-model",
+            dir.path(),
+            id,
+        );
+        assert!(!config.shell_env.contains_key("BASH_ENV"));
+        assert_eq!(
+            config.shell_env.get("MCP_CONFIG").map(String::as_str),
+            config_path.to_str()
+        );
+        assert_eq!(
+            config.shell_env.get("MCP_DISABLED").map(String::as_str),
+            Some("jira")
+        );
+        assert_eq!(
+            config.shell_env.get("MCP_MEDIA_DIR").map(String::as_str),
+            home.cache.join("mcp/media").to_str()
+        );
+        let prompt = config.mcp.expect("the store prompt reaches the agent");
+        assert!(prompt.contains("fake MCP prompt"), "{prompt}");
+        assert!(prompt.contains("disabled=jira"), "{prompt}");
+    }
+
     #[test]
     fn a_session_runtime_steers_job_finishes() {
         let app = App::new(AcpOptions {
@@ -1514,10 +2678,23 @@ mod wiring_tests {
                 "acp-job-steering".to_owned(),
                 Arc::new(SessionRuntime {
                     jobs: Some(Arc::new(jobs)),
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(Vec::new()),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
                     jobs_wiring: None,
                     vision_wiring: None,
                 }),
             );
+        assert!(
+            app.runtime_busy("acp-job-steering"),
+            "an undelivered finish pins the runtime against eviction"
+        );
         let config = app.agent_config(
             Arc::new(rhema_core::MockProvider::new(std::iter::empty())),
             ThinkingEffort::Default,
@@ -1529,6 +2706,766 @@ mod wiring_tests {
         let steering = config.steering.expect("the job steering chain");
         assert_eq!(steering.drain(), vec![line]);
         assert!(steering.drain().is_empty());
+        assert!(
+            app.runtime_busy("acp-job-steering"),
+            "steering does not retire the finish card"
+        );
+
+        app.lock().insert(
+            "acp-job-steering".to_owned(),
+            test_slot(&app, "acp-job-steering", std::env::temp_dir(), true),
+        );
+        let poll = app.poll_automatic("acp-job-steering").unwrap();
+        assert_eq!(poll.cards.len(), 1);
+        assert!(poll.route.is_none());
+        assert!(!app.runtime_busy("acp-job-steering"));
+        let runtime = app
+            .runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get("acp-job-steering")
+            .cloned()
+            .unwrap();
+        assert!(
+            runtime.needs_save(),
+            "the delivered card still needs its durable write"
+        );
+    }
+
+    #[test]
+    fn a_save_drains_job_records_and_cards_without_replacing_driver_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(AcpOptions {
+            session_dir: Some(dir.path().to_path_buf()),
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-job-save";
+        let line = "Background job abc (\"cargo test\") has finished (exit 0).".to_owned();
+        let jobs = Arc::new(JobsHandle::stub(Vec::new()));
+        jobs.note_started(rhema_runtime_kit::jobs::JobStarted {
+            id: "abc".to_owned(),
+            command: "cargo test".to_owned(),
+        });
+        jobs.note_finished(rhema_runtime_kit::jobs::JobFinished {
+            id: "abc".to_owned(),
+            command: "cargo test".to_owned(),
+            exit_code: Some(0),
+            line: line.clone(),
+        });
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: Some(jobs.clone()),
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(Vec::new()),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+
+        // A checked-out agent: the finish card is visible, but its
+        // steering line stays for the host agent's own steering chain.
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, dir.path().to_path_buf(), false),
+        );
+        let poll = app.poll_automatic(id).expect("the session runtime");
+        assert_eq!(poll.cards.len(), 1);
+        assert!(poll.route.is_none());
+        assert_eq!(jobs.take_notifications(), vec![line.clone()]);
+
+        let store_id = rhema_session_store::SessionId::new(id).unwrap();
+        let mut session = rhema_core::Session {
+            driver_state: serde_json::json!({"environment": "keep me"}),
+            ..rhema_core::Session::default()
+        };
+        app.save(id, &mut session).expect("the session saves");
+        let saved = rhema_session_store_file::FileStore::new(dir.path())
+            .load(&store_id)
+            .unwrap()
+            .expect("the saved session");
+        assert_eq!(saved.driver_state["environment"], "keep me");
+        assert_eq!(saved.driver_state["automatic_cards"][0]["text"], line);
+        let ledger = rhema_submissions::snapshot(&saved).expect("the job ledger");
+        assert_eq!(ledger.len(), 1);
+        let record = ledger.iter().next().unwrap();
+        assert_eq!(record.kind.as_str(), "job");
+        assert_eq!(record.status, rhema_submissions::Status::Done);
+    }
+
+    #[test]
+    fn an_idle_card_flush_saves_without_waiting_for_another_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let session_dir = dir.path().join("sessions");
+        let app = App::new(AcpOptions {
+            session_dir: Some(session_dir.clone()),
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-idle-card-flush";
+        let provider: Arc<dyn rhema_core::ModelProvider> =
+            Arc::new(rhema_core::MockProvider::new(std::iter::empty()));
+        let config = app.agent_config(
+            provider.clone(),
+            ThinkingEffort::Default,
+            Vec::new(),
+            "test-model",
+            &workspace,
+            id,
+        );
+        let mut agent = HostAgent::new(config).expect("the host agent");
+        agent.session_mut().driver_state = serde_json::json!({"environment": "keep me"});
+        let slot = SessionSlot {
+            transcript: agent.transcript_mirror(),
+            meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(
+                agent.session(),
+            ))),
+            chain_active: false,
+            kind: "mock",
+            provider,
+            agent: Some(agent),
+            model: "test-model".to_owned(),
+            workspace,
+            catalog_rows: Vec::new(),
+            thinking: ThinkingEffort::Default,
+            context_size: None,
+            pricing: None,
+            title: None,
+            titled: false,
+            cancel: None,
+            dispatch: Arc::new(Mutex::new(())),
+            inflight_save: None,
+            queued: std::collections::VecDeque::new(),
+            last_used: std::time::Instant::now(),
+            memory: Arc::new(Mutex::new(AlwaysMemory::default())),
+        };
+        app.lock().insert(id.to_owned(), slot);
+        let line = "Subagent child-1 has finished.".to_owned();
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: None,
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(vec![AutomaticCard {
+                        notice: AutomaticNotice {
+                            kind: rhema_runtime_kit::monitor::AutomaticKind::Subagent,
+                            text: line.clone(),
+                        },
+                        id: Some("child-1".to_owned()),
+                        after: 0,
+                    }]),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+
+        app.flush_automatic(id);
+
+        let saved = rhema_session_store_file::FileStore::new(&session_dir)
+            .load(&rhema_session_store::SessionId::new(id).unwrap())
+            .unwrap()
+            .expect("the idle flush saved the session");
+        assert_eq!(saved.driver_state["environment"], "keep me");
+        assert_eq!(saved.driver_state["automatic_cards"][0]["text"], line);
+        let sessions = app.lock();
+        let slot = sessions.get(id).unwrap();
+        assert!(slot.agent.is_some(), "the flush leaves the agent home");
+        assert!(!slot.chain_active, "the flush leaves the session idle");
+    }
+
+    #[test]
+    fn automatic_poll_routes_before_a_client_prompt_can_take_the_slot() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-automatic-route";
+        let line = "Background job abc has finished (exit 0).".to_owned();
+        let jobs = JobsHandle::stub_with_finished(vec![rhema_runtime_kit::jobs::JobFinished {
+            id: "abc".to_owned(),
+            command: "cargo test".to_owned(),
+            exit_code: Some(0),
+            line: line.clone(),
+        }]);
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: Some(Arc::new(jobs)),
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(Vec::new()),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+
+        let poll = app.poll_automatic(id).expect("the live session");
+        assert_eq!(poll.cards.len(), 1);
+        let Some(Route::Run(run)) = poll.route else {
+            panic!("idle automatic work routes in the poll itself");
+        };
+        assert_eq!(run.prompt, line);
+        assert_eq!(
+            run.automatic.expect("the automatic annotation").notices[0].text,
+            line
+        );
+        assert!(
+            matches!(
+                app.route_prompt(id, "client".to_owned(), Vec::new(), None),
+                Ok(Route::Parked)
+            ),
+            "the client parks behind the already-routed automatic turn"
+        );
+        let sessions = app.lock();
+        let slot = sessions.get(id).unwrap();
+        assert!(slot.chain_active);
+        assert!(slot.agent.is_none());
+        assert!(slot.cancel.is_some());
+    }
+
+    #[test]
+    fn a_full_queue_keeps_automatic_lines_until_they_can_route() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-automatic-capacity";
+        let line = "Background job abc has finished (exit 0).".to_owned();
+        let jobs = Arc::new(JobsHandle::stub_with_finished(vec![
+            rhema_runtime_kit::jobs::JobFinished {
+                id: "abc".to_owned(),
+                command: "cargo test".to_owned(),
+                exit_code: Some(0),
+                line: line.clone(),
+            },
+        ]));
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: Some(jobs.clone()),
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(Vec::new()),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+        let mut slot = test_slot(&app, id, std::env::temp_dir(), true);
+        let agent = slot.agent.take();
+        slot.chain_active = true;
+        app.lock().insert(id.to_owned(), slot);
+        for index in 0..MAX_QUEUED {
+            assert!(matches!(
+                app.route_prompt(id, format!("client {index}"), Vec::new(), None),
+                Ok(Route::Parked)
+            ));
+        }
+
+        let poll = app.poll_automatic(id).expect("the live session");
+        assert_eq!(poll.cards.len(), 1, "the finish card is not stuck");
+        assert!(poll.route.is_none());
+        assert!(
+            jobs.has_undelivered(),
+            "the notification line remains pending at capacity"
+        );
+
+        {
+            let mut sessions = app.lock();
+            let slot = sessions.get_mut(id).unwrap();
+            slot.queued.clear();
+            slot.chain_active = false;
+            slot.agent = agent;
+        }
+        let poll = app.poll_automatic(id).expect("the live session");
+        let Some(Route::Run(run)) = poll.route else {
+            panic!("the retained line routes once the session is idle");
+        };
+        assert_eq!(run.prompt, line);
+    }
+
+    #[test]
+    fn a_removed_slot_is_never_drained() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-removed-slot";
+        let line = "Background job abc has finished (exit 0).".to_owned();
+        let jobs = Arc::new(JobsHandle::stub_with_finished(vec![
+            rhema_runtime_kit::jobs::JobFinished {
+                id: "abc".to_owned(),
+                command: "cargo test".to_owned(),
+                exit_code: Some(0),
+                line: line.clone(),
+            },
+        ]));
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Arc::new(SessionRuntime {
+                    jobs: Some(jobs.clone()),
+                    subagents: Mutex::new(None),
+                    cards: Mutex::new(Vec::new()),
+                    unsaved_cards: Mutex::new(Vec::new()),
+                    pending_notifications: Mutex::new(Vec::new()),
+                    history_len: std::sync::atomic::AtomicUsize::new(0),
+                    write_lock: Mutex::new(()),
+                    checkpoint: Mutex::new(serde_json::Value::Null),
+                    checkpoint_dirty: AtomicBool::new(false),
+                    monitor_running: AtomicBool::new(false),
+                    jobs_wiring: None,
+                    vision_wiring: None,
+                }),
+            );
+
+        assert!(app.poll_automatic(id).is_none());
+        assert_eq!(jobs.take_finished().len(), 1);
+        assert_eq!(jobs.take_notifications(), vec![line]);
+    }
+
+    #[test]
+    fn a_dequeued_prompt_gets_a_fresh_cancel_generation() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-cancel-generation";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let Ok(Route::Run(run)) = app.route_prompt(id, "first".to_owned(), Vec::new(), None) else {
+            panic!("the first prompt runs");
+        };
+        let RunRoute {
+            agent,
+            cancelled: first_cancelled,
+            ..
+        } = *run;
+        assert!(matches!(
+            app.route_prompt(id, "second".to_owned(), Vec::new(), None),
+            Ok(Route::Parked)
+        ));
+        app.put_agent(id, agent);
+
+        let Some(ChainNext::Prompt(queued, next_cancelled)) = app.next_in_chain(id) else {
+            panic!("the second prompt dequeues");
+        };
+        assert_eq!(queued.prompt, "second");
+        app.cancel(id);
+        assert!(
+            *next_cancelled.borrow(),
+            "cancel reaches the receiver installed at dequeue"
+        );
+        assert!(
+            !*first_cancelled.borrow(),
+            "the previous turn's sender is not reused"
+        );
+    }
+
+    #[test]
+    fn unwind_cleanup_waits_for_the_older_commit_write() {
+        let app = Arc::new(App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        }));
+        let id = "acp-unwind-save";
+        let mut slot = test_slot(&app, id, std::env::temp_dir(), true);
+        slot.chain_active = true;
+        app.lock().insert(id.to_owned(), slot);
+        let (done_tx, done_rx) = watch::channel(false);
+        app.set_inflight_save(id, Some(done_rx));
+        let written = Arc::new(AtomicBool::new(false));
+        let thread_written = written.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            thread_written.store(true, Ordering::Release);
+            done_tx.send(true).unwrap();
+        });
+
+        drop(ChainRestore {
+            app: app.clone(),
+            id: Arc::from(id),
+            armed: true,
+        });
+
+        assert!(
+            written.load(Ordering::Acquire),
+            "the slot reopens only after the older clone write lands"
+        );
+        assert!(!app.lock().get(id).unwrap().chain_active);
+    }
+
+    #[test]
+    fn a_cancelled_generation_never_dispatches_a_command() {
+        let app = mock_app();
+        let id = "acp-cancelled-command";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let (cancel, cancelled) = watch::channel(false);
+        assert_eq!(
+            app.dispatch_if_active(id, &cancelled, || "dispatch"),
+            Some("dispatch")
+        );
+
+        cancel.send(true).unwrap();
+        let called = AtomicBool::new(false);
+        let dispatched = app.dispatch_if_active(id, &cancelled, || {
+            called.store(true, Ordering::Release);
+            "must not run"
+        });
+        assert!(dispatched.is_none());
+        assert!(!called.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn cancel_drains_job_subagent_and_recovered_notifications() {
+        let app = mock_app();
+        let id = "acp-cancel-feeds";
+        let job_line = "Background job abc has finished (exit 0).".to_owned();
+        let jobs = Arc::new(JobsHandle::stub_with_finished(vec![
+            rhema_runtime_kit::jobs::JobFinished {
+                id: "abc".to_owned(),
+                command: "cargo test".to_owned(),
+                exit_code: Some(0),
+                line: job_line,
+            },
+        ]));
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), Arc::new(test_runtime(Some(jobs.clone()))));
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let runtime = app.runtime(id).expect("the runtime");
+        let subagents = runtime
+            .subagents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .expect("the subagent wiring");
+        subagents.note_finished(rhema_subagents::JobFinished {
+            id: "child-1".to_owned(),
+            name: "worker".to_owned(),
+            line: "Subagent worker (child-1) has finished.".to_owned(),
+        });
+        runtime.queue_notification(PendingCard {
+            notice: AutomaticNotice {
+                kind: AutomaticKind::Subagent,
+                text: "recovered notification".to_owned(),
+            },
+            id: Some("child-2".to_owned()),
+        });
+
+        app.cancel(id);
+
+        let poll = app.poll_automatic(id).expect("the live session");
+        assert!(poll.route.is_none(), "cancel leaves no automatic turn");
+        assert_eq!(poll.cards.len(), 2, "cancel leaves display cards intact");
+        assert!(jobs.take_notifications().is_empty());
+        assert!(subagents.take_notifications().is_empty());
+        assert!(
+            runtime
+                .pending_notifications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn eviction_retains_a_runtime_for_a_finish_that_arrives_late() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(AcpOptions {
+            session_dir: Some(dir.path().to_path_buf()),
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let oldest = "acp-eviction-0".to_owned();
+        let jobs = Arc::new(JobsHandle::stub(Vec::new()));
+        for index in 0..=MAX_SLOTS {
+            let id = format!("acp-eviction-{index}");
+            if index == 0 {
+                app.runtimes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id.clone(), Arc::new(test_runtime(Some(jobs.clone()))));
+            }
+            app.lock().insert(
+                id.clone(),
+                test_slot(&app, &id, dir.path().to_path_buf(), true),
+            );
+        }
+        app.lock()
+            .get_mut(&oldest)
+            .expect("the oldest slot")
+            .last_used = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .expect("the instant is representable");
+
+        app.evict_idle();
+
+        assert_eq!(app.lock().len(), MAX_SLOTS);
+        assert!(!app.lock().contains_key(&oldest));
+        assert!(app.has_runtime(&oldest), "the feed survives its slot");
+        let line = "Background job late has finished (exit 0).".to_owned();
+        jobs.note_finished(rhema_runtime_kit::jobs::JobFinished {
+            id: "late".to_owned(),
+            command: "cargo test".to_owned(),
+            exit_code: Some(0),
+            line: line.clone(),
+        });
+        assert!(app.poll_automatic(&oldest).is_none());
+        assert!(jobs.has_undelivered(), "the late finish is not drained");
+
+        app.lock().insert(
+            oldest.clone(),
+            test_slot(&app, &oldest, dir.path().to_path_buf(), true),
+        );
+        let poll = app.poll_automatic(&oldest).expect("the reloaded slot");
+        assert_eq!(poll.cards.len(), 1);
+        let Some(Route::Run(run)) = poll.route else {
+            panic!("the retained finish routes after the slot returns");
+        };
+        assert_eq!(run.prompt, line);
+    }
+
+    #[test]
+    fn recovered_subagent_card_dedupes_by_child_and_keeps_its_notification() {
+        let app = mock_app();
+        let id = "acp-recovered-dedupe";
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), Arc::new(test_runtime(None)));
+        let child =
+            rhema_session_store::SessionId::new("parent.sub-0000000000000000-0000").unwrap();
+        let payload = rhema_subagents::Payload {
+            child: child.clone(),
+            def: "worker".to_owned(),
+            prompt: "work".to_owned(),
+            model: None,
+        };
+        let mut session = Session::default();
+        let record = rhema_submissions::submit(
+            &mut session,
+            rhema_submissions::KindName::new("subagent").unwrap(),
+            serde_json::to_value(payload).unwrap(),
+            1,
+        )
+        .unwrap();
+        record_automatic_cards(
+            &mut session,
+            vec![AutomaticCard {
+                notice: AutomaticNotice {
+                    kind: AutomaticKind::Subagent,
+                    text: "durable wording".to_owned(),
+                },
+                id: Some(child.to_string()),
+                after: 0,
+            }],
+        );
+        let changes = [rhema_submissions::Change::Recovered {
+            id: record.id,
+            kind: record.kind,
+            to: rhema_submissions::Status::Done,
+        }];
+
+        app.announce_changes(id, std::path::Path::new("/ws"), &session, &changes);
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let poll = app.poll_automatic(id).expect("the live session");
+
+        assert!(
+            poll.cards.is_empty(),
+            "the durable display card is not repeated"
+        );
+        let Some(Route::Run(run)) = poll.route else {
+            panic!("the recovered model notification remains pending");
+        };
+        let line = format!("Subagent worker ({child}) has finished.");
+        assert_eq!(run.prompt, line);
+        assert_eq!(
+            run.automatic.expect("the automatic annotation").notices[0].text,
+            line
+        );
+    }
+
+    #[test]
+    fn cards_keep_their_drain_offsets_when_one_save_persists_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let app = App::new(AcpOptions {
+            session_dir: Some(session_dir.clone()),
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-drain-offsets";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, dir.path().to_path_buf(), true),
+        );
+        let runtime = app.runtime(id).expect("the runtime");
+        {
+            let mut sessions = app.lock();
+            let agent = sessions.get_mut(id).unwrap().agent.as_mut().unwrap();
+            agent
+                .session_mut()
+                .history
+                .push(rhema_core::Message::text(rhema_core::Role::User, "one"));
+        }
+        runtime.cards.lock().unwrap().push(PendingCard {
+            notice: AutomaticNotice {
+                kind: AutomaticKind::Job,
+                text: "first".to_owned(),
+            },
+            id: Some("job-1".to_owned()),
+        });
+        assert_eq!(app.poll_automatic(id).unwrap().cards.len(), 1);
+
+        {
+            let mut sessions = app.lock();
+            let agent = sessions.get_mut(id).unwrap().agent.as_mut().unwrap();
+            agent.session_mut().history.push(rhema_core::Message::text(
+                rhema_core::Role::Assistant,
+                "two",
+            ));
+        }
+        runtime.cards.lock().unwrap().push(PendingCard {
+            notice: AutomaticNotice {
+                kind: AutomaticKind::Job,
+                text: "second".to_owned(),
+            },
+            id: Some("job-2".to_owned()),
+        });
+        assert_eq!(app.poll_automatic(id).unwrap().cards.len(), 1);
+
+        app.flush_automatic(id);
+
+        let saved = rhema_session_store_file::FileStore::new(&session_dir)
+            .load(&rhema_session_store::SessionId::new(id).unwrap())
+            .unwrap()
+            .expect("the saved session");
+        let cards = stored_automatic_cards(&saved).expect("the card log");
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].after, 1);
+        assert_eq!(cards[1].after, 2);
+        assert_eq!(cards[0].text, "first");
+        assert_eq!(cards[1].text, "second");
+        assert_eq!(cards[0].id.as_deref(), Some("job-1"));
+        assert_eq!(cards[1].id.as_deref(), Some("job-2"));
+    }
+
+    #[test]
+    fn checked_out_cards_use_each_published_history_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let app = App::new(AcpOptions {
+            session_dir: Some(session_dir.clone()),
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-checked-out-offsets";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, dir.path().to_path_buf(), true),
+        );
+        let runtime = app.runtime(id).expect("the runtime");
+        let (mut agent, _) = app.take_agent(id).expect("the checked-out agent");
+        for (index, offset) in [1, 3].into_iter().enumerate() {
+            runtime.history_len.store(offset, Ordering::Release);
+            runtime.cards.lock().unwrap().push(PendingCard {
+                notice: AutomaticNotice {
+                    kind: AutomaticKind::Job,
+                    text: format!("card-{index}"),
+                },
+                id: Some(format!("job-{index}")),
+            });
+            assert_eq!(app.poll_automatic(id).unwrap().cards.len(), 1);
+        }
+        for index in 0..3 {
+            agent.session_mut().history.push(rhema_core::Message::text(
+                rhema_core::Role::User,
+                format!("message-{index}"),
+            ));
+        }
+
+        app.save(id, agent.session_mut()).unwrap();
+
+        let saved = rhema_session_store_file::FileStore::new(&session_dir)
+            .load(&rhema_session_store::SessionId::new(id).unwrap())
+            .unwrap()
+            .expect("the saved session");
+        let cards = stored_automatic_cards(&saved).expect("the card log");
+        assert_eq!(
+            cards.iter().map(|card| card.after).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(cards[0].text, "card-0");
+        assert_eq!(cards[1].text, "card-1");
     }
 
     #[test]

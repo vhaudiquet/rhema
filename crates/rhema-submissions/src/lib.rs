@@ -41,7 +41,8 @@ pub use error::SubmissionError;
 pub use kind::{AdoptCtx, Kind, Kinds, RecoverCtx, Recovery};
 pub use record::{KindName, MAX_KIND_NAME, Millis, Outcome, Owner, Record, Status, SubmissionId};
 pub use state::{
-    Cancel, Change, RETAIN_SETTLED, cancel, next_id, reconcile, retry, settle, start, submit,
+    Cancel, Change, RETAIN_SETTLED, cancel, merge_checkpoint, next_id, reconcile, retry, settle,
+    start, submit,
 };
 pub use view::{Snapshot, snapshot};
 

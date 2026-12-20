@@ -65,7 +65,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rhema_bash::jobs::{EventKind, JobEvent, JobRow, StopRecord};
-use rhema_host_agent::Steering;
+use rhema_host_agent::{Steering, SteeringKind};
 use rhema_sandbox::{OutputOnly, RunRequest, Sandbox};
 
 /// How long the reconnect waits before reopening the stream, and how
@@ -595,6 +595,24 @@ impl JobsHandle {
             .unwrap_or_default()
     }
 
+    /// Whether a finish still needs its card, its model notification, or
+    /// both. Eviction uses this to leave the feed with its monitor until
+    /// delivery, rather than dropping the only copy between two ticks.
+    pub fn has_undelivered(&self) -> bool {
+        self.feed.lock().map_or(true, |feed| {
+            feed.pending
+                .iter()
+                .any(|pending| !pending.noticed || !pending.announced)
+        })
+    }
+
+    /// Whether ledger hints still need a session write.
+    pub fn has_bookkeeping(&self) -> bool {
+        self.feed.lock().map_or(true, |feed| {
+            !feed.started.is_empty() || !feed.finished_ids.is_empty()
+        })
+    }
+
     /// Takes the finish events out, oldest first, one per job,
     /// exactly once. The transcript notice feed: a frontend pushes
     /// each event's `line` the moment the job ends, whatever turn is
@@ -661,6 +679,10 @@ impl JobsHandle {
 struct JobSteering(Arc<Mutex<Feed>>);
 
 impl Steering for JobSteering {
+    fn automatic_kind(&self) -> Option<SteeringKind> {
+        Some(SteeringKind::Job)
+    }
+
     fn drain(&self) -> Vec<String> {
         let Ok(mut feed) = self.0.lock() else {
             return Vec::new();
@@ -1591,8 +1613,15 @@ mod tests {
         // The steering delivers the line, and consumes it. A steered
         // finish never re-delivers as the idle prompt: the exit code
         // rode inside the line, there is nothing left to fetch.
-        assert_eq!(handle.steering().drain(), vec![line.clone()]);
-        assert!(handle.steering().drain().is_empty());
+        let steering = handle.steering();
+        assert_eq!(
+            steering.drain_notifications(),
+            vec![rhema_host_agent::SteeringNotification {
+                text: line.clone(),
+                kind: Some(SteeringKind::Job),
+            }]
+        );
+        assert!(steering.drain().is_empty());
         assert!(handle.take_notifications().is_empty());
     }
 
@@ -1720,5 +1749,25 @@ esac
             "{:?}",
             entries[0].age
         );
+    }
+    #[test]
+    fn delivery_and_bookkeeping_have_independent_pending_queries() {
+        let jobs = JobsHandle::stub(Vec::new());
+        jobs.note_finished(JobFinished {
+            id: "job-1".into(),
+            command: "cargo test".into(),
+            exit_code: Some(0),
+            line: "Background job job-1 has finished (exit 0).".into(),
+        });
+        assert!(jobs.has_undelivered());
+        assert!(jobs.has_bookkeeping());
+
+        assert_eq!(jobs.take_finished().len(), 1);
+        assert!(jobs.has_undelivered(), "the model line is still pending");
+        assert_eq!(jobs.take_notifications().len(), 1);
+        assert!(!jobs.has_undelivered());
+        assert!(jobs.has_bookkeeping(), "the ledger settle is still pending");
+        assert_eq!(jobs.take_finished_ids(), vec!["job-1"]);
+        assert!(!jobs.has_bookkeeping());
     }
 }

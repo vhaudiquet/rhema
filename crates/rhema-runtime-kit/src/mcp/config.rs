@@ -53,13 +53,14 @@ enum Place {
 /// The session's MCP state: entries the settings page edits, the
 /// environment the shell and the probe use, and the prompt section.
 #[derive(Clone)]
-pub(crate) struct McpStore {
-    pub(crate) entries: BTreeMap<String, McpServerEntry>,
+pub struct McpStore {
+    /// The editable server entries, in name order.
+    pub entries: BTreeMap<String, McpServerEntry>,
     /// The `mcp prompt` output, absent when the client is missing or
     /// the file holds no servers.
-    pub(crate) prompt: Option<String>,
+    pub prompt: Option<String>,
     /// `MCP_CONFIG`, `MCP_MEDIA_DIR`, `MCP_DISABLED`, and `PATH`.
-    pub(crate) env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     /// The names the session muted. The client filters them from
     /// `list` and `prompt`; a direct call still works.
     disabled: BTreeSet<String>,
@@ -76,7 +77,7 @@ pub(crate) struct McpStore {
 impl McpStore {
     /// The local session's store: `~/.config/rhema/mcp/config.json`,
     /// media under the cache.
-    pub(crate) fn local(home: Option<&rhema_config::Home>, disabled: &BTreeSet<String>) -> Self {
+    pub fn local(home: Option<&rhema_config::Home>, disabled: &BTreeSet<String>) -> Self {
         let home = home
             .cloned()
             .or_else(|| rhema_config::Home::discover().ok());
@@ -113,7 +114,7 @@ impl McpStore {
     /// the shared runtime root, where the host and the sandbox both
     /// reach it. A backend without that root keeps it in the sandbox's
     /// home.
-    pub(crate) async fn for_sandbox(
+    pub async fn for_sandbox(
         sandbox: Arc<dyn Sandbox>,
         shared: Option<&SharedRoot>,
         target: &str,
@@ -220,23 +221,23 @@ impl McpStore {
     }
 
     /// The settings page's rows, in name order.
-    pub(crate) fn entries(&self) -> &BTreeMap<String, McpServerEntry> {
+    pub fn entries(&self) -> &BTreeMap<String, McpServerEntry> {
         &self.entries
     }
 
     /// The dialog's accepted entry.
-    pub(crate) fn insert(&mut self, name: String, entry: McpServerEntry) {
+    pub fn insert(&mut self, name: String, entry: McpServerEntry) {
         self.entries.insert(name, entry);
     }
 
     /// The removal action.
-    pub(crate) fn remove(&mut self, name: &str) -> bool {
+    pub fn remove(&mut self, name: &str) -> bool {
         self.entries.remove(name).is_some()
     }
 
     /// The session's mute set changed: rewrite the client env and
     /// refresh the prompt section.
-    pub(crate) fn set_disabled(&mut self, disabled: BTreeSet<String>) {
+    pub fn set_disabled(&mut self, disabled: BTreeSet<String>) {
         self.disabled = disabled;
         self.refresh_env();
     }
@@ -244,7 +245,7 @@ impl McpStore {
     /// The async twin for a caller already on a runtime: writes the
     /// mute into the client environment and probes again without
     /// parking the reactor.
-    pub(crate) async fn set_disabled_async(&mut self, disabled: BTreeSet<String>) {
+    pub async fn set_disabled_async(&mut self, disabled: BTreeSet<String>) {
         self.disabled = disabled;
         self.refresh_env();
         self.prompt = self.probe().await;
@@ -252,7 +253,7 @@ impl McpStore {
 
     /// Persists the entries and refreshes the prompt. Returns a message
     /// on failure, never aborts the session.
-    pub(crate) fn save_and_probe(&mut self) -> Result<(), String> {
+    pub fn save_and_probe(&mut self) -> Result<(), String> {
         let raw = serde_json::to_string_pretty(&File {
             servers: self.entries.clone(),
         })
@@ -282,7 +283,7 @@ impl McpStore {
 
     /// Recomputes the prompt. Called after a mute flip, which changes
     /// no file but changes what the prompt advertises.
-    pub(crate) fn reprobe(&mut self) {
+    pub fn reprobe(&mut self) {
         self.prompt = match &self.place {
             Place::Host { .. } => self.probe_host(),
             Place::Shared { .. } => block(self.probe_shared()),

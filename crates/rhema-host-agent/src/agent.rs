@@ -31,7 +31,7 @@ use rhema_prompt::Skill;
 use rhema_session_store::StoreError;
 use rhema_session_store_file::PathStore;
 
-use crate::config::{HostAgentConfig, Steering};
+use crate::config::{HostAgentConfig, Steering, SteeringNotification};
 
 /// The driver-state key carrying the conversation's rendered
 /// environment section: stamped at the conversation's start, reused by
@@ -703,24 +703,68 @@ impl HostAgent {
         Ok(step.output)
     }
 
-    /// Drains the steering source and appends what is new as one
-    /// User-role message, one line per notification. The drain is a pure
-    /// query, so the same line can come back on the next drain, within
-    /// a turn each finish is announced once, and `announced` carries the
-    /// lines already appended to this turn's history.
+    /// Drains the steering source and appends what is new in announcement
+    /// order. Tagged runs carry an automatic annotation; untagged runs stay
+    /// plain User messages. The drain may repeat a line, so `announced`
+    /// carries the text already appended to this turn's history.
     fn append_notifications(&mut self, steering: &dyn Steering, announced: &mut Vec<String>) {
-        let lines: Vec<String> = steering
-            .drain()
+        let notifications: Vec<SteeringNotification> = steering
+            .drain_notifications()
             .into_iter()
-            .filter(|line| !announced.contains(line))
+            .filter(|notification| !announced.contains(&notification.text))
             .collect();
-        if lines.is_empty() {
+        if notifications.is_empty() {
             return;
         }
-        announced.extend(lines.iter().cloned());
-        self.session
-            .history
-            .push(Message::text(Role::User, lines.join("\n")));
+        announced.extend(
+            notifications
+                .iter()
+                .map(|notification| notification.text.clone()),
+        );
+
+        let mut batch = Vec::new();
+        let mut batch_tagged = false;
+        for notification in notifications {
+            let tagged = notification.kind.is_some();
+            if !batch.is_empty() && batch_tagged != tagged {
+                self.append_notification_batch(&batch);
+                batch.clear();
+            }
+            batch_tagged = tagged;
+            batch.push(notification);
+        }
+        self.append_notification_batch(&batch);
+    }
+
+    fn append_notification_batch(&mut self, notifications: &[SteeringNotification]) {
+        if notifications.is_empty() {
+            return;
+        }
+        let lines = notifications
+            .iter()
+            .map(|notification| notification.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut message = Message::text(Role::User, lines);
+        if notifications[0].kind.is_some() {
+            let notices = notifications
+                .iter()
+                .map(|notification| {
+                    let kind = notification
+                        .kind
+                        .expect("a tagged batch contains only tagged notifications");
+                    serde_json::json!({
+                        "kind": kind.as_str(),
+                        "text": notification.text,
+                    })
+                })
+                .collect::<Vec<_>>();
+            message.annotate(
+                "rhema",
+                serde_json::json!({ "automatic": true, "notices": notices }),
+            );
+        }
+        self.session.history.push(message);
     }
 
     /// Writes the session as pretty JSON to `path` through

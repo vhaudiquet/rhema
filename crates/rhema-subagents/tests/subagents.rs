@@ -17,6 +17,7 @@ use rhema_core::{
     Content, EventSink, Message, ModelOutput, ModelProvider, ModelRequest, ProviderError, Role,
     StopReason, ToolCall, ToolContext, ToolResolver, ToolResult, Usage,
 };
+use rhema_host_agent::{SteeringKind, SteeringNotification};
 use rhema_session_store::{SessionId, SessionStore};
 use rhema_session_store_file::FileStore;
 use rhema_subagents::{SYSTEM_PROMPT, SubagentTools};
@@ -877,11 +878,19 @@ async fn the_notification_names_the_job_once_per_finish() {
     let expected = format!("Subagent general-purpose ({id}) has finished.");
     // A pure query: the same lines come back until the driver appends
     // them and the model fetches.
-    assert_eq!(handle.steering().drain(), vec![expected.clone()]);
-    assert_eq!(handle.steering().drain(), vec![expected]);
+    let steering = handle.steering();
+    assert_eq!(
+        steering.drain_notifications(),
+        vec![SteeringNotification {
+            text: expected.clone(),
+            kind: Some(SteeringKind::Subagent),
+        }]
+    );
+    assert_eq!(steering.drain(), vec![expected.clone()]);
+    assert_eq!(steering.drain(), vec![expected]);
     // The fetch retires the announcement with the UI line.
     let _ = tools.resolve(fetch(&id), &ToolContext::default()).await;
-    assert!(handle.steering().drain().is_empty());
+    assert!(steering.drain().is_empty());
     assert!(handle.status().is_empty());
 }
 

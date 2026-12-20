@@ -7,7 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accounting;
 pub mod jobs;
 pub mod kits;
+pub mod mcp;
+pub mod monitor;
 pub mod shared;
 pub mod vision;

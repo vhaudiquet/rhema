@@ -5,6 +5,10 @@
 //! or Streamable HTTP (`url`), never both, plus the env and header maps.
 //! Nothing here belongs in the host profile any more.
 
+pub mod config;
+
+pub use config::McpStore;
+
 use std::collections::BTreeMap;
 use std::fmt;
 

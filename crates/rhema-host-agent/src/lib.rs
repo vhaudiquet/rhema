@@ -84,7 +84,9 @@ pub use agent::{
     HostAgent, HostAgentError, clear_environment_stamp, stamped_system,
     stamped_system_with_sections, stamped_system_with_skills,
 };
-pub use config::{HostAgentConfig, Steering, SteeringChain, SubagentProviders};
+pub use config::{
+    HostAgentConfig, Steering, SteeringChain, SteeringKind, SteeringNotification, SubagentProviders,
+};
 pub use environment::{host_environment, host_report, remote_notice};
 pub use prompt::{DEFAULT_SYSTEM_MD, default_system};
 // The two tool crates the driver is built on, under this crate's name:

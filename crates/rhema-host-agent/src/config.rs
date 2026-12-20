@@ -9,19 +9,59 @@ use rhema_core::ToolResolver;
 use rhema_core::request::ThinkingEffort;
 use rhema_prompt::Skill;
 
+/// The automatic finish feed that produced a steering notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteeringKind {
+    /// A background job.
+    Job,
+    /// A delegated subagent.
+    Subagent,
+}
+
+impl SteeringKind {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Job => "job",
+            Self::Subagent => "subagent",
+        }
+    }
+}
+
+/// One finished-work notification and its optional automatic feed kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteeringNotification {
+    /// The line to append to the history.
+    pub text: String,
+    /// The feed kind for an automatic annotation, or `None` for a plain message.
+    pub kind: Option<SteeringKind>,
+}
+
 /// Finished-work notifications a turn loop injects into the history.
 ///
-/// The contract is deliberately text-shaped: the driver knows nothing
-/// about what the lines announce, a registry of background jobs, an
-/// inbox, anything, and the source knows nothing about turns or
-/// history. `drain` is a query, never a mutation of record: the same
-/// lines may come back again (a crash between the append and the
-/// checkpoint only re-delivers), and the driver deduplicates within a
-/// turn.
+/// The source knows nothing about turns or history. `drain` is a query,
+/// never a mutation of record: the same lines may come back again (a
+/// crash between the append and the checkpoint only re-delivers), and
+/// the driver deduplicates their text within a turn.
 pub trait Steering: Send + Sync {
     /// The lines to append to the history now, one notification per
     /// line, in announcement order. Empty means nothing to announce.
     fn drain(&self) -> Vec<String>;
+
+    /// The automatic finish kind shared by this source's lines. `None`
+    /// keeps its notifications as plain User messages.
+    fn automatic_kind(&self) -> Option<SteeringKind> {
+        None
+    }
+
+    /// Drains lines with this source's automatic kind attached. Sources
+    /// with per-line metadata, including chains, override this method.
+    fn drain_notifications(&self) -> Vec<SteeringNotification> {
+        let kind = self.automatic_kind();
+        self.drain()
+            .into_iter()
+            .map(|text| SteeringNotification { text, kind })
+            .collect()
+    }
 }
 
 /// Several steering sources as one, in announcement order: a frontend
@@ -46,6 +86,13 @@ impl Steering for SteeringChain {
         self.sources
             .iter()
             .flat_map(|source| source.drain())
+            .collect()
+    }
+
+    fn drain_notifications(&self) -> Vec<SteeringNotification> {
+        self.sources
+            .iter()
+            .flat_map(|source| source.drain_notifications())
             .collect()
     }
 }

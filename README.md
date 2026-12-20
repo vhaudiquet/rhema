@@ -70,7 +70,21 @@ let reply = agent
 The shared host-side runtime for frontends. It watches background jobs,
 delivers finish notifications to the agent, provisions per-session job
 and image state, and transfers images staged inside a sandbox.
-`rhema-code` and `rhema-acp` use the same implementation.
+`rhema-code` and `rhema-acp` use the same implementation. The kit also
+owns MCP settings and the usage accounting restored with a session.
+
+## rhema-acp
+
+`rhema acp` serves ACP protocol v2 by default. `--protocol v1` keeps the
+older one-response-per-turn contract. Both versions share the terminal's
+providers, MCP settings, jobs, subagents, vision, search, decision routing,
+approvals, and resume accounting.
+
+The vendor method `_fr.vhaudiquet/rhema/mcp` lists, adds, removes, and mutes
+servers in the same local store as the terminal. Job and subagent finish
+cards carry `meta.rhema.automatic=true` and a `meta.rhema.kind` of `job` or
+`subagent`. Automatic Running updates carry the same marker so clients can
+keep them separate from user prompts.
 
 ## rhema-core
 

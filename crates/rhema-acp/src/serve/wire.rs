@@ -222,11 +222,237 @@ pub(crate) fn acp_stop(reason: &EngineStop) -> StopReason {
     }
 }
 
+const AUTOMATIC_CARDS_KEY: &str = "automatic_cards";
+
+/// One finish card drained from a feed. Its position is captured by the
+/// drain, not by the later save that happens to persist it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutomaticCard {
+    pub(crate) notice: rhema_runtime_kit::monitor::AutomaticNotice,
+    /// The source job id or recovered child id, when the feed has one.
+    pub(crate) id: Option<String>,
+    pub(crate) after: usize,
+}
+
+/// A finish card's durable position: after this many history messages.
+/// Cards detected mid-turn do not become model input, so they ride the
+/// driver-owned state instead of a synthetic conversation message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredAutomaticCard {
+    pub(crate) after: usize,
+    pub(crate) kind: String,
+    pub(crate) text: String,
+    /// Older card logs have no source id. New logs use it to recognize a
+    /// recovered finish without comparing its wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
+}
+
+pub(crate) fn record_automatic_cards(session: &mut Session, cards: Vec<AutomaticCard>) {
+    if cards.is_empty() {
+        return;
+    }
+    if !session.driver_state.is_object() {
+        session.driver_state = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let object = session
+        .driver_state
+        .as_object_mut()
+        .expect("object installed");
+    let entries = object
+        .entry(AUTOMATIC_CARDS_KEY.to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !entries.is_array() {
+        *entries = serde_json::Value::Array(Vec::new());
+    }
+    let entries = entries.as_array_mut().expect("array installed");
+    entries.extend(cards.into_iter().map(|card| {
+        serde_json::to_value(StoredAutomaticCard {
+            after: card.after,
+            kind: card.notice.kind.as_str().to_owned(),
+            text: card.notice.text,
+            id: card.id,
+        })
+        .unwrap_or(serde_json::Value::Null)
+    }));
+}
+
+/// `Some` when this session carries the durable card log, including an
+/// empty log. Older automatic prompts have annotations but no log.
+pub(crate) fn stored_automatic_cards(session: &Session) -> Option<Vec<StoredAutomaticCard>> {
+    serde_json::from_value(session.driver_state.get(AUTOMATIC_CARDS_KEY)?.clone()).ok()
+}
+
+/// Merges the card log retained after a failed clone save into a newer
+/// snapshot. Exact positions stay distinct; repeated identical finishes
+/// are matched one-to-one rather than deduplicated by their text.
+pub(crate) fn merge_automatic_card_checkpoint(
+    session: &mut Session,
+    checkpoint: &serde_json::Value,
+) {
+    let Some(raw) = checkpoint.get(AUTOMATIC_CARDS_KEY) else {
+        return;
+    };
+    let Ok(durable) = serde_json::from_value::<Vec<StoredAutomaticCard>>(raw.clone()) else {
+        return;
+    };
+    let live = stored_automatic_cards(session).unwrap_or_default();
+    let mut remaining = durable.clone();
+    let mut additions = Vec::new();
+    for card in live {
+        if let Some(index) = remaining.iter().position(|saved| *saved == card) {
+            remaining.remove(index);
+        } else {
+            additions.push(card);
+        }
+    }
+    let mut merged = durable;
+    merged.extend(additions);
+    if !session.driver_state.is_object() {
+        session.driver_state = serde_json::Value::Object(serde_json::Map::new());
+    }
+    session.driver_state[AUTOMATIC_CARDS_KEY] =
+        serde_json::to_value(merged).unwrap_or(serde_json::Value::Array(Vec::new()));
+}
+
+pub(crate) fn stored_card_notice(
+    card: &StoredAutomaticCard,
+) -> Option<rhema_runtime_kit::monitor::AutomaticNotice> {
+    use rhema_runtime_kit::monitor::AutomaticKind;
+    let kind = match card.kind.as_str() {
+        "job" => AutomaticKind::Job,
+        "subagent" => AutomaticKind::Subagent,
+        _ => return None,
+    };
+    Some(rhema_runtime_kit::monitor::AutomaticNotice {
+        kind,
+        text: card.text.clone(),
+    })
+}
+
+/// Selects automatic notices in restored history order. Durable cards
+/// own their logged positions; annotations backfill only cards absent
+/// from that log, while repeated annotations do not duplicate a match.
+pub(crate) struct ReplayAutomatic {
+    stored: Option<Vec<StoredAutomaticCard>>,
+    history_len: usize,
+    /// Log entries not yet matched to an annotation.
+    unmatched: std::cell::RefCell<Vec<StoredAutomaticCard>>,
+    /// Cards already matched across repeated automatic prompts.
+    matched: std::cell::RefCell<Vec<rhema_runtime_kit::monitor::AutomaticNotice>>,
+}
+
+impl ReplayAutomatic {
+    pub(crate) fn new(session: &Session) -> Self {
+        let stored = stored_automatic_cards(session);
+        let unmatched = stored.clone().unwrap_or_default();
+        Self {
+            stored,
+            history_len: session.history.len(),
+            unmatched: std::cell::RefCell::new(unmatched),
+            matched: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn cards_at(
+        &self,
+        index: usize,
+    ) -> Vec<rhema_runtime_kit::monitor::AutomaticNotice> {
+        self.stored
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .filter(|card| card.after == index || (index == self.history_len && card.after > index))
+            .filter_map(stored_card_notice)
+            .collect()
+    }
+
+    /// Notices an annotated prompt contributes to the display replay.
+    /// A log entry suppresses one matching annotation. Older annotations
+    /// with no corresponding log entry are backfilled instead of being
+    /// hidden by the presence of an unrelated log.
+    pub(crate) fn notices_from_annotation(
+        &self,
+        prompt: rhema_runtime_kit::monitor::AutomaticPrompt,
+    ) -> Vec<rhema_runtime_kit::monitor::AutomaticNotice> {
+        if self.stored.is_none() {
+            return prompt.notices;
+        }
+        let mut unmatched = self.unmatched.borrow_mut();
+        let mut matched = self.matched.borrow_mut();
+        let mut notices = Vec::new();
+        for notice in prompt.notices {
+            // Repeated lines inside one automatic prompt are repeated model
+            // input for one display card, not extra display cards.
+            if matched.contains(&notice) {
+                continue;
+            }
+            let stored = unmatched
+                .iter()
+                .position(|card| card.kind == notice.kind.as_str() && card.text == notice.text);
+            if let Some(index) = stored {
+                unmatched.remove(index);
+                matched.push(notice);
+            } else {
+                notices.push(notice);
+            }
+        }
+        notices
+    }
+}
+
+/// The extension metadata a desktop uses to render a finish as a status
+/// card rather than an ordinary notice or user bubble.
+pub(crate) fn automatic_meta(
+    notice: &rhema_runtime_kit::monitor::AutomaticNotice,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([(
+        "rhema".to_owned(),
+        serde_json::json!({
+            "automatic": true,
+            "kind": notice.kind.as_str(),
+        }),
+    )])
+}
+
 /// Replays a restored history as session updates, live order, before
 /// the `session/load` response: user and assistant text as message
 /// chunks, calls with their results as completed or failed tool calls.
-pub(crate) fn replay(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Session) {
-    for message in &session.history {
+pub(crate) fn replay(
+    cx: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    session: &Session,
+    notices: bool,
+) {
+    let automatic = ReplayAutomatic::new(session);
+    let send_notice = |notice: rhema_runtime_kit::monitor::AutomaticNotice| {
+        if !notices {
+            return;
+        }
+        let update = SessionUpdate::Notice(
+            agent_client_protocol::v1::schema::Notice::new(
+                agent_client_protocol::v1::schema::NoticeSeverity::Info,
+                notice.text.clone(),
+            )
+            .meta(automatic_meta(&notice)),
+        );
+        let _ = cx.send_notification(SessionNotification::new(session_id.clone(), update));
+    };
+    for index in 0..=session.history.len() {
+        for notice in automatic.cards_at(index) {
+            send_notice(notice);
+        }
+        let Some(message) = session.history.get(index) else {
+            break;
+        };
+        if message.role == Role::User
+            && let Some(prompt) = rhema_runtime_kit::monitor::automatic_prompt(message)
+        {
+            for notice in automatic.notices_from_annotation(prompt) {
+                send_notice(notice);
+            }
+            continue;
+        }
         for content in &message.content {
             let update = match (message.role, content) {
                 (Role::User, Content::Text(text)) => Some(SessionUpdate::UserMessageChunk(
@@ -268,5 +494,250 @@ pub(crate) fn replay(cx: &ConnectionTo<Client>, session_id: &SessionId, session:
                 let _ = cx.send_notification(SessionNotification::new(session_id.clone(), update));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod automatic_card_tests {
+    use super::*;
+    use rhema_runtime_kit::monitor::{AutomaticKind, AutomaticNotice};
+
+    fn record_notices(session: &mut Session, notices: Vec<AutomaticNotice>) {
+        let after = session.history.len();
+        record_automatic_cards(
+            session,
+            notices
+                .into_iter()
+                .map(|notice| AutomaticCard {
+                    notice,
+                    id: None,
+                    after,
+                })
+                .collect(),
+        );
+    }
+
+    #[test]
+    fn card_log_preserves_driver_state_and_history_positions() {
+        let mut session = Session {
+            history: vec![rhema_core::Message::text(Role::User, "hello")],
+            driver_state: serde_json::json!({
+                "submissions": [{"id": "turn-1", "status": "Running"}]
+            }),
+            ..Session::default()
+        };
+        record_notices(
+            &mut session,
+            vec![AutomaticNotice {
+                kind: AutomaticKind::Job,
+                text: "Background job abc has finished (exit 0).".to_owned(),
+            }],
+        );
+
+        assert_eq!(
+            session.driver_state["submissions"][0]["id"], "turn-1",
+            "the card log must not replace the submission ledger"
+        );
+        let cards = stored_automatic_cards(&session).expect("the card log");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].after, 1);
+        let notice = stored_card_notice(&cards[0]).expect("a known kind");
+        assert_eq!(notice.kind, AutomaticKind::Job);
+        assert_eq!(notice.text, "Background job abc has finished (exit 0).");
+    }
+
+    #[test]
+    fn a_stored_card_log_owns_positions_and_repeated_annotations_add_no_cards() {
+        let logged = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job one finished".to_owned(),
+        };
+        let card_only = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job two finished".to_owned(),
+        };
+        let prompt = rhema_runtime_kit::monitor::AutomaticPrompt {
+            notices: vec![logged.clone(), logged.clone()],
+        };
+        let mut message = rhema_core::Message::text(Role::User, prompt.text());
+        rhema_runtime_kit::monitor::annotate_automatic(&mut message, &prompt);
+        let mut session = Session::default();
+        record_notices(&mut session, vec![logged.clone()]);
+        session.history.push(message);
+        record_notices(&mut session, vec![card_only.clone()]);
+
+        let replay = ReplayAutomatic::new(&session);
+        assert_eq!(replay.cards_at(0), vec![logged]);
+        assert_eq!(replay.cards_at(1), vec![card_only]);
+        assert!(
+            replay.notices_from_annotation(prompt).is_empty(),
+            "re-announced steering notices do not duplicate the stored card"
+        );
+    }
+
+    #[test]
+    fn a_steering_annotation_and_its_later_card_replay_at_the_card_offset() {
+        let notice = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job one finished".to_owned(),
+        };
+        let prompt = rhema_runtime_kit::monitor::AutomaticPrompt {
+            notices: vec![notice.clone()],
+        };
+        let mut message = rhema_core::Message::text(Role::User, prompt.text());
+        rhema_runtime_kit::monitor::annotate_automatic(&mut message, &prompt);
+        let mut session = Session {
+            history: vec![
+                message,
+                rhema_core::Message::text(Role::Assistant, "working"),
+            ],
+            ..Session::default()
+        };
+        record_notices(&mut session, vec![notice.clone()]);
+
+        let replay = ReplayAutomatic::new(&session);
+        assert!(replay.cards_at(0).is_empty());
+        assert!(replay.cards_at(1).is_empty());
+        assert_eq!(replay.cards_at(2), vec![notice]);
+        assert!(replay.notices_from_annotation(prompt).is_empty());
+    }
+
+    #[test]
+    fn annotations_supply_notices_when_an_older_session_has_no_card_log() {
+        let notice = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job one finished".to_owned(),
+        };
+        let prompt = rhema_runtime_kit::monitor::AutomaticPrompt {
+            notices: vec![notice.clone()],
+        };
+        let replay = ReplayAutomatic::new(&Session::default());
+        assert_eq!(replay.notices_from_annotation(prompt), vec![notice]);
+    }
+
+    #[test]
+    fn an_older_annotation_is_backfilled_beside_an_unrelated_card_log() {
+        let older = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "older job finished".to_owned(),
+        };
+        let logged = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "newer job finished".to_owned(),
+        };
+        let prompt = rhema_runtime_kit::monitor::AutomaticPrompt {
+            notices: vec![older.clone()],
+        };
+        let mut message = rhema_core::Message::text(Role::User, prompt.text());
+        rhema_runtime_kit::monitor::annotate_automatic(&mut message, &prompt);
+        let mut session = Session {
+            history: vec![message],
+            ..Session::default()
+        };
+        record_automatic_cards(
+            &mut session,
+            vec![AutomaticCard {
+                notice: logged.clone(),
+                id: Some("new-job".to_owned()),
+                after: 1,
+            }],
+        );
+
+        let replay = ReplayAutomatic::new(&session);
+        assert_eq!(replay.notices_from_annotation(prompt), vec![older]);
+        assert_eq!(replay.cards_at(1), vec![logged]);
+    }
+
+    #[test]
+    fn repeated_annotations_share_one_matching_log_entry() {
+        let notice = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job finished".to_owned(),
+        };
+        let prompt = rhema_runtime_kit::monitor::AutomaticPrompt {
+            notices: vec![notice.clone()],
+        };
+        let mut session = Session::default();
+        record_notices(&mut session, vec![notice.clone()]);
+        let replay = ReplayAutomatic::new(&session);
+
+        assert!(replay.notices_from_annotation(prompt.clone()).is_empty());
+        assert!(replay.notices_from_annotation(prompt).is_empty());
+    }
+
+    #[test]
+    fn one_save_preserves_cards_from_different_drain_offsets() {
+        let first = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "first".to_owned(),
+        };
+        let second = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "second".to_owned(),
+        };
+        let mut session = Session {
+            history: vec![
+                rhema_core::Message::text(Role::User, "one"),
+                rhema_core::Message::text(Role::Assistant, "two"),
+            ],
+            ..Session::default()
+        };
+        record_automatic_cards(
+            &mut session,
+            vec![
+                AutomaticCard {
+                    notice: first,
+                    id: Some("first-id".to_owned()),
+                    after: 0,
+                },
+                AutomaticCard {
+                    notice: second,
+                    id: Some("second-id".to_owned()),
+                    after: 1,
+                },
+            ],
+        );
+
+        let cards = stored_automatic_cards(&session).expect("the card log");
+        assert_eq!(
+            cards.iter().map(|card| card.after).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(cards[0].text, "first");
+        assert_eq!(cards[1].text, "second");
+        assert_eq!(cards[0].id.as_deref(), Some("first-id"));
+    }
+
+    #[test]
+    fn a_card_beyond_a_stale_history_snapshot_still_replays_at_the_end() {
+        let notice = AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "late card".to_owned(),
+        };
+        let mut session = Session {
+            history: vec![rhema_core::Message::text(Role::User, "short snapshot")],
+            ..Session::default()
+        };
+        record_automatic_cards(
+            &mut session,
+            vec![AutomaticCard {
+                notice: notice.clone(),
+                id: Some("late-job".to_owned()),
+                after: 3,
+            }],
+        );
+
+        let replay = ReplayAutomatic::new(&session);
+        assert!(replay.cards_at(0).is_empty());
+        assert_eq!(replay.cards_at(1), vec![notice]);
+    }
+
+    #[test]
+    fn a_malformed_card_log_reads_as_absent() {
+        let session = Session {
+            driver_state: serde_json::json!({"automatic_cards": {"bad": true}}),
+            ..Session::default()
+        };
+        assert!(stored_automatic_cards(&session).is_none());
     }
 }

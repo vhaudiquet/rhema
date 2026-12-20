@@ -31,6 +31,7 @@ rhema-runtime-kit = { path = "../rhema-runtime-kit", version = "0.6.4" }
 rhema-provider = { path = "../rhema-provider", version = "0.6.4" }
 rhema-provider-registry = { path = "../rhema-provider-registry", version = "0.6.4" }
 rhema-subagents = { path = "../rhema-subagents", version = "0.6.4" }
+rhema-transcript = { path = "../rhema-transcript", version = "0.6.4" }
 # The ACP schema and agent-side connection; `stdio` is the transport a
 # subprocess agent serves on
 agent-client-protocol = { workspace = true, features = [
@@ -39,6 +40,7 @@ agent-client-protocol = { workspace = true, features = [
     "unstable_session_cursors",
 ] }
 anyhow = "1"
+serde = { workspace = true }
 serde_json = { workspace = true }
 # serve() builds the multi-thread runtime the approval bridge parks
 # workers on (block_in_place needs rt; the multi-thread scheduler is

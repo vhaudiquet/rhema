@@ -82,8 +82,11 @@ impl AcpApproval2 {
             .subject(Some(
                 ToolCallPermissionSubject::new(
                     ToolCallUpdate::new(ToolCallId::new(call.id.clone()))
+                        .name(call.name.clone())
+                        .title(title(call))
                         .kind(ToolKind::Execute)
-                        .status(ToolCallStatus::Pending),
+                        .status(ToolCallStatus::Pending)
+                        .raw_input(call.args.clone()),
                 )
                 .into(),
             ));

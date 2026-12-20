@@ -1,4 +1,4 @@
-//! The protocol v2 serve path, behind the crate's `v2` feature.
+//! The protocol v2 serve path, selected by default by `rhema acp`.
 //!
 //! v2 changes the prompt contract from v1: `session/prompt` answers as
 //! soon as the message is accepted, carrying a `message_id`, and the
@@ -22,14 +22,15 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
     AbsolutePath, AgentCapabilities, AuthState, AuthStatusRequest, AuthStatusResponse,
     AvailableCommand, AvailableCommandInput, CancelSessionNotification, Command, ContentBlock,
-    ContentChunk, DeleteSessionRequest, DeleteSessionResponse, ErrorStopReason, Implementation,
-    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse, MessageId,
-    NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptImageCapabilities,
-    PromptRequest, PromptResponse, ResumeSessionRequest, SessionCapabilities,
-    SessionDeleteCapabilities, SessionId, SessionInfo, SessionListCursor, SessionStatus,
-    SessionStatusCapabilities, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StateUpdate, StopReason,
-    TextCommandInput, TextContent, UpdateSessionNotification, UserMessage,
+    ContentChunk, DeleteSessionRequest, DeleteSessionResponse, ErrorStopReason, ImageContent,
+    Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
+    ListSessionsResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity,
+    PromptCapabilities, PromptImageCapabilities, PromptRequest, PromptResponse,
+    ResumeSessionRequest, SessionCapabilities, SessionDeleteCapabilities, SessionId, SessionInfo,
+    SessionListCursor, SessionStatus, SessionStatusCapabilities, SessionStatusRequest,
+    SessionStatusResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StateUpdate, StopReason, TextCommandInput, TextContent,
+    UpdateSessionNotification, UserMessage,
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, Error, on_receive_notification, on_receive_request};
@@ -76,11 +77,13 @@ pub async fn serve_v2_over(
             .await
             .context("the ACP app failed to start")?,
     );
+    let init_app = app.clone();
     let result = Agent
         .v2()
         .name("rhema")
         .on_receive_request(
             async move |_request: InitializeRequest, responder, _cx| {
+                init_app.set_notices(true);
                 responder.respond(
                     InitializeResponse::new(
                         ProtocolVersion::V2,
@@ -116,6 +119,16 @@ pub async fn serve_v2_over(
                              once with the rhema TUI",
                         )),
                     }
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let app = app.clone();
+                async move |request: super::mcp::McpRequest, responder, _cx| {
+                    let response = super::mcp::handle_mcp(app.clone(), request).await?;
+                    responder.respond(response)
                 }
             },
             on_receive_request!(),
@@ -231,7 +244,32 @@ fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Sessio
     use agent_client_protocol::v2::schema::{
         ContentChunk, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate,
     };
-    for (index, message) in session.history.iter().enumerate() {
+    let automatic = super::wire::ReplayAutomatic::new(session);
+    let send_notice = |notice: rhema_runtime_kit::monitor::AutomaticNotice| {
+        send(
+            cx,
+            session_id,
+            SessionUpdate::Notice(
+                Notice::new(NoticeSeverity::Info, notice.text.clone())
+                    .meta(super::wire::automatic_meta(&notice)),
+            ),
+        );
+    };
+    for index in 0..=session.history.len() {
+        for notice in automatic.cards_at(index) {
+            send_notice(notice);
+        }
+        let Some(message) = session.history.get(index) else {
+            break;
+        };
+        if message.role == Role::User
+            && let Some(prompt) = rhema_runtime_kit::monitor::automatic_prompt(message)
+        {
+            for notice in automatic.notices_from_annotation(prompt) {
+                send_notice(notice);
+            }
+            continue;
+        }
         let message_id = MessageId::new(format!("replay-{index}"));
         for content in &message.content {
             let update = match (message.role, content) {
@@ -247,6 +285,18 @@ fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Sessio
                         message_id.clone(),
                     )))
                 }
+                (Role::User, Content::Image(image)) => image.inline_data().map(|data| {
+                    SessionUpdate::UserMessageChunk(ContentChunk::new(
+                        ContentBlock::Image(ImageContent::new(data, image.media_type.as_str())),
+                        message_id.clone(),
+                    ))
+                }),
+                (Role::Assistant, Content::Image(image)) => image.inline_data().map(|data| {
+                    SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                        ContentBlock::Image(ImageContent::new(data, image.media_type.as_str())),
+                        message_id.clone(),
+                    ))
+                }),
                 (Role::Assistant, Content::ToolCall(call)) => {
                     let title = call
                         .args
@@ -259,7 +309,8 @@ fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Sessio
                             .title(title)
                             .name(call.name.clone())
                             .kind(super::sink2::tool_kind(&call.name))
-                            .status(ToolCallStatus::Completed),
+                            .status(ToolCallStatus::Completed)
+                            .raw_input(call.args.clone()),
                     ))
                 }
                 (Role::Tool, Content::ToolResult(result)) => Some(SessionUpdate::ToolCallUpdate(
@@ -321,6 +372,11 @@ async fn make_slot(
     .map_err(|err| Error::internal_error().data(err.to_string()))?;
     let (context_size, pricing) = App::card_facts(&catalog, kind, &model);
     let slot = SessionSlot {
+        transcript: agent.transcript_mirror(),
+        meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(
+            agent.session(),
+        ))),
+        chain_active: false,
         kind,
         provider,
         agent: Some(agent),
@@ -330,10 +386,10 @@ async fn make_slot(
         thinking: app.thinking(),
         context_size,
         pricing,
-        meter: Arc::new(Mutex::new(crate::sink::SessionMeter::default())),
         title: None,
         titled: false,
         cancel: None,
+        dispatch: Arc::new(Mutex::new(())),
         inflight_save: None,
         queued: std::collections::VecDeque::new(),
         last_used: std::time::Instant::now(),
@@ -344,6 +400,19 @@ async fn make_slot(
 
 /// One session update, with the failures a closed connection produces
 /// dropped: the turn keeps running, the client just stopped listening.
+fn running_state(automatic: bool) -> SessionUpdate {
+    let state = agent_client_protocol::v2::schema::RunningStateUpdate::new();
+    let state = if automatic {
+        state.meta(serde_json::Map::from_iter([(
+            "rhema".to_owned(),
+            serde_json::json!({ "automatic": true }),
+        )]))
+    } else {
+        state
+    };
+    SessionUpdate::StateUpdate(StateUpdate::Running(state))
+}
+
 fn send(cx: &ConnectionTo<Client>, session_id: &SessionId, update: SessionUpdate) {
     // A send fails only when the connection is gone; the turn keeps
     // running, the client just stopped listening.
@@ -355,7 +424,7 @@ fn send(cx: &ConnectionTo<Client>, session_id: &SessionId, update: SessionUpdate
 async fn new_session(
     app: &Arc<App>,
     request: NewSessionRequest,
-    _cx: &ConnectionTo<Client>,
+    cx: &ConnectionTo<Client>,
 ) -> Result<NewSessionResponse, Error> {
     let workspace = request.cwd.0.clone();
     let id = app.fresh_id();
@@ -368,6 +437,7 @@ async fn new_session(
     );
     app.lock().insert(id.clone(), slot);
     app.evict_idle();
+    spawn_monitor(app.clone(), cx.clone(), id.clone());
     Ok(NewSessionResponse::new(SessionId::new(id))
         .config_options(selects_to_v2(selects))
         .available_commands(commands_v2()))
@@ -410,11 +480,14 @@ async fn resume_session(
     // ask its kind what the session says, and write only when
     // something changed, so a plain reconnect does not rewrite the
     // file.
-    let changes =
-        rhema_submissions::reconcile(&mut session, &app.kinds(), rhema_submissions::now())
-            .map_err(|err| {
-                Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
-            })?;
+    let changes = rhema_submissions::reconcile(
+        &mut session,
+        &app.kinds_for(&request.session_id.0, &request.cwd.0),
+        rhema_submissions::now(),
+    )
+    .map_err(|err| {
+        Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
+    })?;
     if !changes.is_empty() {
         FileStore::new(base).save(&id, &session).map_err(|err| {
             Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
@@ -435,7 +508,7 @@ async fn resume_session(
     // re-opens the question.
     let restored_title = rhema_session_store::driver_facts(&session).1;
     let catalog = app.catalog().await;
-    let agent = HostAgent::from_session(
+    let mut agent = HostAgent::from_session(
         app.agent_config(
             backend.provider.clone(),
             app.thinking(),
@@ -447,10 +520,23 @@ async fn resume_session(
         session,
     )
     .map_err(|err| Error::internal_error().data(err.to_string()))?;
+    let saved_accounting = rhema_runtime_kit::accounting::from_session(agent.session());
+    rhema_runtime_kit::accounting::restore(&mut agent, saved_accounting.as_ref());
+    app.announce_changes(
+        &request.session_id.0,
+        &request.cwd.0,
+        agent.session(),
+        &changes,
+    );
     replay_v2(cx, &request.session_id, agent.session());
     let selects = app.config_selects(backend.kind, &backend.model, app.thinking(), &catalog);
     let (context_size, pricing) = App::card_facts(&catalog, backend.kind, &backend.model);
     let slot = SessionSlot {
+        transcript: agent.transcript_mirror(),
+        meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(
+            agent.session(),
+        ))),
+        chain_active: false,
         kind: backend.kind,
         provider: backend.provider.clone(),
         agent: Some(agent),
@@ -460,10 +546,10 @@ async fn resume_session(
         thinking: app.thinking(),
         context_size,
         pricing,
-        meter: Arc::new(Mutex::new(crate::sink::SessionMeter::default())),
         title: restored_title.clone(),
         titled: restored_title.is_some(),
         cancel: None,
+        dispatch: Arc::new(Mutex::new(())),
         inflight_save: None,
         queued: std::collections::VecDeque::new(),
         last_used: std::time::Instant::now(),
@@ -471,6 +557,7 @@ async fn resume_session(
     };
     app.lock().insert(request.session_id.0.to_string(), slot);
     app.evict_idle();
+    spawn_monitor(app.clone(), cx.clone(), request.session_id.0.to_string());
     Ok(ResumeSessionResponse::new()
         .config_options(selects_to_v2(selects))
         .available_commands(commands_v2()))
@@ -583,8 +670,8 @@ async fn set_config_option(
 
 /// The handler wiring, session/prompt: v2's contract. The message is
 /// accepted (or refused) and the response carries its id; the turn, if
-/// one runs, streams as updates. A prompt behind a running turn parks
-/// in the slot's queue, answered when the running turn ends.
+/// one runs, streams as updates. A prompt behind a running turn is
+/// accepted immediately, then parks in the slot's queue.
 #[allow(clippy::too_many_lines)]
 async fn prompt(
     app: Arc<App>,
@@ -625,50 +712,42 @@ async fn prompt(
     // A fresh handle per call: the spawned turn task needs its own
     // Arc, and an AsyncFnMut closure may not give up what it captured.
     let message_id = MessageId::new(app.fresh_id());
-    // A prompt whose first line names one of the session's commands
-    // runs in place: the switch is answered as updates, the session
-    // stays idle, and no turn enters the history. Any other slash
-    // spelling is model input like any other text.
-    if split_command_v2(&app, &cx, &session_id, &prompt).await? {
-        return Ok(());
+    // Commands use the same queue as model prompts. Running one in
+    // place would let its answer and Idle update interleave with the
+    // foreground turn and look like that turn's own output.
+    let command = known_command(&prompt);
+    if !command {
+        app.remember_title(&session_id.0, &prompt);
+        // The echo lands before the acceptance: the client applies its
+        // own message to the history it renders, in agent order.
+        send(
+            &cx,
+            &session_id,
+            SessionUpdate::UserMessage(
+                UserMessage::new(message_id.clone())
+                    .content(MaybeUndefined::Value(request.prompt.clone())),
+            ),
+        );
     }
-    // The echo lands before the acceptance: the client applies its own
-    // message to the history it renders, in the order the agent saw
-    // it.
-    send(
-        &cx,
-        &session_id,
-        SessionUpdate::UserMessage(
-            UserMessage::new(message_id.clone())
-                .content(MaybeUndefined::Value(request.prompt.clone())),
-        ),
-    );
-    send(
-        &cx,
-        &session_id,
-        SessionUpdate::StateUpdate(StateUpdate::Running(Default::default())),
-    );
     let route = app.route_prompt(&session_id.0, prompt, images, None);
     match route {
-        // A turn is in flight: the prompt is parked, answered when its
-        // own turn ends. The acceptance already went out.
+        // A turn is in flight: acceptance went out immediately. The
+        // chain sends Running only when this prompt actually executes.
         Ok(Route::Parked) => {
             let _ = responder.respond(PromptResponse::new(message_id));
         }
         Ok(Route::Run(run)) => {
             let crate::serve::app::RunRoute {
                 agent,
+                automatic,
                 memory,
                 prompt,
                 images,
                 responder: _,
+                cancelled,
             } = *run;
-            // The cancel watcher installs before the acceptance goes
-            // out: a v2 client may cancel the instant it sees the
-            // message id, while the turn still runs in a task that
-            // has not started yet.
-            let (cancel, cancelled) = watch::channel(false);
-            app.set_cancel(&session_id.0, Some(cancel));
+            // Routing installed the cancel watcher before acceptance:
+            // a client may cancel as soon as it sees the message id.
             let _ = responder.respond(PromptResponse::new(message_id));
             // An independent tokio task, not `cx.spawn`: the SDK polls
             // its spawned tasks inside the connection future, where a
@@ -684,6 +763,7 @@ async fn prompt(
                 session_id,
                 prompt,
                 images,
+                automatic,
                 Some((agent, memory)),
                 cancelled,
             ));
@@ -693,11 +773,19 @@ async fn prompt(
     Ok(())
 }
 
-/// Serves one prompt that names a session command, the v2 way: the
-/// switch runs in place (no model call, no history entry), the answer
-/// streams as the turn's message, and the selects ride along so
-/// pickers re-render. `true` when the name was one of ours.
-async fn split_command_v2(
+/// Whether the first line names a real session command. Unknown slash
+/// spellings remain model input and keep their user-message echo.
+fn known_command(prompt: &str) -> bool {
+    let Some((name, _)) = crate::serve::slash_command(prompt) else {
+        return false;
+    };
+    App::command_specs().iter().any(|spec| spec.name == name)
+}
+
+/// Serves one prompt that names a session command, the v2 way: no
+/// model call or history entry, a balanced Running/Idle turn around the
+/// answer, and selects that refresh the pickers. `true` for our command.
+fn split_command_v2(
     app: &Arc<App>,
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
@@ -712,6 +800,7 @@ async fn split_command_v2(
         Ok(Some(answer)) => answer,
         Err(err) => return Err(err),
     };
+    send(cx, session_id, running_state(false));
     send(
         cx,
         session_id,
@@ -785,57 +874,175 @@ fn stop_with_error(cx: &ConnectionTo<Client>, session_id: &SessionId, message: S
     );
 }
 
+/// Watches one session's feeds and maps finish cards to marked v2
+/// notices. Idle notification lines enter the same prompt queue as the
+/// client's own messages.
+fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
+    if !app.claim_monitor(&id) {
+        return;
+    }
+    tokio::spawn(async move {
+        let weak = Arc::downgrade(&app);
+        let session_id = SessionId::new(id.as_str());
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if cx.termination().is_some() {
+                break;
+            }
+            let Some(app) = weak.upgrade() else {
+                break;
+            };
+            let Some(poll) = app.poll_automatic(&id) else {
+                if app.has_runtime(&id) {
+                    continue;
+                }
+                break;
+            };
+            for card in poll.cards {
+                send(
+                    &cx,
+                    &session_id,
+                    SessionUpdate::Notice(
+                        Notice::new(NoticeSeverity::Info, card.text.clone())
+                            .meta(super::wire::automatic_meta(&card)),
+                    ),
+                );
+            }
+            let Some(route) = poll.route else {
+                app.flush_automatic(&id);
+                continue;
+            };
+            // The marked notice above is the display row. An automatic
+            // prompt is model input, not a user message echo.
+            match route {
+                Route::Parked => {}
+                Route::Run(run) => {
+                    let crate::serve::app::RunRoute {
+                        agent,
+                        automatic,
+                        memory,
+                        prompt,
+                        images,
+                        responder: _,
+                        cancelled,
+                    } = *run;
+                    tokio::spawn(prompt_chain(
+                        app.clone(),
+                        cx.clone(),
+                        session_id.clone(),
+                        prompt,
+                        images,
+                        automatic,
+                        Some((agent, memory)),
+                        cancelled,
+                    ));
+                }
+            }
+            app.flush_automatic(&id);
+        }
+    });
+}
+
 /// One session's prompt chain, the v2 twin of the v1 chain: the
 /// prompt in hand runs, then every prompt parked behind it, in
 /// arrival order. Nothing is settled per turn; the idle state after
 /// each turn is the client's "turn over" marker.
+#[allow(clippy::too_many_arguments)]
 async fn prompt_chain(
     app: Arc<App>,
     cx: ConnectionTo<Client>,
     session_id: SessionId,
     prompt: String,
     images: Vec<rhema_core::Image>,
+    mut automatic: Option<rhema_runtime_kit::monitor::AutomaticPrompt>,
     taken: Option<(HostAgent, Arc<Mutex<AlwaysMemory>>)>,
     cancelled: watch::Receiver<bool>,
 ) {
+    let mut _chain = crate::serve::app::ChainRestore {
+        app: app.clone(),
+        id: Arc::clone(&session_id.0),
+        armed: true,
+    };
     let mut taken = taken;
     let mut cancelled = Some(cancelled);
     let mut prompt = prompt;
     let mut images = images;
+    let mut first = true;
     loop {
-        run_one_turn(
-            &app,
-            &cx,
-            &session_id,
-            prompt,
-            images,
-            &mut taken,
-            cancelled.take(),
-        )
-        .await;
-        // Between turns the agent goes home, so a command runs free.
-        let Some(next) = app.pop_queued(&session_id.0) else {
-            return;
-        };
-        prompt = next.prompt;
-        images = next.images;
-        // A parked prompt may name a command: runs in place, like a
-        // direct one would, then the queue continues.
-        if split_command_v2(&app, &cx, &session_id, &prompt)
-            .await
-            .unwrap_or(false)
-        {
-            continue;
+        // Routing lends the chain the slot's agent. Commands switch the
+        // slot's provider and thinking through the same app methods as the
+        // TUI, so the agent must be home while the command runs. Model
+        // turns take it straight back in run_one_turn.
+        if let Some((agent, _)) = taken.take() {
+            app.put_agent(&session_id.0, agent);
         }
-        // The echo and the running state, for the parked prompt the
-        // client has long since seen accepted.
-        send(
-            &cx,
-            &session_id,
-            SessionUpdate::StateUpdate(StateUpdate::Running(
-                agent_client_protocol::v2::schema::RunningStateUpdate::new(),
-            )),
-        );
+        // Queued prompts get the same command path as the first one,
+        // without running the command text as a model turn afterwards.
+        let dispatch = cancelled.as_ref().and_then(|cancelled| {
+            app.dispatch_if_active(&session_id.0, cancelled, || {
+                if automatic.is_some() {
+                    Ok(false)
+                } else {
+                    split_command_v2(&app, &cx, &session_id, &prompt)
+                }
+            })
+        });
+        let mut skip = false;
+        let command = match dispatch {
+            Some(Ok(command)) => command,
+            Some(Err(_)) => false,
+            None if automatic.is_some() || crate::serve::slash_command(&prompt).is_some() => {
+                skip = true;
+                false
+            }
+            None => false,
+        };
+        if skip {
+            if first {
+                // Balance the acceptance with a visible, cancelled turn
+                // even when cancellation won before the first dispatch.
+                send(&cx, &session_id, running_state(automatic.is_some()));
+                send(
+                    &cx,
+                    &session_id,
+                    SessionUpdate::StateUpdate(StateUpdate::Idle(
+                        agent_client_protocol::v2::schema::IdleStateUpdate::new()
+                            .stop_reason(StopReason::Cancelled),
+                    )),
+                );
+            }
+        } else if command {
+            // The agent went home before dispatch; no model turn follows.
+        } else {
+            send(&cx, &session_id, running_state(automatic.is_some()));
+            run_one_turn(
+                &app,
+                &cx,
+                &session_id,
+                prompt,
+                images,
+                automatic.take(),
+                &mut taken,
+                cancelled.take(),
+            )
+            .await;
+        }
+        first = false;
+        match app.next_in_chain(&session_id.0) {
+            Some(super::app::ChainNext::Prompt(next, next_cancelled)) => {
+                prompt = next.prompt;
+                images = next.images;
+                automatic = next.automatic;
+                cancelled = Some(next_cancelled);
+            }
+            Some(super::app::ChainNext::Idle) | None => {
+                _chain.armed = false;
+                app.flush_automatic(&session_id.0);
+                return;
+            }
+        }
     }
 }
 
@@ -844,12 +1051,14 @@ async fn prompt_chain(
 /// gone (there is no per-turn response) and the idle state closes the
 /// turn on the wire.
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 async fn run_one_turn(
     app: &Arc<App>,
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
     prompt: String,
     images: Vec<rhema_core::Image>,
+    automatic: Option<rhema_runtime_kit::monitor::AutomaticPrompt>,
     taken: &mut Option<(HostAgent, Arc<Mutex<AlwaysMemory>>)>,
     cancelled: Option<watch::Receiver<bool>>,
 ) {
@@ -887,18 +1096,7 @@ async fn run_one_turn(
         );
         return;
     };
-    let cancelled = match cancelled {
-        // The prompt handler installed the watcher before the
-        // acceptance went out; reuse it.
-        Some(receiver) => receiver,
-        // Queue-borne turns install their own: the queue's prompts
-        // ran while no acceptance was outstanding.
-        None => {
-            let (cancel, receiver) = watch::channel(false);
-            app.set_cancel(&session_id.0, Some(cancel));
-            receiver
-        }
-    };
+    let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
     let answer_id = MessageId::new(app.fresh_id());
     let mut sink = AcpSink2::new(cx.clone(), session_id.clone(), answer_id).measuring(
         meter,
@@ -910,38 +1108,39 @@ async fn run_one_turn(
         let agent = restore.agent.as_mut().expect("the guard was just filled");
         agent.set_approval(approval);
         app.stamp_driver_state(&session_id.0, agent.session_mut());
-        let commit = app
-            .base
-            .as_ref()
-            .map(|base| Arc::new(FileStore::new(base)))
-            .zip(rhema_session_store::SessionId::new(&*session_id.0).ok());
-        if let Some((store, id)) = commit {
+        if app.base.is_some() {
             let app = Arc::clone(app);
             let slot_id = session_id.0.to_string();
             agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                let store = store.clone();
-                let id = id.clone();
-                let session = session.clone();
+                app.note_history_len(&slot_id, session.history.len());
+                let mut session = session.clone();
                 let app = Arc::clone(&app);
                 let slot_id = slot_id.clone();
                 Box::pin(async move {
                     let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+                    // Publish before spawning: the blocking task can start
+                    // on another thread immediately, and a cancel must
+                    // already see the write it needs to wait for.
+                    app.set_inflight_save(&slot_id, Some(done_rx));
+                    let save_app = Arc::clone(&app);
+                    let save_id = slot_id.clone();
                     let handle = tokio::task::spawn_blocking(move || {
-                        let saved = store.save(&id, &session);
-                        // Flipped inside the task, after the write: a
-                        // cancelled turn watching the flag goes on
-                        // only once this snapshot is fully on disk.
+                        let saved = save_app.save(&save_id, &mut session);
                         done_tx.send_replace(true);
                         saved
                     });
-                    // Parked before the await: a cancel landing while
-                    // the write runs must still find the flag.
-                    app.set_inflight_save(&slot_id, Some(done_rx));
                     handle
                         .await
                         .map_err(|err| rhema_core::CommitError(err.to_string()))?
-                        .map_err(Into::into)
+                        .map_err(rhema_core::CommitError)
                 })
+            })));
+        } else {
+            let app = Arc::clone(app);
+            let slot_id = session_id.0.to_string();
+            agent.set_commit_hook(Some(Box::new(move |session: &Session| {
+                app.note_history_len(&slot_id, session.history.len());
+                Box::pin(async { Ok(()) })
             })));
         }
         let at = rhema_submissions::now();
@@ -960,7 +1159,7 @@ async fn run_one_turn(
             stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
             return;
         }
-        if let Err(err) = app.save(&session_id.0, agent.session()) {
+        if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
             let _ = rhema_submissions::settle(
                 agent.session_mut(),
                 &submission.id,
@@ -970,12 +1169,15 @@ async fn run_one_turn(
             stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
             return;
         }
-        let turn = agent.turn_message(
-            rhema_core::Message::text_with_images(rhema_core::Role::User, prompt, images),
-            &mut sink,
-        );
+        let mut message =
+            rhema_core::Message::text_with_images(rhema_core::Role::User, prompt, images);
+        if let Some(automatic) = automatic {
+            rhema_runtime_kit::monitor::annotate_automatic(&mut message, &automatic);
+        }
+        let turn = agent.turn_message(message, &mut sink);
         tokio::pin!(turn);
         let outcome = tokio::select! {
+            biased;
             _ = cancelled_turn(cancelled) => None,
             result = &mut turn => Some(result),
         };
@@ -996,7 +1198,7 @@ async fn run_one_turn(
                 &turn_id,
                 rhema_submissions::Outcome::Done,
             );
-            app.persist(&session_id.0, agent.session());
+            app.persist(&session_id.0, agent.session_mut());
             app.put_agent(&session_id.0, agent);
             note_activity_v2(app, &session_id.0, cx);
             // The turn's close: the client clears its running marker
@@ -1015,7 +1217,7 @@ async fn run_one_turn(
                 .take()
                 .expect("the guard still holds the agent");
             settle_turn(agent.session_mut(), &turn_id, failure_outcome(&err));
-            app.persist(&session_id.0, agent.session());
+            app.persist(&session_id.0, agent.session_mut());
             app.put_agent(&session_id.0, agent);
             note_activity_v2(app, &session_id.0, cx);
             stop_with_error(cx, session_id, err.to_string());
@@ -1037,7 +1239,7 @@ async fn run_one_turn(
                 &turn_id,
                 rhema_submissions::Outcome::Cancelled,
             );
-            app.persist(&session_id.0, agent.session());
+            app.persist(&session_id.0, agent.session_mut());
             rhema_core::close_orphaned_calls(&mut agent.session_mut().history);
             app.put_agent(&session_id.0, agent);
             note_activity_v2(app, &session_id.0, cx);
@@ -1045,7 +1247,8 @@ async fn run_one_turn(
                 cx,
                 session_id,
                 SessionUpdate::StateUpdate(StateUpdate::Idle(
-                    agent_client_protocol::v2::schema::IdleStateUpdate::new(),
+                    agent_client_protocol::v2::schema::IdleStateUpdate::new()
+                        .stop_reason(StopReason::Cancelled),
                 )),
             );
         }

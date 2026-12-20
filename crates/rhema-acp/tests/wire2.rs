@@ -14,7 +14,7 @@ use agent_client_protocol::v2::schema::{
     Implementation, InitializeRequest, InitializeResponse, MessageId, NewSessionRequest,
     NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionUpdate, TextContent, UpdateSessionNotification,
+    SelectedPermissionOutcome, SessionUpdate, StateUpdate, TextContent, UpdateSessionNotification,
 };
 use agent_client_protocol::{Channel, Client, on_receive_notification, on_receive_request};
 use rhema_acp::AcpOptions;
@@ -65,6 +65,7 @@ fn options(replies: Vec<ModelOutput>, session_dir: &Path) -> AcpOptions {
     AcpOptions {
         session_dir: Some(session_dir.to_path_buf()),
         mock_replies: Some(replies),
+        home: Some(rhema_config::Home::under_home(&session_dir.join("home"))),
         ..AcpOptions::default()
     }
 }
@@ -188,6 +189,8 @@ fn state_flips(updates: &[SessionUpdate]) -> Vec<&'static str> {
     updates
         .iter()
         .filter_map(|update| match update {
+            SessionUpdate::StateUpdate(StateUpdate::Running(_)) => Some("running"),
+            SessionUpdate::StateUpdate(StateUpdate::Idle(_)) => Some("idle"),
             SessionUpdate::StateUpdate(_) => Some("state"),
             _ => None,
         })
@@ -267,6 +270,117 @@ async fn a_prompt_answers_on_acceptance_and_streams() {
                 "the second turn's close",
             )
             .await;
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slash_command_answers_in_a_balanced_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let collected = updates.clone();
+
+    let outcome = with_agent(
+        options(Vec::new(), &session_dir),
+        updates,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let answer: PromptResponse = cx
+                .send_request(prompt_of(&session, "/thinking high"))
+                .block_task()
+                .await
+                .expect("the command answers its prompt request");
+            assert!(!answer.message_id.0.is_empty());
+            wait_until(
+                &collected,
+                |updates| {
+                    text_chunks(updates).last().map(String::as_str)
+                        == Some("reasoning effort set to high")
+                        && matches!(
+                            updates.last(),
+                            Some(SessionUpdate::StateUpdate(
+                                agent_client_protocol::v2::schema::StateUpdate::Idle(_)
+                            ))
+                        )
+                },
+                "the command confirmation and idle state",
+            )
+            .await;
+            assert!(echoed_user_messages(&collected).is_empty());
+            let states = state_flips(&collected.lock().unwrap());
+            assert_eq!(states, vec!["running", "idle"]);
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+/// A command submitted during a model turn parks behind it. Its
+/// confirmation cannot append itself to the model answer or close that
+/// answer's Running turn early.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slash_command_parks_behind_the_foreground_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let collected = updates.clone();
+
+    let outcome = with_agent(
+        options(
+            vec![reply_call("call-1", "sleep 1"), reply("first done")],
+            &session_dir,
+        ),
+        updates,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let _: PromptResponse = cx
+                .send_request(prompt_of(&session, "run the tool"))
+                .block_task()
+                .await
+                .expect("the model prompt is accepted");
+            let _: PromptResponse = cx
+                .send_request(prompt_of(&session, "/thinking high"))
+                .block_task()
+                .await
+                .expect("the command is accepted behind it");
+
+            wait_until(
+                &collected,
+                |updates| text_chunks(updates).len() == 2 && state_flips(updates).len() == 4,
+                "the model answer followed by the queued command",
+            )
+            .await;
+            let echoes = echoed_user_messages(&collected);
+            let collected = collected.lock().unwrap();
+            assert_eq!(
+                text_chunks(&collected),
+                vec![
+                    "first done".to_owned(),
+                    "reasoning effort set to high".to_owned()
+                ]
+            );
+            assert_eq!(
+                state_flips(&collected),
+                vec!["running", "idle", "running", "idle"]
+            );
+            assert_eq!(echoes.len(), 1);
             Ok(())
         },
     )
@@ -356,6 +470,93 @@ async fn a_parked_prompt_is_accepted_then_cancelled_silently() {
     let _ = collected;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_replays_an_automatic_card_once_with_repeated_annotations_without_a_user_bubble() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let store_id = rhema_session_store::SessionId::new("automatic-replay-v2").unwrap();
+    let session_id = agent_client_protocol::v2::schema::SessionId::new("automatic-replay-v2");
+    let line = "Background job abc has finished (exit 0).";
+    let mut automatic = Message::text(Role::User, line);
+    automatic.annotate(
+        "rhema",
+        serde_json::json!({
+            "automatic": true,
+            "notices": [{"kind": "job", "text": line}]
+        }),
+    );
+    FileStore::new(&session_dir)
+        .save(
+            &store_id,
+            &rhema_core::Session {
+                history: vec![
+                    Message::text(Role::User, "before"),
+                    Message::text(Role::Assistant, "answer"),
+                    automatic.clone(),
+                    automatic,
+                ],
+                driver_state: serde_json::json!({
+                    "automatic_cards": [{"after": 2, "kind": "job", "text": line}]
+                }),
+                ..rhema_core::Session::default()
+            },
+        )
+        .unwrap();
+
+    let updates = updates();
+    let collected = updates.clone();
+    let outcome = with_agent(
+        options(Vec::new(), &session_dir),
+        updates,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            cx.send_request(
+                agent_client_protocol::v2::schema::ResumeSessionRequest::new(
+                    session_id,
+                    workspace.to_path_buf(),
+                ),
+            )
+            .block_task()
+            .await
+            .expect("session/resume");
+
+            let replay: Vec<String> = collected
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|update| match update {
+                    SessionUpdate::UserMessageChunk(chunk) => match &chunk.content {
+                        ContentBlock::Text(text) => Some(format!("user: {}", text.text)),
+                        _ => None,
+                    },
+                    SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
+                        ContentBlock::Text(text) => Some(format!("agent: {}", text.text)),
+                        _ => None,
+                    },
+                    SessionUpdate::Notice(notice) => Some(format!("notice: {}", notice.title)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                replay,
+                vec![
+                    "user: before".to_owned(),
+                    "agent: answer".to_owned(),
+                    format!("notice: {line}"),
+                ]
+            );
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
 /// The v2 auth surface: `auth/status` reports the resolved credentials.
 #[tokio::test(flavor = "multi_thread")]
 async fn auth_status_reports_resolved_credentials() {
@@ -375,6 +576,70 @@ async fn auth_status_reports_resolved_credentials() {
                 .await
                 .expect("auth/status");
             assert_eq!(status.state, AuthState::Authenticated);
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn vendor_mcp_request_round_trips_through_v2() {
+    use rhema_acp::serve::mcp::{McpEntryDto, McpRequest};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let home = rhema_config::Home::under_home(&dir.path().join("home"));
+    let bin = home.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mcp = bin.join("mcp");
+    std::fs::write(&mcp, "#!/bin/sh\nprintf 'v2 MCP prompt\\n'\n").unwrap();
+    let mut permissions = std::fs::metadata(&mcp).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(mcp, permissions).unwrap();
+    let mut options = options(Vec::new(), &session_dir);
+    options.config = Some(rhema_config::Settings::default());
+    options.home = Some(home.clone());
+
+    let outcome = with_agent(
+        options,
+        updates(),
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let session_id = session.0.to_string();
+            let put = cx
+                .send_request(McpRequest::Put {
+                    session_id: session_id.clone(),
+                    name: "jira".to_owned(),
+                    entry: McpEntryDto {
+                        description: "Jira issues".to_owned(),
+                        command: Some(vec!["fake".to_owned()]),
+                        args: Vec::new(),
+                        env: Default::default(),
+                        url: None,
+                        headers: Default::default(),
+                    },
+                })
+                .block_task()
+                .await
+                .expect("v2 MCP put");
+            assert_eq!(put.servers["jira"].description, "Jira issues");
+            assert_eq!(put.prompt.as_deref(), Some("v2 MCP prompt"));
+
+            let listed = cx
+                .send_request(McpRequest::List { session_id })
+                .block_task()
+                .await
+                .expect("v2 MCP list");
+            assert_eq!(listed.servers, put.servers);
             Ok(())
         },
     )

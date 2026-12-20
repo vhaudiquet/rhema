@@ -5,8 +5,8 @@ use rhema_core::Session;
 use rhema_session_store::SessionStore;
 use rhema_session_store_file::FileStore;
 use rhema_submissions::{
-    Cancel, Change, KindName, Kinds, Outcome, Status, SubmissionError, cancel, reconcile, retry,
-    settle, snapshot, start, submit,
+    Cancel, Change, KindName, Kinds, Outcome, Status, SubmissionError, cancel, merge_checkpoint,
+    reconcile, retry, settle, snapshot, start, submit,
 };
 use serde_json::json;
 
@@ -282,4 +282,47 @@ fn retry_is_gated_on_the_settle_time_verdict() {
     assert_eq!(retried.status, Status::Running);
     assert_eq!(retried.attempts, 2);
     assert_eq!(retried.settled_at, None);
+}
+
+#[test]
+fn checkpoint_merge_keeps_live_feed_records_and_newer_turns() {
+    let mut retained = Session::default();
+    let turn = submit(&mut retained, kind("turn"), json!({ "input": "go" }), 1).unwrap();
+    start(&mut retained, &turn.id, 2, None).unwrap();
+    let shared_job = submit(&mut retained, kind("job"), json!({ "id": "shared" }), 3).unwrap();
+    start(&mut retained, &shared_job.id, 4, None).unwrap();
+    settle(&mut retained, &shared_job.id, Outcome::Done, 5).unwrap();
+    let checkpoint = state(&retained);
+
+    let mut live = Session::default();
+    let live_turn = submit(&mut live, kind("turn"), json!({ "input": "go" }), 1).unwrap();
+    assert_eq!(live_turn.id, turn.id);
+    start(&mut live, &live_turn.id, 2, None).unwrap();
+    settle(&mut live, &live_turn.id, Outcome::Done, 6).unwrap();
+    let live_job = submit(&mut live, kind("job"), json!({ "id": "shared" }), 3).unwrap();
+    assert_eq!(live_job.id, shared_job.id);
+    start(&mut live, &live_job.id, 4, None).unwrap();
+    let live_only = submit(
+        &mut live,
+        kind("subagent"),
+        json!({ "child": "child-1" }),
+        7,
+    )
+    .unwrap();
+    start(&mut live, &live_only.id, 8, None).unwrap();
+
+    merge_checkpoint(&mut live, &checkpoint).unwrap();
+    let merged = snapshot(&live).unwrap();
+    assert_eq!(merged.len(), 3, "records unique to either side survive");
+    assert_eq!(merged.get(&turn.id).unwrap().status, Status::Done);
+    assert_eq!(
+        merged.get(&shared_job.id).unwrap().status,
+        Status::Done,
+        "the retained feed drain wins its conflict"
+    );
+    assert_eq!(
+        merged.get(&live_only.id).unwrap().status,
+        Status::Running,
+        "a feed record found only in the live snapshot is not dropped"
+    );
 }

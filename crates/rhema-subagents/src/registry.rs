@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rhema_core::Usage;
-use rhema_host_agent::Steering;
+use rhema_host_agent::{Steering, SteeringKind};
 use rhema_session_store::SessionId;
 use rhema_submissions::Outcome;
 
@@ -792,6 +792,31 @@ impl Registry {
         lines
     }
 
+    /// Whether a finish card or notification is still waiting for the
+    /// frontend. A fetched report needs no second notification; a line the
+    /// idle path took is announced even while its report remains fetchable.
+    pub(crate) fn has_undelivered(&self) -> bool {
+        let inner = self.lock();
+        !inner.finished.is_empty()
+            || !inner.extra.is_empty()
+            || inner.jobs.values().any(|job| {
+                matches!(
+                    job.state,
+                    State::Finished {
+                        fetched: false,
+                        announced: false,
+                        ..
+                    }
+                )
+            })
+    }
+
+    /// Whether starts, settlements, or spend still need a parent save.
+    pub(crate) fn has_bookkeeping(&self) -> bool {
+        let inner = self.lock();
+        !inner.starts.is_empty() || !inner.settled.is_empty() || !inner.spend.is_empty()
+    }
+
     /// Takes the pending notification lines out, oldest first, marking
     /// each taken job announced: its line stops announcing here and in
     /// the [`Steering`] drain, and the retirement queues the settle
@@ -1123,6 +1148,10 @@ fn announcement(name: &str, id: &str, outcome: &Result<String, JobFailure>) -> S
 }
 
 impl Steering for Registry {
+    fn automatic_kind(&self) -> Option<SteeringKind> {
+        Some(SteeringKind::Subagent)
+    }
+
     fn drain(&self) -> Vec<String> {
         // The observed lines stay a pure query, an unfetched report must
         // not be lost; the injected ones are delivered once, because
