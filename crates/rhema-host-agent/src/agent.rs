@@ -24,7 +24,8 @@ use std::sync::atomic::AtomicBool;
 use rhema_bash::{Approval, ShellTools};
 use rhema_core::{
     Agent, AgentError, ChatParams, CommitHook, EventSink, Message, ModelOutput, Overlay, Role,
-    Session, StopReason, ToolContext, ToolResolver, ToolSpec, revive_dangling_calls, run_turn,
+    Session, StopReason, ToolContext, ToolResolver, ToolSpec, completed_turn_output,
+    revive_dangling_calls, run_turn,
 };
 use rhema_prompt::Skill;
 
@@ -636,6 +637,8 @@ impl HostAgent {
     /// with unanswered calls, a commit-hook failure after an intent
     /// landed, revives first, like any turn. Approval comes from the
     /// config and cancel wires in as in [`Self::turn_message_with_cancel`].
+    /// A history that already ends with a final assistant answer returns
+    /// that answer locally, without another provider request.
     pub async fn retry_turn_with_cancel(
         &mut self,
         sink: &mut dyn EventSink,
@@ -681,6 +684,11 @@ impl HostAgent {
         let mut announced: Vec<String> = Vec::new();
         if let Some(steering) = steering {
             self.append_notifications(steering, &mut announced);
+        }
+        if input.is_none()
+            && let Some(output) = completed_turn_output(&self.session)
+        {
+            return Ok(output);
         }
         if let Some(input) = input {
             self.session.history.push(input);

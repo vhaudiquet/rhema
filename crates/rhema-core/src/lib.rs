@@ -49,7 +49,7 @@ pub use async_trait::async_trait;
 pub use blob::{BlobError, BlobId, BlobRef, BlobStore};
 pub use engine::{
     Agent, AgentBuilder, AgentError, CommitError, CommitHook, close_orphaned_calls,
-    revive_dangling_calls, run_turn,
+    completed_turn_output, revive_dangling_calls, run_turn,
 };
 pub use event::{Event, EventSink};
 pub use message::{Content, Image, ImageMediaType, Message, Role};

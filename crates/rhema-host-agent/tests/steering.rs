@@ -229,6 +229,51 @@ async fn a_turn_start_announcement_lands_before_the_user_input() {
 }
 
 #[tokio::test]
+async fn a_retry_announces_pending_finishes_before_checking_for_a_final_answer() {
+    let recorder = Recorder::new(0);
+    let notification = "Subagent scout (job-3) has finished.";
+    let steering = Scripted::new(vec![vec![notification.to_owned()]]);
+    let config = HostAgentConfig {
+        steering: Some(steering),
+        ..HostAgentConfig::new(recorder.clone(), "m", std::env::temp_dir(), AllowAll)
+    };
+    let session = rhema_core::Session {
+        history: vec![
+            Message::text(Role::User, "first"),
+            Message::text(Role::Assistant, "already answered"),
+        ],
+        ..rhema_core::Session::default()
+    };
+    let mut agent = HostAgent::from_session(config, session).unwrap();
+
+    let output = agent
+        .retry_turn_with_cancel(
+            &mut NullSink,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(output.message, Message::text(Role::Assistant, "done"));
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        user_texts(&requests[0]).last().map(String::as_str),
+        Some(notification)
+    );
+    let roles: Vec<_> = agent
+        .session()
+        .history
+        .iter()
+        .map(|message| message.role)
+        .collect();
+    assert_eq!(
+        roles,
+        [Role::User, Role::Assistant, Role::User, Role::Assistant]
+    );
+}
+
+#[tokio::test]
 async fn a_mid_turn_announcement_lands_after_the_tool_round() {
     let recorder = Recorder::new(1);
     let notification = "Subagent scout (job-3) has finished.";

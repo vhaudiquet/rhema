@@ -20,7 +20,7 @@ use std::sync::Arc;
 use crate::blob::BlobStore;
 use crate::event::{Event, EventSink};
 use crate::message::{Content, Message, Role};
-use crate::output::{ModelOutput, Step, StopReason};
+use crate::output::{ModelOutput, Step, StopReason, Usage};
 use crate::provider::{CapacityRefusal, ModelProvider, ProviderError};
 use crate::request::{ChatParams, ModelRequest};
 use crate::session::Session;
@@ -381,7 +381,8 @@ impl Agent {
     /// the input and loops, `resume_turn` loops over the tail the dead
     /// process left. Calling `turn` again instead would append the same
     /// user message twice. Dangling calls in the tail are closed by the
-    /// first step's repair, as in any step.
+    /// first step's repair, as in any step. A tail that already holds a
+    /// final assistant answer is returned as-is, without a provider call.
     pub async fn resume_turn(
         &mut self,
         session: &mut Session,
@@ -400,6 +401,9 @@ impl Agent {
         ctx: &ToolContext,
         max_iterations: NonZeroU32,
     ) -> Result<ModelOutput, AgentError> {
+        if let Some(output) = completed_turn_output(session) {
+            return Ok(output);
+        }
         let mut step = self.step(session, sink, ctx).await?;
         let mut remaining = max_iterations.get() - 1;
         // `ran_tools` keeps a provider that stopped on `ToolUse` without
@@ -422,6 +426,27 @@ impl Agent {
     pub fn set_commit_hook(&mut self, hook: Option<CommitHook>) {
         self.commit = hook;
     }
+}
+
+/// The answer a no-input resume or retry returns when the session already
+/// ends with a final assistant message. No request is needed and no usage
+/// is incurred. An assistant message with tool calls is not final: its
+/// results must come back before another request.
+pub fn completed_turn_output(session: &Session) -> Option<ModelOutput> {
+    let last = session.history.last()?;
+    if last.role != Role::Assistant
+        || last
+            .content
+            .iter()
+            .any(|content| matches!(content, Content::ToolCall(_)))
+    {
+        return None;
+    }
+    Some(ModelOutput {
+        message: last.clone(),
+        stop_reason: StopReason::EndTurn,
+        usage: Usage::default(),
+    })
 }
 
 /// Builder for [`Agent`]; the provider is required, everything else

@@ -62,7 +62,7 @@ fn tool_reply(id: &str) -> ModelOutput {
 }
 
 #[tokio::test]
-async fn resume_turn_appends_nothing_and_commits_each_boundary() {
+async fn resume_turn_adds_no_input_and_commits_each_boundary() {
     let committed: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = committed.clone();
     let mut agent = Agent::builder()
@@ -74,10 +74,7 @@ async fn resume_turn_appends_nothing_and_commits_each_boundary() {
         .build()
         .unwrap();
     let mut session = Session {
-        history: vec![
-            Message::text(Role::User, "first"),
-            Message::text(Role::Assistant, "earlier answer"),
-        ],
+        history: vec![Message::text(Role::User, "first")],
         ..Session::default()
     };
 
@@ -87,16 +84,51 @@ async fn resume_turn_appends_nothing_and_commits_each_boundary() {
         .unwrap();
 
     assert_eq!(out.stop_reason, StopReason::EndTurn);
-    assert_eq!(session.history.len(), 3, "only the answer was appended");
+    assert_eq!(session.history.len(), 2, "only the answer was appended");
     assert_eq!(session.history[0], Message::text(Role::User, "first"));
-    assert_eq!(session.history[1].role, Role::Assistant);
     assert_eq!(
-        session.history[2],
+        session.history[1],
         Message::text(Role::Assistant, "continued")
     );
     // The step's start boundary (before the request) and its end
     // boundary (after the answer), and no input push between them.
-    assert_eq!(*committed.lock().unwrap(), [2, 3]);
+    assert_eq!(*committed.lock().unwrap(), [1, 2]);
+}
+
+#[tokio::test]
+async fn resume_turn_returns_a_committed_answer_without_calling_the_provider() {
+    let committed: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = committed.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Counting {
+        calls: calls.clone(),
+        inner: MockProvider::new(vec![text_reply("never sent")]),
+    };
+    let mut agent = Agent::builder()
+        .provider(provider)
+        .commit_hook(Box::new(move |session: &Session| {
+            seen.lock().unwrap().push(session.history.len());
+            Box::pin(async { Ok(()) })
+        }))
+        .build()
+        .unwrap();
+    let answer = Message::text(Role::Assistant, "earlier answer");
+    let mut session = Session {
+        history: vec![Message::text(Role::User, "first"), answer.clone()],
+        ..Session::default()
+    };
+
+    let out = agent
+        .resume_turn(&mut session, &mut NullSink, &ToolContext::default())
+        .await
+        .unwrap();
+
+    assert_eq!(out.message, answer);
+    assert_eq!(out.stop_reason, StopReason::EndTurn);
+    assert_eq!(out.usage, Usage::default());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(session.history.len(), 2);
+    assert!(committed.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

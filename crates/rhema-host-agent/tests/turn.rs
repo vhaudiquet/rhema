@@ -6,6 +6,7 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rhema_core::{
     Content, Event, EventSink, Message, MockProvider, ModelOutput, Role, Session, StopReason,
@@ -128,6 +129,38 @@ async fn a_second_turn_continues_the_same_session() {
     assert_eq!(
         agent.session().history[5],
         Message::text(Role::Assistant, "done two")
+    );
+}
+
+#[tokio::test]
+async fn retrying_a_finished_turn_returns_its_answer_without_a_request() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let answer = Message::text(Role::Assistant, "already answered");
+    let session = Session {
+        history: vec![Message::text(Role::User, "first"), answer.clone()],
+        ..Session::default()
+    };
+    let mut agent = HostAgent::from_session(
+        HostAgentConfig::new(provider, "mock-model", root.path(), AllowAll),
+        session,
+    )
+    .unwrap();
+    let before = agent.session().clone();
+    let mut sink = NullSink;
+
+    let output = agent
+        .retry_turn_with_cancel(&mut sink, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+
+    assert_eq!(output.message, answer);
+    assert_eq!(output.stop_reason, StopReason::EndTurn);
+    assert_eq!(output.usage, Usage::default());
+    assert_eq!(
+        agent.session(),
+        &before,
+        "the empty provider was never called"
     );
 }
 
