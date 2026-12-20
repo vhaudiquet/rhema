@@ -636,7 +636,7 @@ async fn session_status(
                 ))
             })?
     };
-    Ok(SessionStatusResponse::new(status))
+    Ok(SessionStatusResponse::new(status).meta(app.live_status_meta(&request.session_id.0)))
 }
 
 /// The handler wiring, session/set_config_option: the same switch

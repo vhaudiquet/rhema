@@ -486,6 +486,80 @@ fn stamp_accounting(
     session.usage_stats = serde_json::to_value(stats).unwrap_or_default();
 }
 
+/// The version of the live-work object carried by session/status.
+const LIVE_STATUS_VERSION: u64 = 1;
+
+/// Milliseconds fit the wire without wrapping on any practical uptime.
+fn live_age_ms(age: std::time::Duration) -> u64 {
+    u64::try_from(age.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Builds the versioned live-work metadata from the same registries the
+/// terminal's pinned status rows read. Optional figures are null when the
+/// catalog or provider cannot supply them.
+fn live_status_meta(
+    jobs: Vec<rhema_runtime_kit::jobs::JobEntry>,
+    subagents: Vec<rhema_subagents::JobStatus>,
+    catalog: &[backend::CatalogRow],
+) -> Meta {
+    let jobs: Vec<serde_json::Value> = jobs
+        .into_iter()
+        .map(|entry| {
+            serde_json::json!({
+                "id": entry.row.id,
+                "runKey": entry.row.run_key,
+                "command": entry.row.command,
+                "status": entry.row.status,
+                "ageMs": live_age_ms(entry.age),
+            })
+        })
+        .collect();
+    let subagents: Vec<serde_json::Value> = subagents
+        .into_iter()
+        .map(|subagent| {
+            let card = subagent.model.as_deref().and_then(|model| {
+                catalog
+                    .iter()
+                    .find(|row| row.card.id == model)
+                    .map(|row| &row.card)
+            });
+            let context_tokens = subagent
+                .context
+                .map(|usage| u64::from(usage.input_tokens) + u64::from(usage.output_tokens));
+            let context_window = card.and_then(|card| card.input_token_limit);
+            let cost_usd = subagent.spent.and_then(|spent| {
+                spent.cost_usd.or_else(|| {
+                    let pricing = card?.pricing?;
+                    Some(pricing.cost(
+                        u64::from(spent.input_tokens),
+                        u64::from(spent.output_tokens),
+                        u64::from(spent.cached_input_tokens),
+                    ))
+                })
+            });
+            serde_json::json!({
+                "id": subagent.id,
+                "name": subagent.name,
+                "phase": subagent.phase,
+                "ageMs": live_age_ms(subagent.started_at.elapsed()),
+                "contextTokens": context_tokens,
+                "contextWindow": context_window,
+                "costUsd": cost_usd,
+            })
+        })
+        .collect();
+    Meta::from_iter([(
+        "rhema".to_owned(),
+        serde_json::json!({
+            "live_status": {
+                "version": LIVE_STATUS_VERSION,
+                "subagents": subagents,
+                "jobs": jobs,
+            }
+        }),
+    )])
+}
+
 /// One monitor tick's output: cards are detected whether or not a turn
 /// runs; only an idle session takes the lines that become its next prompt.
 pub(crate) struct AutomaticPoll {
@@ -1068,6 +1142,38 @@ impl App {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(session_id)
+    }
+
+    /// A side-effect-free snapshot of this session's working jobs and
+    /// subagents. Saved sessions and sessions without a runtime answer an
+    /// empty snapshot; status never creates or resumes one.
+    pub(crate) fn live_status_meta(&self, session_id: &str) -> Meta {
+        let empty = || live_status_meta(Vec::new(), Vec::new(), &[]);
+        let Some(runtime) = self.runtime(session_id) else {
+            return empty();
+        };
+        let (catalog, subagents) = {
+            let sessions = self.lock();
+            let Some(slot) = sessions.get(session_id) else {
+                return empty();
+            };
+            let subagents = runtime
+                .subagents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            (slot.catalog_rows.clone(), subagents)
+        };
+        let jobs = runtime
+            .jobs
+            .as_deref()
+            .map(JobsHandle::entries)
+            .unwrap_or_default();
+        let subagents = subagents
+            .as_ref()
+            .map(SubagentHandle::status)
+            .unwrap_or_default();
+        live_status_meta(jobs, subagents, &catalog)
     }
 
     pub(crate) fn note_history_len(&self, session_id: &str, len: usize) {
@@ -2410,6 +2516,153 @@ pub(crate) fn subagent_providers(
 #[cfg(test)]
 mod wiring_tests {
     use super::*;
+
+    #[test]
+    fn live_status_carries_job_and_subagent_facts() {
+        let job = rhema_runtime_kit::jobs::JobEntry {
+            row: rhema_bash::jobs::JobRow {
+                id: "shell-1".to_owned(),
+                run_key: None,
+                status: "running".to_owned(),
+                exit_code: None,
+                command: "cargo test --workspace".to_owned(),
+                session: None,
+                started_at: None,
+            },
+            age: std::time::Duration::from_secs(12),
+        };
+        let usage = |input, output, cached| rhema_core::Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_input_tokens: cached,
+            cost_usd: None,
+        };
+        let subagent = rhema_subagents::JobStatus {
+            id: "job-7".to_owned(),
+            name: "reviewer".to_owned(),
+            phase: "thinking".to_owned(),
+            context: Some(usage(5_000, 500, 1_000)),
+            spent: Some(usage(1_000, 100, 400)),
+            model: Some("mock".to_owned()),
+            started_at: std::time::Instant::now() - std::time::Duration::from_secs(65),
+        };
+        let catalog = vec![backend::CatalogRow {
+            provider: "mock",
+            card: rhema_provider::ModelCard {
+                id: "mock".to_owned(),
+                display_name: "Mock".to_owned(),
+                description: String::new(),
+                input_token_limit: Some(200_000),
+                output_token_limit: None,
+                supports_vision: None,
+                supports_chat: true,
+                pricing: Some(rhema_provider::Pricing {
+                    input_per_mtok: 1.0,
+                    output_per_mtok: 3.0,
+                    cached_input_per_mtok: None,
+                }),
+                family: None,
+                release_date: None,
+                reasoning_levels: Vec::new(),
+            },
+        }];
+
+        let meta = live_status_meta(vec![job], vec![subagent], &catalog);
+        let live = &meta["rhema"]["live_status"];
+        assert_eq!(live["version"], LIVE_STATUS_VERSION);
+        assert_eq!(live["jobs"][0]["id"], "shell-1");
+        assert_eq!(live["jobs"][0]["runKey"], serde_json::Value::Null);
+        assert_eq!(live["jobs"][0]["command"], "cargo test --workspace");
+        assert_eq!(live["jobs"][0]["ageMs"], 12_000);
+        assert_eq!(live["subagents"][0]["name"], "reviewer");
+        assert_eq!(live["subagents"][0]["phase"], "thinking");
+        assert_eq!(live["subagents"][0]["contextTokens"], 5_500);
+        assert_eq!(live["subagents"][0]["contextWindow"], 200_000);
+        assert!(
+            live["subagents"][0]["ageMs"].as_u64().unwrap() >= 65_000,
+            "the subagent age came from its start instant"
+        );
+        let cost = live["subagents"][0]["costUsd"].as_f64().unwrap();
+        assert!((cost - 0.001).abs() < 1e-9, "{cost}");
+
+        let empty = live_status_meta(Vec::new(), Vec::new(), &[]);
+        assert_eq!(empty["rhema"]["live_status"]["jobs"], serde_json::json!([]));
+        assert_eq!(
+            empty["rhema"]["live_status"]["subagents"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn live_status_preserves_finishes_and_does_not_create_a_runtime() {
+        let app = mock_app();
+        let missing = "acp-status-missing";
+        let meta = app.live_status_meta(missing);
+        assert_eq!(meta["rhema"]["live_status"]["jobs"], serde_json::json!([]));
+        assert!(!app.has_runtime(missing));
+
+        let id = "acp-status-read-only";
+        let line = "Background job abc has finished (exit 0).".to_owned();
+        let jobs = Arc::new(JobsHandle::stub(vec![rhema_runtime_kit::jobs::JobEntry {
+            row: rhema_bash::jobs::JobRow {
+                id: "shell-live".to_owned(),
+                run_key: Some("shell-live-run-2".to_owned()),
+                status: "running".to_owned(),
+                exit_code: None,
+                command: "cargo test --workspace".to_owned(),
+                session: None,
+                started_at: None,
+            },
+            age: std::time::Duration::from_secs(12),
+        }]));
+        jobs.note_finished(rhema_runtime_kit::jobs::JobFinished {
+            id: "abc".to_owned(),
+            command: "cargo test".to_owned(),
+            exit_code: Some(0),
+            line: line.clone(),
+        });
+        app.runtimes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), Arc::new(test_runtime(Some(jobs.clone()))));
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let runtime = app.runtime(id).expect("the runtime");
+        runtime.cards.lock().unwrap().push(PendingCard {
+            notice: AutomaticNotice {
+                kind: AutomaticKind::Job,
+                text: "pending card".to_owned(),
+            },
+            id: Some("abc".to_owned()),
+        });
+        runtime.queue_notification(PendingCard {
+            notice: AutomaticNotice {
+                kind: AutomaticKind::Job,
+                text: line.clone(),
+            },
+            id: Some("abc".to_owned()),
+        });
+        runtime.checkpoint_dirty.store(true, Ordering::Release);
+
+        let first = app.live_status_meta(id);
+        let second = app.live_status_meta(id);
+        for meta in [&first, &second] {
+            let job = &meta["rhema"]["live_status"]["jobs"][0];
+            assert_eq!(job["id"], "shell-live");
+            assert_eq!(job["runKey"], "shell-live-run-2");
+            assert_eq!(job["command"], "cargo test --workspace");
+            assert!(job["ageMs"].as_u64().unwrap() >= 12_000);
+        }
+        assert!(jobs.has_undelivered());
+        assert!(jobs.has_bookkeeping());
+        assert_eq!(runtime.cards.lock().unwrap().len(), 1);
+        assert_eq!(runtime.pending_notifications.lock().unwrap().len(), 1);
+        assert!(runtime.checkpoint_dirty.load(Ordering::Acquire));
+        assert_eq!(jobs.take_finished().len(), 1);
+        assert_eq!(jobs.take_notifications(), vec![line]);
+    }
 
     fn test_slot(app: &App, id: &str, workspace: std::path::PathBuf, home: bool) -> SessionSlot {
         let provider: Arc<dyn ModelProvider> =

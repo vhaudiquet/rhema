@@ -86,6 +86,17 @@ cards carry `meta.rhema.automatic=true` and a `meta.rhema.kind` of `job` or
 `subagent`. Automatic Running updates carry the same marker so clients can
 keep them separate from user prompts.
 
+`session/status` also carries `_meta.rhema.live_status`, version 1. Its
+`jobs` and `subagents` arrays are complete snapshots of work still running.
+Each row carries its id and `ageMs`; jobs include `runKey`, `command`, and
+`status`, while subagents include `name`, `phase`, and optional context and
+cost figures. Empty arrays clear the client's rows. Rhema Desktop polls this
+snapshot once per second when the agent advertises `session.status`.
+
+The snapshot is read-only and ephemeral. Asking for it does not resume a
+saved session, consume a finish feed, or write driver state. Finish cards,
+recovered notifications, and automatic turns keep their existing behavior.
+
 ## rhema-core
 
 Rhema Core is the generic primitive: a provider, one `ToolResolver`, a

@@ -1917,6 +1917,13 @@ async fn session_status_tells_residency() {
                 .await
                 .expect("session/status");
             assert_eq!(status.status, SessionStatus::Open);
+            let meta = status.meta.expect("live-work metadata");
+            assert_eq!(meta["rhema"]["live_status"]["version"], 1);
+            assert_eq!(meta["rhema"]["live_status"]["jobs"], serde_json::json!([]));
+            assert_eq!(
+                meta["rhema"]["live_status"]["subagents"],
+                serde_json::json!([])
+            );
 
             // A session that never existed here is neither open nor
             // saved.

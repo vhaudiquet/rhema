@@ -14,7 +14,8 @@ use agent_client_protocol::v2::schema::{
     Implementation, InitializeRequest, InitializeResponse, MessageId, NewSessionRequest,
     NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionUpdate, StateUpdate, TextContent, UpdateSessionNotification,
+    SelectedPermissionOutcome, SessionStatus, SessionStatusRequest, SessionStatusResponse,
+    SessionUpdate, StateUpdate, TextContent, UpdateSessionNotification,
 };
 use agent_client_protocol::{Channel, Client, on_receive_notification, on_receive_request};
 use rhema_acp::AcpOptions;
@@ -576,6 +577,47 @@ async fn auth_status_reports_resolved_credentials() {
                 .await
                 .expect("auth/status");
             assert_eq!(status.state, AuthState::Authenticated);
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+/// `session/status` stays a read-only residency check and carries the
+/// versioned live-work object a desktop can poll without synthetic notices.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_status_carries_live_work_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let outcome = with_agent(
+        options(vec![], &session_dir),
+        updates(),
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let status: SessionStatusResponse = cx
+                .send_request(SessionStatusRequest::new(session.clone()))
+                .block_task()
+                .await
+                .expect("session/status");
+            assert_eq!(status.status, SessionStatus::Open);
+            let meta = status.meta.clone().expect("live-work metadata");
+            let live = &meta["rhema"]["live_status"];
+            assert_eq!(live["version"], 1);
+            assert_eq!(live["jobs"], serde_json::json!([]));
+            assert_eq!(live["subagents"], serde_json::json!([]));
+            let repeated: SessionStatusResponse = cx
+                .send_request(SessionStatusRequest::new(session))
+                .block_task()
+                .await
+                .expect("repeated session/status");
+            assert_eq!(repeated, status);
             Ok(())
         },
     )
