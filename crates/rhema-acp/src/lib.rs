@@ -20,7 +20,7 @@
 //!
 //! Layout:
 //! - `serve`: the agent surface: handlers, session slots, `serve()`
-//! - [`backend`]: provider/model resolution from stored config + flags
+//! - [`backend`]: provider-instance/model resolution from stored config + flags
 //! - `sink`: engine events to `session/update`, and the session's
 //!   usage meter (crate-private)
 //! - `approval`: `Approval` to `session/request_permission`

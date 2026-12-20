@@ -1,4 +1,4 @@
-//! Backend resolution: which provider and model serve ACP turns.
+//! Backend resolution: which provider instance and model serve ACP turns.
 //!
 //! The same startup resolution the headless one-shot performs, a
 //! provider choice (flag, then `RHEMA_PROVIDER` over the stored
@@ -12,15 +12,15 @@
 use std::sync::Arc;
 
 use rhema_config::Profile;
+use rhema_config::ProviderInstance;
 use rhema_config::secrets::SecretStore;
 use rhema_core::{ModelProvider, ProviderError};
 use rhema_provider::ModelCard;
-use rhema_provider_registry::build;
+use rhema_provider_registry::{Built, build};
 
-/// The provider kinds rhema serves, by their config names. The model
-/// select's choice values are `<kind>/<model>` on these names, so a
-/// switch can move a session across providers, and the catalog spans
-/// every kind whose credentials resolve.
+/// The provider kinds rhema serves, by their config names. Model choice
+/// values prefer the normalized instance name; these names remain the
+/// fallback for environment-only backends and older clients.
 pub const PROVIDERS: &[&str] = &[
     "llama-cpp",
     "openrouter",
@@ -46,146 +46,163 @@ fn known_kind(kind: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("unknown provider kind \"{kind}\" in the stored config"))
 }
 
-/// A backend that can serve turns: which provider kind it rides on,
+/// The spelling a model choice uses for an instance name. This matches
+/// the TUI picker: lowercase, with each whitespace run becoming one dash.
+pub fn normalize_instance_name(name: &str) -> String {
+    name.trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// The namespace a qualified model value carries: the normalized
+/// instance name, or the provider kind for an environment-only backend.
+pub fn model_namespace(instance: Option<&str>, provider: &str) -> String {
+    instance.map_or_else(|| provider.to_owned(), normalize_instance_name)
+}
+
+/// A backend that can serve turns: which provider instance it rides on,
 /// the provider implementation, and the model to run.
 pub struct Resolved {
     /// The provider kind behind the agent, a [`PROVIDERS`] name, or
     /// `"mock"` under the mock feature.
     pub kind: &'static str,
+    /// The normalized instance name, or the kind when no instance is stored.
+    pub namespace: String,
     /// The provider implementation behind the agent.
     pub provider: Arc<dyn ModelProvider>,
     /// The model every turn runs on.
     pub model: String,
 }
 
-/// One model a client's picker may pick: the provider kind it rides on
-/// (a [`PROVIDERS`] name) and the catalog row. A choice's select value
-/// is `<provider>/<card id>`.
+/// One model a client's picker may pick: its provider kind, instance
+/// namespace, and catalog row. A choice's value is `<namespace>/<card id>`.
 #[derive(Debug, Clone)]
 pub struct CatalogRow {
     /// The provider kind this model runs on.
     pub provider: &'static str,
+    /// The normalized instance name, or the kind for an environment-only row.
+    pub namespace: String,
     /// The model card as the listing hands it out.
     pub card: ModelCard,
 }
 
-/// Every logged-in provider's catalog: for each kind in [`PROVIDERS`]
-/// whose credentials resolve, `llama-cpp` always, its text-chat rows
-/// fetched over its API, all kinds concurrently, sorted by provider
-/// then id. The same set the TUI's `/model` picker offers. A kind
-/// without resolvable credentials is silently absent (it was never
-/// logged in); a fetch that fails warns on stderr and the rest still
-/// land.
+impl CatalogRow {
+    /// The value the model select advertises for this row.
+    pub fn qualified(&self) -> String {
+        format!("{}/{}", self.namespace, self.card.id)
+    }
+}
+
+/// One catalog fetch target. Stored instances each get their own target;
+/// a kind with no stored instance can still resolve from the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogTarget {
+    kind: &'static str,
+    namespace: String,
+    instance: Option<String>,
+}
+
+/// Every stored instance, plus environment-only kinds. In particular, two
+/// logins of one provider kind produce two targets rather than collapsing
+/// into the profile's active login.
+fn catalog_targets(profile: &Profile) -> Vec<CatalogTarget> {
+    let mut targets = Vec::new();
+    for (name, instance) in profile.instance_entries() {
+        match known_kind(&instance.provider) {
+            Ok(kind) => targets.push(CatalogTarget {
+                kind,
+                namespace: normalize_instance_name(name),
+                instance: Some(name.to_owned()),
+            }),
+            Err(err) => eprintln!("rhema-acp: warning: instance {name:?} was not listed: {err}"),
+        }
+    }
+    for kind in PROVIDERS {
+        if profile.instance_for_provider(kind).is_none() {
+            targets.push(CatalogTarget {
+                kind,
+                namespace: (*kind).to_owned(),
+                instance: None,
+            });
+        }
+    }
+    targets
+}
+
+/// Every resolvable instance's catalog, fetched concurrently and sorted by
+/// provider, instance namespace, then model id. A target without credentials
+/// is absent; a failed fetch warns on stderr and the other rows still land.
 pub async fn catalog(
     profile: &Profile,
     llama_url: Option<&str>,
     secrets: Option<&dyn SecretStore>,
 ) -> Vec<CatalogRow> {
     let mut tasks = Vec::new();
-    for kind in PROVIDERS {
-        if let Some(task) = catalog_fetch(kind, profile, llama_url, secrets) {
-            tasks.push((*kind, task));
+    for target in catalog_targets(profile) {
+        match catalog_fetch(&target, profile, llama_url, secrets) {
+            Ok(Some(task)) => tasks.push((target, task)),
+            Ok(None) => {}
+            Err(err) => eprintln!(
+                "rhema-acp: warning: {}'s catalog was not fetched: {err}",
+                target.namespace
+            ),
         }
     }
     let mut rows = Vec::new();
-    for (kind, task) in tasks {
+    for (target, task) in tasks {
         match task.await {
             Ok(Ok(cards)) => {
                 rows.extend(cards.into_iter().map(|card| CatalogRow {
-                    provider: kind,
+                    provider: target.kind,
+                    namespace: target.namespace.clone(),
                     card,
                 }));
             }
             Ok(Err(err)) => {
-                eprintln!("rhema-acp: warning: {kind}'s catalog was not fetched: {err}");
+                eprintln!(
+                    "rhema-acp: warning: {}'s catalog was not fetched: {err}",
+                    target.namespace
+                );
             }
             Err(err) => {
-                eprintln!("rhema-acp: warning: {kind}'s catalog fetch did not finish: {err}");
+                eprintln!(
+                    "rhema-acp: warning: {}'s catalog fetch did not finish: {err}",
+                    target.namespace
+                );
             }
         }
     }
-    rows.sort_by(|a, b| a.provider.cmp(b.provider).then(a.card.id.cmp(&b.card.id)));
+    rows.sort_by(|a, b| {
+        a.provider
+            .cmp(b.provider)
+            .then(a.namespace.cmp(&b.namespace))
+            .then(a.card.id.cmp(&b.card.id))
+    });
     rows
 }
 
-/// Spawns one kind's catalog fetch; `None` when the kind is not logged
-/// in (its credentials do not resolve), nothing to fetch, nothing to
-/// say. The list_models calls are the adapters' own, so each arm
-/// builds its concrete provider here rather than through the seam.
+type CatalogTask = tokio::task::JoinHandle<Result<Vec<ModelCard>, ProviderError>>;
+
+/// Spawns one target's catalog fetch; `Ok(None)` when its credentials do not
+/// resolve. The listing stays off the turn provider's retry ladder.
 fn catalog_fetch(
-    kind: &'static str,
+    target: &CatalogTarget,
     profile: &Profile,
     llama_url: Option<&str>,
     secrets: Option<&dyn SecretStore>,
-) -> Option<tokio::task::JoinHandle<Result<Vec<ModelCard>, ProviderError>>> {
-    let profile = profile.clone();
-    let llama_url = llama_url
-        .map(str::to_owned)
-        .unwrap_or_else(|| profile.llama_cpp_url());
-    let route = stored_route(&profile, kind);
-    let upstream = stored_upstream(&profile, kind);
-    let key = profile.api_key(kind, secrets);
-    let built = match kind {
-        // The server address is optional to guard with a key; every
-        // other kind is keyed, and no credential means nothing to
-        // fetch, `None`, the same answer an unresolvable turn gets.
-        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
-        _ => {
-            let key = key.as_deref()?;
-            build(
-                kind,
-                Some(key),
-                None,
-                route.as_deref(),
-                stored_api(&profile, kind),
-                upstream.as_ref(),
-            )
-        }
-    }
-    .expect("a PROVIDERS kind the registry has no wiring for");
-    Some(tokio::spawn(
-        async move { built.listing.list_models().await },
-    ))
-}
-
-/// The stored route override of the kinds that carry one: zai's proxy,
-/// OpenCode's pay-as-you-go/Go choice, and a dedicated Mistral
-/// deployment. Handing it to the registry
-/// for any other kind would read it as an openai or deepseek override
-/// too.
-fn stored_route(profile: &Profile, kind: &str) -> Option<String> {
-    matches!(kind, "zai" | "opencode" | "mistral" | "mistral-vibe")
-        .then(|| {
-            profile
-                .instance_for_provider(kind)
-                .and_then(|(_, instance)| profile.instance_url(instance))
-        })
-        .flatten()
-}
-
-/// The stored request shape the instance chose, when it did: the
-/// registry honors it for the `openai` kind, whose dialect its route
-/// alone cannot imply, and the mistral pair as the one pin back to
-/// chat completions, since both otherwise default to the Responses
-/// API their endpoints publish.
-fn stored_api(profile: &Profile, kind: &str) -> Option<&'static str> {
-    profile
-        .instance_for_provider(kind)
-        .and_then(|(_, instance)| instance.api)
-        .map(rhema_config::ProviderApi::as_str)
-}
-
-/// The OpenRouter upstream routing the instance stored, already in the
-/// request-root `provider` shape the registry forwards. Other kinds
-/// have no such choice.
-fn stored_upstream(profile: &Profile, kind: &str) -> Option<serde_json::Value> {
-    if kind != "openrouter" {
-        return None;
-    }
-    profile
-        .instance_for_provider(kind)
-        .and_then(|(_, instance)| instance.upstream.as_ref())
-        .and_then(rhema_config::UpstreamRouting::provider_object)
+) -> Result<Option<CatalogTask>, String> {
+    let instance = target
+        .instance
+        .as_deref()
+        .and_then(|name| profile.instances.get(name));
+    let Some(built) = built_for(target.kind, instance, profile, llama_url, secrets)? else {
+        return Ok(None);
+    };
+    Ok(Some(tokio::spawn(async move {
+        built.listing.list_models().await
+    })))
 }
 
 /// Resolves the backend the profile's settings call for. `provider`
@@ -209,6 +226,10 @@ pub fn resolve(
         .or(stored)
         .ok_or_else(|| NO_PROVIDER_CONFIGURED.to_owned())?;
     let kind = known_kind(&chosen)?;
+    let namespace = model_namespace(
+        profile.instance_for_provider(kind).map(|(name, _)| name),
+        kind,
+    );
     let model = model
         .map(str::to_owned)
         .or_else(|| profile.model.clone())
@@ -217,6 +238,7 @@ pub fn resolve(
     let provider = provider_for(kind, profile, llama_url, secrets)?;
     Ok(provider.map(|provider| Resolved {
         kind,
+        namespace,
         provider,
         model,
     }))
@@ -228,84 +250,76 @@ pub fn resolve(
 const NO_PROVIDER_CONFIGURED: &str = "no provider configured: set RHEMA_PROVIDER, log in with the rhema TUI, \
      or store one in a profile";
 
-/// The provider a kind's turns ride on: the raw adapter under the
-/// shared retry, so a transient failure costs a pause instead of the
-/// session (see `rhema_provider::Retrying`). `Ok(None)` when the kind's
-/// credentials do not resolve; `llama-cpp` is keyless and always
-/// resolves. A kind outside [`PROVIDERS`] is an error naming the
-/// stored value, never a silent google.
-pub fn provider_for(
+/// Wraps one raw adapter in the retry policy every ACP turn shares.
+fn retrying(built: Built) -> Arc<dyn ModelProvider> {
+    Arc::new(rhema_provider::Retrying::new(built.provider))
+}
+
+/// Builds one kind from a specific stored instance, or from the environment
+/// when `instance` is `None`. Endpoint, request shape, upstream routing, and
+/// credentials all come from that same instance, so selecting a non-active
+/// login cannot silently reuse the active login's settings.
+fn built_for(
     kind: &str,
+    instance: Option<&ProviderInstance>,
     profile: &Profile,
     llama_url: Option<&str>,
     secrets: Option<&dyn SecretStore>,
-) -> Result<Option<Arc<dyn ModelProvider>>, String> {
-    // An unknown spelling is an error naming it, never a silent
-    // `auth_required`, the same gate `resolve` applies. Credential
-    // resolution stays here, settings vocabulary; the registry's rows
-    // are wiring only. A keyed kind with no key is `Ok(None)` (the
-    // client reads `auth_required`).
+) -> Result<Option<Built>, String> {
     let kind = known_kind(kind)?;
+    let key = match instance {
+        Some(instance) => profile.instance_api_key(instance, secrets),
+        None => profile.api_key(kind, secrets),
+    };
+    let base_url = instance.and_then(|instance| profile.instance_url(instance));
+    let api = instance.and_then(|instance| instance.api.map(rhema_config::ProviderApi::as_str));
+    let upstream = (kind == "openrouter")
+        .then_some(instance)
+        .flatten()
+        .and_then(|instance| instance.upstream.as_ref())
+        .and_then(rhema_config::UpstreamRouting::provider_object);
     let llama_url = llama_url
         .map(str::to_owned)
+        .or_else(|| instance.and_then(|instance| profile.instance_url(instance)))
         .unwrap_or_else(|| profile.llama_cpp_url());
-    let route = stored_route(profile, kind);
-    let upstream = stored_upstream(profile, kind);
-    let key = profile.api_key(kind, secrets);
     let built = match kind {
         "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
         _ => {
             let Some(key) = key.as_deref() else {
-                // No key, no provider, `auth_required` to the client.
                 return Ok(None);
             };
             build(
                 kind,
                 Some(key),
                 None,
-                route.as_deref(),
-                stored_api(profile, kind),
+                base_url.as_deref(),
+                api,
                 upstream.as_ref(),
             )
         }
     }
     .map_err(|err| err.to_string())?;
-    Ok(Some(Arc::new(rhema_provider::Retrying::new(
-        built.provider,
-    ))))
+    Ok(Some(built))
 }
 
-/// Splits a model select value into the provider kind to ride on and
-/// the model to run. `<kind>/<model>` names the kind, and the rest of
-/// the value is the model id, which may itself carry slashes
-/// (OpenRouter's `vendor/model` ids). A bare value stays on the
-/// session's current kind, and so does a `<current kind>/…` prefix
-/// (`mock`, under the mock feature). A slash value whose first segment
-/// names neither a [`PROVIDERS`] kind nor the current kind is a client
-/// bug and errors, rather than leaking as a model id.
-pub fn split_switch(
-    value: &str,
-    current_kind: &str,
-) -> Result<(Option<&'static str>, String), String> {
-    let Some((head, model)) = value.split_once('/') else {
-        return Ok((None, value.to_owned()));
-    };
-    if let Some(kind) = PROVIDERS.iter().find(|known| **known == head) {
-        return Ok((Some(kind), model.to_owned()));
-    }
-    if head == current_kind {
-        return Ok((None, model.to_owned()));
-    }
-    Err(format!(
-        "unknown provider kind \"{head}\" in model choice \"{value}\""
-    ))
+/// The provider a kind's turns ride on. Its active stored instance wins;
+/// without one, the environment supplies the backend. `Ok(None)` means the
+/// credentials do not resolve, which the serve layer reports as auth_required.
+pub fn provider_for(
+    kind: &str,
+    profile: &Profile,
+    llama_url: Option<&str>,
+    secrets: Option<&dyn SecretStore>,
+) -> Result<Option<Arc<dyn ModelProvider>>, String> {
+    let kind = known_kind(kind)?;
+    let instance = profile
+        .instance_for_provider(kind)
+        .map(|(_, instance)| instance);
+    Ok(built_for(kind, instance, profile, llama_url, secrets)?.map(retrying))
 }
 
-/// The provider one stored instance calls for, by the instance's name
-/// in the profile: the raw adapter under the shared retry. The
-/// subagent wire's `<namespace>/<model>` spellings resolve through
-/// this, one namespace per logged-in instance. `None` when the
-/// profile holds no such instance or its credentials do not resolve.
+/// The provider one stored instance calls for, by its raw profile name.
+/// `None` when the instance is absent, unknown, or has no usable credentials.
 pub fn provider_for_instance(
     name: &str,
     profile: &Profile,
@@ -313,38 +327,86 @@ pub fn provider_for_instance(
     secrets: Option<&dyn SecretStore>,
 ) -> Option<Arc<dyn ModelProvider>> {
     let instance = profile.instances.get(name)?;
-    let kind = known_kind(&instance.provider).ok()?;
-    let llama_url = llama_url
-        .map(str::to_owned)
-        .unwrap_or_else(|| profile.llama_cpp_url());
-    let base_url = profile.instance_url(instance);
-    // The route override travels with the kinds that carry one, the
-    // same rule `provider_for` applies to the kind's active instance.
-    let route = matches!(kind, "zai" | "opencode" | "mistral" | "mistral-vibe")
-        .then(|| base_url.clone())
-        .flatten();
-    let api = instance.api.map(rhema_config::ProviderApi::as_str);
-    let upstream = (kind == "openrouter")
-        .then_some(instance.upstream.as_ref())
-        .flatten()
-        .and_then(rhema_config::UpstreamRouting::provider_object);
-    let key = profile.instance_api_key(instance, secrets);
-    let built = match kind {
-        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
-        _ => {
-            let key = key.as_deref()?;
-            build(
-                kind,
-                Some(key),
-                None,
-                route.as_deref(),
-                api,
-                upstream.as_ref(),
-            )
-        }
+    built_for(
+        &instance.provider,
+        Some(instance),
+        profile,
+        llama_url,
+        secrets,
+    )
+    .ok()
+    .flatten()
+    .map(retrying)
+}
+
+/// Resolves the namespace in a model select value. A normalized instance
+/// name selects that exact login. A provider kind remains accepted for older
+/// clients and canonicalizes to the kind's active instance when one exists.
+pub fn resolve_qualified(
+    namespace: &str,
+    model: String,
+    profile: &Profile,
+    llama_url: Option<&str>,
+    secrets: Option<&dyn SecretStore>,
+) -> Result<Option<Resolved>, String> {
+    let mut matches = profile
+        .instance_entries()
+        .into_iter()
+        .filter(|(name, _)| normalize_instance_name(name) == namespace);
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!(
+            "provider instance namespace \"{namespace}\" is ambiguous; rename one of the instances"
+        ));
     }
-    .ok()?;
-    Some(Arc::new(rhema_provider::Retrying::new(built.provider)))
+    if let Some((name, instance)) = first {
+        let kind = known_kind(&instance.provider)
+            .map_err(|err| format!("provider instance {name:?}: {err}"))?;
+        let provider = built_for(kind, Some(instance), profile, llama_url, secrets)?.map(retrying);
+        return Ok(provider.map(|provider| Resolved {
+            kind,
+            namespace: normalize_instance_name(name),
+            provider,
+            model,
+        }));
+    }
+
+    let kind = known_kind(namespace).map_err(|_| {
+        format!("unknown provider instance or kind \"{namespace}\" in model choice")
+    })?;
+    let canonical = model_namespace(
+        profile.instance_for_provider(kind).map(|(name, _)| name),
+        kind,
+    );
+    let provider = provider_for(kind, profile, llama_url, secrets)?;
+    Ok(provider.map(|provider| Resolved {
+        kind,
+        namespace: canonical,
+        provider,
+        model,
+    }))
+}
+
+/// Splits a model select value into an optional replacement namespace and
+/// the model id. The first slash separates the namespace; later slashes stay
+/// in the model id. A bare value or the current namespace keeps the session's
+/// provider. Namespace validation happens in [`resolve_qualified`].
+pub fn split_switch<'a>(
+    value: &'a str,
+    current_namespace: &str,
+) -> Result<(Option<&'a str>, String), String> {
+    let Some((head, model)) = value.split_once('/') else {
+        return Ok((None, value.to_owned()));
+    };
+    if head.is_empty() || model.is_empty() {
+        return Err(format!(
+            "invalid model choice \"{value}\"; expected namespace/model"
+        ));
+    }
+    if head == current_namespace {
+        return Ok((None, model.to_owned()));
+    }
+    Ok((Some(head), model.to_owned()))
 }
 
 #[cfg(test)]
@@ -518,14 +580,14 @@ mod tests {
     }
 
     #[test]
-    fn the_opencode_kind_reads_its_own_stored_route() {
+    fn the_active_instance_supplies_the_startup_namespace() {
         let mut profile = Profile {
             provider: Some("opencode".into()),
-            instance: Some("Go".into()),
+            instance: Some("OpenCode Go".into()),
             ..Profile::default()
         };
         profile.upsert_instance(
-            "Go",
+            "OpenCode Go",
             ProviderInstance {
                 provider: "opencode".into(),
                 api_key: Some("ockey".into()),
@@ -535,15 +597,83 @@ mod tests {
                 upstream: None,
             },
         );
-        assert_eq!(
-            stored_route(&profile, "opencode").as_deref(),
-            Some("https://opencode.ai/inference/go/openai/v1")
-        );
-        assert_eq!(
-            stored_route(&profile, "zai"),
+        let resolved = resolve(&profile, None, None, None, None)
+            .expect("a stored key resolves")
+            .expect("the active instance resolves");
+        assert_eq!(resolved.kind, "opencode");
+        assert_eq!(resolved.namespace, "opencode-go");
+    }
+
+    #[test]
+    fn instance_namespaces_select_each_login_and_kind_values_stay_compatible() {
+        let mut profile = Profile {
+            provider: Some("zai".into()),
+            instance: Some("GLM Coding Plan".into()),
+            ..Profile::default()
+        };
+        for name in ["GLM Coding Plan", "Zai Backup"] {
+            profile.upsert_instance(
+                name,
+                ProviderInstance {
+                    provider: "zai".into(),
+                    api_key: Some("zkey".into()),
+                    secret_ref: None,
+                    base_url: None,
+                    api: None,
+                    upstream: None,
+                },
+            );
+        }
+
+        let selected = resolve_qualified(
+            "zai-backup",
+            "glm-5.3-flash".to_owned(),
+            &profile,
             None,
-            "another kind never reads OpenCode's route"
+            None,
+        )
+        .expect("a named instance resolves")
+        .expect("the stored key resolves");
+        assert_eq!(selected.kind, "zai");
+        assert_eq!(selected.namespace, "zai-backup");
+        assert_eq!(selected.model, "glm-5.3-flash");
+
+        let legacy = resolve_qualified("zai", "glm-5.3-flash".to_owned(), &profile, None, None)
+            .expect("a kind fallback resolves")
+            .expect("the active instance's key resolves");
+        assert_eq!(legacy.namespace, "glm-coding-plan");
+
+        let targets = catalog_targets(&profile);
+        let instances: Vec<&str> = targets
+            .iter()
+            .filter(|target| target.instance.is_some())
+            .map(|target| target.namespace.as_str())
+            .collect();
+        assert_eq!(instances, ["glm-coding-plan", "zai-backup"]);
+        assert!(
+            targets
+                .iter()
+                .all(|target| target.kind != "zai" || target.instance.is_some()),
+            "a kind with stored instances has no duplicate environment row"
         );
+    }
+
+    #[test]
+    fn colliding_normalized_instance_names_are_an_error() {
+        let mut profile = Profile::default();
+        for name in ["Local One", "local-one"] {
+            profile.upsert_instance(
+                name,
+                ProviderInstance {
+                    provider: "llama-cpp".into(),
+                    ..ProviderInstance::default()
+                },
+            );
+        }
+        let err = resolve_qualified("local-one", "local".to_owned(), &profile, None, None)
+            .err()
+            .expect("two raw names share one namespace");
+        assert!(err.contains("ambiguous"), "{err}");
     }
 
     #[test]
@@ -568,46 +698,51 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_prefixed_choice_names_the_kind_and_keeps_the_slashed_id() {
-        let (kind, model) =
-            split_switch("openrouter/z-ai/glm-5.3", "llama-cpp").expect("a kind switch");
-        assert_eq!(kind, Some("openrouter"));
+    fn a_namespaced_choice_keeps_the_slashed_model_id() {
+        let (namespace, model) =
+            split_switch("openrouter/z-ai/glm-5.3", "llama-cpp").expect("a namespace switch");
+        assert_eq!(namespace, Some("openrouter"));
         assert_eq!(model, "z-ai/glm-5.3");
     }
 
     #[test]
-    fn a_bare_choice_stays_on_the_current_kind() {
-        let (kind, model) = split_switch("mirai-s-27b", "llama-cpp").expect("a bare choice");
-        assert_eq!(kind, None);
+    fn a_bare_choice_stays_on_the_current_instance() {
+        let (namespace, model) = split_switch("mirai-s-27b", "llama-cpp").expect("a bare choice");
+        assert_eq!(namespace, None);
         assert_eq!(model, "mirai-s-27b");
     }
 
     #[test]
-    fn the_current_kind_prefix_is_taken_off_without_a_rebuild() {
-        // `mock` is not a PROVIDERS name: the mock feature's sessions
-        // switch models through their own kind prefix.
-        let (kind, model) = split_switch("mock/other-model", "mock").expect("a mock choice");
-        assert_eq!(kind, None);
+    fn the_current_namespace_prefix_is_taken_off_without_a_rebuild() {
+        let (namespace, model) = split_switch("mock/other-model", "mock").expect("a mock choice");
+        assert_eq!(namespace, None);
         assert_eq!(model, "other-model");
+
+        let (namespace, model) = split_switch("glm-coding-plan/vendor/model", "glm-coding-plan")
+            .expect("an instance choice");
+        assert_eq!(namespace, None);
+        assert_eq!(model, "vendor/model");
     }
 
     #[test]
-    fn a_kind_prefix_that_is_the_current_kind_still_resolves() {
-        let (kind, model) =
-            split_switch("llama-cpp/local", "llama-cpp").expect("a same-kind switch");
-        assert_eq!(kind, Some("llama-cpp"));
-        assert_eq!(model, "local");
-    }
-
-    #[test]
-    fn an_unknown_kind_prefix_is_an_error_not_a_model_id() {
-        let err = split_switch("bogus/model", "llama-cpp").expect_err("an unknown kind");
+    fn an_unknown_namespace_is_an_error_not_a_model_id() {
+        let err = resolve_qualified("bogus", "model".to_owned(), &Profile::default(), None, None)
+            .err()
+            .expect("an unknown namespace");
         assert!(err.contains("bogus"));
     }
 
     #[test]
     fn a_prefix_that_merely_starts_with_a_kind_name_is_not_that_kind() {
-        let err = split_switch("openrouterish/model", "llama-cpp").expect_err("a near miss");
+        let err = resolve_qualified(
+            "openrouterish",
+            "model".to_owned(),
+            &Profile::default(),
+            None,
+            None,
+        )
+        .err()
+        .expect("a near miss");
         assert!(err.contains("openrouterish"));
     }
 }

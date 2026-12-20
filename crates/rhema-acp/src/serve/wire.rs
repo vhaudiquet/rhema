@@ -4,6 +4,19 @@
 
 use super::*;
 
+/// Optional desktop features, negotiated in initialize's `_meta`.
+/// Clients that do not read this object keep the baseline ACP behavior.
+pub(crate) fn initialize_meta(steering: bool) -> Meta {
+    Meta::from_iter([(
+        "rs.rhema/capabilities".to_owned(),
+        serde_json::json!({
+            "version": 1,
+            "steering": steering,
+            "mcp": true
+        }),
+    )])
+}
+
 /// The reasoning effort a switch value names. `Default` parses
 /// nowhere: over ACP it is not exposed, so a client cannot set it.
 pub(crate) fn effort_of(value: &str) -> Option<ThinkingEffort> {

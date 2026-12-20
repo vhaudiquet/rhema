@@ -121,6 +121,10 @@ rhema acp
 
 An editor launches the above command and directly talks ACP with Rhema Code.
 
+`rhema acp` serves protocol v2 by default; `--protocol v1` retains the older request/response turn contract. Model select values use `<instance>/<model>`, so profiles with several logins for one provider keep every catalog row distinct. Older `<provider-kind>/<model>` switches still resolve through the active instance when the kind matches.
+
+The initialize metadata advertises Rhema extensions under `rs.rhema/capabilities`. Protocol v2 accepts plain-text prompts as steering while a turn runs and marks those updates with `rs.rhema/steering`; v1 keeps baseline ACP prompt queuing. Clients that do not read the extension metadata retain baseline ACP behavior.
+
 ### Profiles
 
 Rhema Code ships with two default profiles `work` and `personal` that let you manage your different subscription contexts. Each profile can store any amount of subscription instances. The profile you choose in a folder is remembered there, and its subfolders inherit it until one of them chooses its own.

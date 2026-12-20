@@ -226,7 +226,18 @@ async fn a_prompt_answers_on_acceptance_and_streams() {
             PermissionOptionId::new("allow-once"),
         )),
         async move |cx| {
-            initialize(&cx).await;
+            let init = initialize(&cx).await;
+            assert!(
+                init.capabilities
+                    .auth
+                    .as_ref()
+                    .is_some_and(|auth| auth.status.is_some())
+            );
+            let capabilities =
+                &init.meta.expect("Rhema capability metadata")["rs.rhema/capabilities"];
+            assert_eq!(capabilities["version"], serde_json::json!(1));
+            assert_eq!(capabilities["steering"], serde_json::json!(true));
+            assert_eq!(capabilities["mcp"], serde_json::json!(true));
             let session = new_session(&cx, &workspace).await;
             let select = session
                 .config_options
@@ -276,8 +287,15 @@ async fn a_prompt_answers_on_acceptance_and_streams() {
             // The user message echo carries the accepted id.
             let echoes = echoed_user_messages(&collected);
             assert_eq!(echoes.len(), 1);
+            wait_until(
+                &collected,
+                |updates| state_flips(updates) == vec!["running", "idle"],
+                "the first turn's close",
+            )
+            .await;
 
-            // A second prompt serves; its echo and chunks append.
+            // A second prompt after that close starts its own turn; its
+            // echo and chunks append.
             let second: PromptResponse = cx
                 .send_request(prompt_of(&session, "more"))
                 .block_task()
@@ -418,11 +436,138 @@ async fn a_slash_command_parks_behind_the_foreground_turn() {
     let _ = outcome;
 }
 
-/// A prompt behind a running turn is accepted immediately, then runs
-/// when the running turn ends; `session/cancel` drops the parked one,
-/// already answered, without touching the next session state.
+/// Plain text submitted during a turn interrupts the active tool call
+/// and runs as the next generation on the same agent. The chain keeps
+/// one submission and one Running/Idle bracket, like the TUI.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parked_prompt_is_accepted_then_cancelled_silently() {
+async fn a_text_prompt_steers_the_running_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let collected = updates.clone();
+
+    let outcome = with_agent(
+        options(
+            vec![
+                reply_call("call-1", "sleep 2"),
+                reply("steered answer"),
+                reply("unreachable"),
+            ],
+            &session_dir,
+        ),
+        updates,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let _: PromptResponse = cx
+                .send_request(prompt_of(&session, "run the tool"))
+                .block_task()
+                .await
+                .expect("the first prompt is accepted");
+            wait_until(
+                &collected,
+                |updates| {
+                    updates.iter().any(|update| {
+                        matches!(
+                            update,
+                            SessionUpdate::ToolCallUpdate(call)
+                                if call.tool_call_id.0.to_string() == "call-1"
+                        )
+                    })
+                },
+                "the first tool call",
+            )
+            .await;
+
+            let _: PromptResponse = cx
+                .send_request(prompt_of(&session, "look instead"))
+                .block_task()
+                .await
+                .expect("the steering prompt is accepted");
+            wait_until(
+                &collected,
+                |updates| {
+                    text_chunks(updates) == vec!["steered answer".to_owned()]
+                        && state_flips(updates) == vec!["running", "running", "idle"]
+                },
+                "the steered answer and the chain's single close",
+            )
+            .await;
+
+            let echoes = {
+                let collected = collected.lock().unwrap();
+                collected
+                    .iter()
+                    .filter_map(|update| match update {
+                        SessionUpdate::UserMessage(message) => Some(message.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let steering_boundaries = collected
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|update| {
+                    matches!(
+                        update,
+                        SessionUpdate::StateUpdate(StateUpdate::Running(running))
+                            if running.meta.as_ref()
+                                .and_then(|meta| meta.get("rs.rhema/steering"))
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                    )
+                })
+                .count();
+            assert_eq!(steering_boundaries, 1);
+            assert_eq!(echoes.len(), 2);
+            assert!(echoes[0].meta.value().is_none());
+            assert_eq!(
+                echoes[1]
+                    .meta
+                    .value()
+                    .and_then(|meta| meta.get("rs.rhema/steering"))
+                    .and_then(serde_json::Value::as_bool),
+                Some(true)
+            );
+
+            let saved = saved_session(&session_dir, &session);
+            let user_texts = saved
+                .history
+                .iter()
+                .filter(|message| message.role == Role::User)
+                .map(|message| {
+                    message
+                        .content
+                        .iter()
+                        .filter_map(|content| match content {
+                            Content::Text(text) => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(user_texts, vec!["run the tool", "look instead"]);
+            let ledger = snapshot(&saved).expect("the ledger parses");
+            assert_eq!(ledger.len(), 1, "one record for the steered chain");
+            assert!(ledger.iter().all(|record| record.status == Status::Done));
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+/// `session/cancel` wins over a steering prompt that is already
+/// accepted. The unanswered generation closes once and no parked work
+/// runs afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_wins_over_a_steering_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("ws");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -431,7 +576,7 @@ async fn a_parked_prompt_is_accepted_then_cancelled_silently() {
     let collected = updates.clone();
 
     // The bash tool really runs `sleep 2`: the first turn stays
-    // running while the second prompt arrives.
+    // running while the steering prompt and cancel arrive.
     let outcome = with_agent(
         options(
             vec![reply_call("call-1", "sleep 2"), reply("unreachable")],
@@ -454,14 +599,14 @@ async fn a_parked_prompt_is_accepted_then_cancelled_silently() {
                 .expect("first");
             let _ = first;
 
-            // The parked prompt also answers on acceptance.
+            // The steering prompt also answers on acceptance.
             let second: PromptResponse = cx
                 .send_request(prompt_of(&session, "parked"))
                 .block_task()
                 .await
                 .expect("second");
 
-            // Cancel ends the running turn and drops the parked one.
+            // Cancel ends the running turn and drops the steered one.
             cx.send_notification(CancelSessionNotification::new(session.clone()))?;
             let _ = second;
 

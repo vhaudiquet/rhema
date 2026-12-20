@@ -192,7 +192,8 @@ async fn serve_connection(
                                 "Uses the API keys and profiles stored in the rhema config",
                             ),
                         )])
-                        .agent_info(Implementation::new("rhema", env!("CARGO_PKG_VERSION"))),
+                        .agent_info(Implementation::new("rhema", env!("CARGO_PKG_VERSION")))
+                        .meta(initialize_meta(false)),
                 )
             },
             on_receive_request!(),
@@ -247,21 +248,22 @@ async fn serve_connection(
                     let agent = HostAgent::new(app.agent_config(
                         backend.provider,
                         app.thinking(),
-                        App::reasoning_levels(&catalog, backend.kind, &backend.model),
+                        App::reasoning_levels(&catalog, &backend.namespace, &backend.model),
                         &backend.model,
                         &request.cwd,
                         &id,
                     ))
                     .map_err(|err| Error::internal_error().data(err.to_string()))?;
                     let config_options =
-                        app.config_selects(backend.kind, &backend.model, app.thinking(), &catalog);
+                        app.config_selects(&backend.namespace, &backend.model, app.thinking(), &catalog);
                     let (context_size, pricing) =
-                        App::card_facts(&catalog, backend.kind, &backend.model);
+                        App::card_facts(&catalog, &backend.namespace, &backend.model);
                     let slot = SessionSlot {
                         transcript: agent.transcript_mirror(),
                         meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(agent.session()))),
                         chain_active: false,
                         kind: backend.kind,
+                        namespace: backend.namespace.clone(),
                         provider,
                         agent: Some(agent),
                         model: backend.model.clone(),
@@ -273,6 +275,8 @@ async fn serve_connection(
                         title: None,
                         titled: false,
                         cancel: None,
+                        steer: None,
+                        steerable: false,
                         dispatch: Arc::new(Mutex::new(())),
                         inflight_save: None,
                         queued: std::collections::VecDeque::new(),
@@ -368,7 +372,7 @@ async fn serve_connection(
                         app.agent_config(
                             backend.provider,
                             app.thinking(),
-                            App::reasoning_levels(&catalog, backend.kind, &backend.model),
+                            App::reasoning_levels(&catalog, &backend.namespace, &backend.model),
                             &backend.model,
                             &request.cwd,
                             &request.session_id.0,
@@ -392,14 +396,15 @@ async fn serve_connection(
                     );
                     let id = request.session_id.0.to_string();
                     let config_options =
-                        app.config_selects(backend.kind, &backend.model, app.thinking(), &catalog);
+                        app.config_selects(&backend.namespace, &backend.model, app.thinking(), &catalog);
                     let (context_size, pricing) =
-                        App::card_facts(&catalog, backend.kind, &backend.model);
+                        App::card_facts(&catalog, &backend.namespace, &backend.model);
                     let slot = SessionSlot {
                         transcript: agent.transcript_mirror(),
                         meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(agent.session()))),
                         chain_active: false,
                         kind: backend.kind,
+                        namespace: backend.namespace.clone(),
                         provider,
                         agent: Some(agent),
                         model: backend.model.clone(),
@@ -411,6 +416,8 @@ async fn serve_connection(
                         title: restored_title.clone(),
                         titled: restored_title.is_some(),
                         cancel: None,
+                        steer: None,
+                        steerable: false,
                         dispatch: Arc::new(Mutex::new(())),
                         inflight_save: None,
                         queued: std::collections::VecDeque::new(),
@@ -556,6 +563,7 @@ async fn serve_connection(
                         // A turn is in flight: the prompt is parked,
                         // answered when its own turn ends.
                         Ok(Route::Parked) => Ok(()),
+                        Ok(Route::Steered) => unreachable!("v1 prompts do not steer"),
                         Ok(Route::Run(run)) => {
                             let crate::serve::app::RunRoute {
                                 agent,
@@ -565,6 +573,7 @@ async fn serve_connection(
                                 prompt,
                                 images,
                                 cancelled,
+                                steered: _,
                             } = *run;
                             // Routing installed the cancel watcher before
                             // the chain spawned, so an immediate cancel
@@ -746,6 +755,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
             };
             match route {
                 Route::Parked => {}
+                Route::Steered => unreachable!("v1 prompts do not steer"),
                 Route::Run(run) => {
                     let crate::serve::app::RunRoute {
                         agent,
@@ -755,6 +765,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                         prompt,
                         images,
                         cancelled,
+                        steered: _,
                     } = *run;
                     tokio::spawn(prompt_chain(
                         app.clone(),

@@ -20,17 +20,17 @@ use agent_client_protocol::Stdio;
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
-    AbsolutePath, AgentCapabilities, AuthState, AuthStatusRequest, AuthStatusResponse,
-    AvailableCommand, AvailableCommandInput, CancelSessionNotification, Command, ContentBlock,
-    ContentChunk, DeleteSessionRequest, DeleteSessionResponse, ErrorStopReason, ImageContent,
-    Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
-    ListSessionsResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity,
-    PromptCapabilities, PromptImageCapabilities, PromptRequest, PromptResponse,
-    ResumeSessionRequest, SessionCapabilities, SessionDeleteCapabilities, SessionId, SessionInfo,
-    SessionListCursor, SessionStatus, SessionStatusCapabilities, SessionStatusRequest,
-    SessionStatusResponse, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StateUpdate, StopReason, TextCommandInput, TextContent,
-    UpdateSessionNotification, UserMessage,
+    AbsolutePath, AgentAuthCapabilities, AgentCapabilities, AuthState, AuthStatusCapabilities,
+    AuthStatusRequest, AuthStatusResponse, AvailableCommand, AvailableCommandInput,
+    CancelSessionNotification, Command, ContentBlock, ContentChunk, DeleteSessionRequest,
+    DeleteSessionResponse, ErrorStopReason, ImageContent, Implementation, InitializeRequest,
+    InitializeResponse, ListSessionsRequest, ListSessionsResponse, MessageId, NewSessionRequest,
+    NewSessionResponse, Notice, NoticeSeverity, PromptCapabilities, PromptImageCapabilities,
+    PromptRequest, PromptResponse, ResumeSessionRequest, SessionCapabilities,
+    SessionDeleteCapabilities, SessionId, SessionInfo, SessionListCursor, SessionStatus,
+    SessionStatusCapabilities, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StateUpdate, StopReason,
+    TextCommandInput, TextContent, UpdateSessionNotification, UserMessage,
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, Error, on_receive_notification, on_receive_request};
@@ -90,15 +90,21 @@ pub async fn serve_v2_over(
                         Implementation::new("rhema", env!("CARGO_PKG_VERSION")),
                     )
                     .capabilities(
-                        AgentCapabilities::new().session(
-                            SessionCapabilities::new()
-                                .prompt(
-                                    PromptCapabilities::new().image(PromptImageCapabilities::new()),
-                                )
-                                .delete(SessionDeleteCapabilities::new())
-                                .status(SessionStatusCapabilities::new()),
-                        ),
-                    ),
+                        AgentCapabilities::new()
+                            .auth(
+                                AgentAuthCapabilities::new().status(AuthStatusCapabilities::new()),
+                            )
+                            .session(
+                                SessionCapabilities::new()
+                                    .prompt(
+                                        PromptCapabilities::new()
+                                            .image(PromptImageCapabilities::new()),
+                                    )
+                                    .delete(SessionDeleteCapabilities::new())
+                                    .status(SessionStatusCapabilities::new()),
+                            ),
+                    )
+                    .meta(super::wire::initialize_meta(true)),
                 )
             },
             on_receive_request!(),
@@ -355,6 +361,7 @@ async fn make_slot(
         ));
     };
     let kind = backend.kind;
+    let namespace = backend.namespace.clone();
     let model = backend.model.clone();
     let provider = backend.provider.clone();
     // The catalog lands before the agent builds: its card for the
@@ -364,13 +371,13 @@ async fn make_slot(
     let agent = HostAgent::new(app.agent_config(
         backend.provider.clone(),
         app.thinking(),
-        App::reasoning_levels(&catalog, kind, &model),
+        App::reasoning_levels(&catalog, &namespace, &model),
         &model,
         &workspace,
         id,
     ))
     .map_err(|err| Error::internal_error().data(err.to_string()))?;
-    let (context_size, pricing) = App::card_facts(&catalog, kind, &model);
+    let (context_size, pricing) = App::card_facts(&catalog, &namespace, &model);
     let slot = SessionSlot {
         transcript: agent.transcript_mirror(),
         meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(
@@ -378,6 +385,7 @@ async fn make_slot(
         ))),
         chain_active: false,
         kind,
+        namespace,
         provider,
         agent: Some(agent),
         model,
@@ -389,6 +397,8 @@ async fn make_slot(
         title: None,
         titled: false,
         cancel: None,
+        steer: None,
+        steerable: false,
         dispatch: Arc::new(Mutex::new(())),
         inflight_save: None,
         queued: std::collections::VecDeque::new(),
@@ -413,6 +423,16 @@ fn running_state(automatic: bool) -> SessionUpdate {
     SessionUpdate::StateUpdate(StateUpdate::Running(state))
 }
 
+/// A repeated Running marks the exact generation boundary. Acceptance
+/// can arrive earlier, while the previous answer is still streaming;
+/// clients fold that answer here, after its future stops being polled.
+fn steering_state() -> SessionUpdate {
+    let state = agent_client_protocol::v2::schema::RunningStateUpdate::new().meta(
+        serde_json::Map::from_iter([("rs.rhema/steering".to_owned(), serde_json::json!(true))]),
+    );
+    SessionUpdate::StateUpdate(StateUpdate::Running(state))
+}
+
 fn send(cx: &ConnectionTo<Client>, session_id: &SessionId, update: SessionUpdate) {
     // A send fails only when the connection is gone; the turn keeps
     // running, the client just stopped listening.
@@ -430,7 +450,7 @@ async fn new_session(
     let id = app.fresh_id();
     let (slot, backend) = make_slot(app, &id, workspace).await?;
     let selects = app.config_selects(
-        backend.kind,
+        &backend.namespace,
         &backend.model,
         app.thinking(),
         &slot.catalog_rows,
@@ -512,7 +532,7 @@ async fn resume_session(
         app.agent_config(
             backend.provider.clone(),
             app.thinking(),
-            App::reasoning_levels(&catalog, backend.kind, &backend.model),
+            App::reasoning_levels(&catalog, &backend.namespace, &backend.model),
             &backend.model,
             &request.cwd.0,
             &request.session_id.0,
@@ -529,8 +549,8 @@ async fn resume_session(
         &changes,
     );
     replay_v2(cx, &request.session_id, agent.session());
-    let selects = app.config_selects(backend.kind, &backend.model, app.thinking(), &catalog);
-    let (context_size, pricing) = App::card_facts(&catalog, backend.kind, &backend.model);
+    let selects = app.config_selects(&backend.namespace, &backend.model, app.thinking(), &catalog);
+    let (context_size, pricing) = App::card_facts(&catalog, &backend.namespace, &backend.model);
     let slot = SessionSlot {
         transcript: agent.transcript_mirror(),
         meter: Arc::new(Mutex::new(crate::sink::SessionMeter::from_session(
@@ -538,6 +558,7 @@ async fn resume_session(
         ))),
         chain_active: false,
         kind: backend.kind,
+        namespace: backend.namespace.clone(),
         provider: backend.provider.clone(),
         agent: Some(agent),
         model: backend.model.clone(),
@@ -549,6 +570,8 @@ async fn resume_session(
         title: restored_title.clone(),
         titled: restored_title.is_some(),
         cancel: None,
+        steer: None,
+        steerable: false,
         dispatch: Arc::new(Mutex::new(())),
         inflight_save: None,
         queued: std::collections::VecDeque::new(),
@@ -714,26 +737,38 @@ async fn prompt(
     let message_id = MessageId::new(app.fresh_id());
     // Commands use the same queue as model prompts. Running one in
     // place would let its answer and Idle update interleave with the
-    // foreground turn and look like that turn's own output.
+    // foreground turn and look like that turn's own output. Plain text
+    // without images steers instead, matching the TUI's live composer.
     let command = known_command(&prompt);
     if !command {
         app.remember_title(&session_id.0, &prompt);
-        // The echo lands before the acceptance: the client applies its
-        // own message to the history it renders, in agent order.
-        send(
-            &cx,
-            &session_id,
-            SessionUpdate::UserMessage(
-                UserMessage::new(message_id.clone())
-                    .content(MaybeUndefined::Value(request.prompt.clone())),
-            ),
-        );
     }
-    let route = app.route_prompt(&session_id.0, prompt, images, None);
+    let route = app.route_prompt_v2(&session_id.0, prompt, images, command);
+    let steering = matches!(&route, Ok(Route::Steered));
+    if !command && route.is_ok() {
+        // The echo lands before the acceptance: the client applies its
+        // own message to the history it renders, in agent order. The
+        // namespaced marker records the steering route. A repeated
+        // Running with the same marker later tells clients the exact
+        // generation boundary where the old answer stops; older clients
+        // can ignore both markers.
+        let echo = UserMessage::new(message_id.clone())
+            .content(MaybeUndefined::Value(request.prompt.clone()));
+        let echo = if steering {
+            echo.meta(serde_json::Map::from_iter([(
+                "rs.rhema/steering".to_owned(),
+                serde_json::json!(true),
+            )]))
+        } else {
+            echo
+        };
+        send(&cx, &session_id, SessionUpdate::UserMessage(echo));
+    }
     match route {
-        // A turn is in flight: acceptance went out immediately. The
-        // chain sends Running only when this prompt actually executes.
-        Ok(Route::Parked) => {
+        // Parked prompts get their own Running/Idle pair later. A
+        // steered prompt joins the active pair; if the old generation
+        // already finished, the finish drain gives it the next pair.
+        Ok(Route::Parked) | Ok(Route::Steered) => {
             let _ = responder.respond(PromptResponse::new(message_id));
         }
         Ok(Route::Run(run)) => {
@@ -745,6 +780,7 @@ async fn prompt(
                 images,
                 responder: _,
                 cancelled,
+                steered,
             } = *run;
             // Routing installed the cancel watcher before acceptance:
             // a client may cancel as soon as it sees the message id.
@@ -766,6 +802,7 @@ async fn prompt(
                 automatic,
                 Some((agent, memory)),
                 cancelled,
+                steered,
             ));
         }
         Err(err) => return Err(err),
@@ -918,6 +955,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
             // prompt is model input, not a user message echo.
             match route {
                 Route::Parked => {}
+                Route::Steered => unreachable!("automatic routes do not steer"),
                 Route::Run(run) => {
                     let crate::serve::app::RunRoute {
                         agent,
@@ -927,6 +965,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                         images,
                         responder: _,
                         cancelled,
+                        steered,
                     } = *run;
                     tokio::spawn(prompt_chain(
                         app.clone(),
@@ -937,6 +976,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                         automatic,
                         Some((agent, memory)),
                         cancelled,
+                        steered,
                     ));
                 }
             }
@@ -959,6 +999,7 @@ async fn prompt_chain(
     mut automatic: Option<rhema_runtime_kit::monitor::AutomaticPrompt>,
     taken: Option<(HostAgent, Arc<Mutex<AlwaysMemory>>)>,
     cancelled: watch::Receiver<bool>,
+    mut steered: crate::serve::app::SteerReceiver,
 ) {
     let mut _chain = crate::serve::app::ChainRestore {
         app: app.clone(),
@@ -1026,11 +1067,12 @@ async fn prompt_chain(
                 automatic.take(),
                 &mut taken,
                 cancelled.take(),
+                &mut steered,
             )
             .await;
         }
         first = false;
-        match app.next_in_chain(&session_id.0) {
+        match app.next_in_chain_v2(&session_id.0, &mut steered) {
             Some(super::app::ChainNext::Prompt(next, next_cancelled)) => {
                 prompt = next.prompt;
                 images = next.images;
@@ -1056,11 +1098,12 @@ async fn run_one_turn(
     app: &Arc<App>,
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
-    prompt: String,
-    images: Vec<rhema_core::Image>,
-    automatic: Option<rhema_runtime_kit::monitor::AutomaticPrompt>,
+    mut prompt: String,
+    mut images: Vec<rhema_core::Image>,
+    mut automatic: Option<rhema_runtime_kit::monitor::AutomaticPrompt>,
     taken: &mut Option<(HostAgent, Arc<Mutex<AlwaysMemory>>)>,
     cancelled: Option<watch::Receiver<bool>>,
+    steered: &mut crate::serve::app::SteerReceiver,
 ) {
     let (agent, memory) = taken.take().unwrap_or_else(|| {
         app.take_agent(&session_id.0).expect(
@@ -1097,92 +1140,108 @@ async fn run_one_turn(
         return;
     };
     let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
-    let answer_id = MessageId::new(app.fresh_id());
-    let mut sink = AcpSink2::new(cx.clone(), session_id.clone(), answer_id).measuring(
-        meter,
-        context_size,
-        pricing,
-    );
     let approval = Arc::new(AcpApproval2::new(cx.clone(), session_id.clone(), memory));
-    let turn_submission = {
-        let agent = restore.agent.as_mut().expect("the guard was just filled");
-        agent.set_approval(approval);
-        app.stamp_driver_state(&session_id.0, agent.session_mut());
-        if app.base.is_some() {
-            let app = Arc::clone(app);
-            let slot_id = session_id.0.to_string();
-            agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                app.note_history_len(&slot_id, session.history.len());
-                let mut session = session.clone();
-                let app = Arc::clone(&app);
-                let slot_id = slot_id.clone();
-                Box::pin(async move {
-                    let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-                    // Publish before spawning: the blocking task can start
-                    // on another thread immediately, and a cancel must
-                    // already see the write it needs to wait for.
-                    app.set_inflight_save(&slot_id, Some(done_rx));
-                    let save_app = Arc::clone(&app);
-                    let save_id = slot_id.clone();
-                    let handle = tokio::task::spawn_blocking(move || {
-                        let saved = save_app.save(&save_id, &mut session);
-                        done_tx.send_replace(true);
-                        saved
-                    });
-                    handle
-                        .await
-                        .map_err(|err| rhema_core::CommitError(err.to_string()))?
-                        .map_err(rhema_core::CommitError)
-                })
-            })));
-        } else {
-            let app = Arc::clone(app);
-            let slot_id = session_id.0.to_string();
-            agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                app.note_history_len(&slot_id, session.history.len());
-                Box::pin(async { Ok(()) })
-            })));
-        }
-        let at = rhema_submissions::now();
-        let submission =
-            match rhema_submissions::turn::submit(agent.session_mut(), prompt.clone(), at) {
-                Ok(record) => record,
-                Err(err) => {
-                    stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
-                    return;
-                }
-            };
-        if let Err(err) =
-            rhema_submissions::turn::start(agent.session_mut(), &submission.id, &prompt, at)
+    let turn_submission =
         {
-            let _ = rhema_submissions::cancel(agent.session_mut(), &submission.id, at);
-            stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
-            return;
-        }
-        if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
-            let _ = rhema_submissions::settle(
-                agent.session_mut(),
-                &submission.id,
-                rhema_submissions::Outcome::Cancelled,
-                at,
-            );
-            stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
-            return;
-        }
-        let mut message =
-            rhema_core::Message::text_with_images(rhema_core::Role::User, prompt, images);
-        if let Some(automatic) = automatic {
-            rhema_runtime_kit::monitor::annotate_automatic(&mut message, &automatic);
-        }
-        let turn = agent.turn_message(message, &mut sink);
-        tokio::pin!(turn);
-        let outcome = tokio::select! {
-            biased;
-            _ = cancelled_turn(cancelled) => None,
-            result = &mut turn => Some(result),
+            let agent = restore.agent.as_mut().expect("the guard was just filled");
+            agent.set_approval(approval);
+            app.stamp_driver_state(&session_id.0, agent.session_mut());
+            if app.base.is_some() {
+                let app = Arc::clone(app);
+                let slot_id = session_id.0.to_string();
+                agent.set_commit_hook(Some(Box::new(move |session: &Session| {
+                    app.note_history_len(&slot_id, session.history.len());
+                    let mut session = session.clone();
+                    let app = Arc::clone(&app);
+                    let slot_id = slot_id.clone();
+                    Box::pin(async move {
+                        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+                        // Publish before spawning: the blocking task can start
+                        // on another thread immediately, and a cancel must
+                        // already see the write it needs to wait for.
+                        app.set_inflight_save(&slot_id, Some(done_rx));
+                        let save_app = Arc::clone(&app);
+                        let save_id = slot_id.clone();
+                        let handle = tokio::task::spawn_blocking(move || {
+                            let saved = save_app.save(&save_id, &mut session);
+                            done_tx.send_replace(true);
+                            saved
+                        });
+                        handle
+                            .await
+                            .map_err(|err| rhema_core::CommitError(err.to_string()))?
+                            .map_err(rhema_core::CommitError)
+                    })
+                })));
+            } else {
+                let app = Arc::clone(app);
+                let slot_id = session_id.0.to_string();
+                agent.set_commit_hook(Some(Box::new(move |session: &Session| {
+                    app.note_history_len(&slot_id, session.history.len());
+                    Box::pin(async { Ok(()) })
+                })));
+            }
+            let at = rhema_submissions::now();
+            let submission =
+                match rhema_submissions::turn::submit(agent.session_mut(), prompt.clone(), at) {
+                    Ok(record) => record,
+                    Err(err) => {
+                        stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
+                        return;
+                    }
+                };
+            if let Err(err) =
+                rhema_submissions::turn::start(agent.session_mut(), &submission.id, &prompt, at)
+            {
+                let _ = rhema_submissions::cancel(agent.session_mut(), &submission.id, at);
+                stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
+                return;
+            }
+            if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
+                let _ = rhema_submissions::settle(
+                    agent.session_mut(),
+                    &submission.id,
+                    rhema_submissions::Outcome::Cancelled,
+                    at,
+                );
+                stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
+                return;
+            }
+            // A steered text prompt drops this future at its current await
+            // and runs as the next generation on the same agent. The next
+            // turn revives any committed calls, as the TUI does. An
+            // interrupted generation keeps the current submission and
+            // Running/Idle bracket; only the final generation settles it.
+            let outcome =
+                loop {
+                    let answer_id = MessageId::new(app.fresh_id());
+                    let mut sink = AcpSink2::new(cx.clone(), session_id.clone(), answer_id)
+                        .measuring(meter.clone(), context_size, pricing);
+                    let mut message = rhema_core::Message::text_with_images(
+                        rhema_core::Role::User,
+                        std::mem::take(&mut prompt),
+                        std::mem::take(&mut images),
+                    );
+                    if let Some(automatic) = automatic.take() {
+                        rhema_runtime_kit::monitor::annotate_automatic(&mut message, &automatic);
+                    }
+                    let turn = agent.turn_message(message, &mut sink);
+                    tokio::pin!(turn);
+                    tokio::select! {
+                        biased;
+                        _ = cancelled_turn(cancelled.clone()) => break None,
+                        result = &mut turn => break Some(result),
+                        Some(next) = steered.recv() => {
+                            debug_assert!(next.responder.is_none(), "v2 answered on acceptance");
+                            send(cx, session_id, steering_state());
+                            prompt = next.prompt;
+                            images = next.images;
+                            automatic = next.automatic;
+                        }
+                    }
+                };
+            (outcome, submission.id)
         };
-        (outcome, submission.id)
-    };
     let (outcome, turn_id) = turn_submission;
     if let Some(agent) = restore.agent.as_mut() {
         agent.set_commit_hook(None);
@@ -1272,5 +1331,12 @@ mod tests {
             panic!("foreground work opens a Running update");
         };
         assert!(running.meta.is_none());
+
+        let SessionUpdate::StateUpdate(StateUpdate::Running(running)) = steering_state() else {
+            panic!("steering marks a Running generation boundary");
+        };
+        let meta = running.meta.expect("steering Running metadata");
+        assert_eq!(meta["rs.rhema/steering"], serde_json::json!(true));
+        assert_eq!(meta.len(), 1);
     }
 }

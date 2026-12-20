@@ -283,6 +283,11 @@ async fn a_prompt_streams_and_the_session_serves_again() {
             let init = initialize(&cx).await;
             assert!(init.agent_capabilities.load_session);
             assert_eq!(init.auth_methods.len(), 1);
+            let capabilities =
+                &init.meta.expect("Rhema capability metadata")["rs.rhema/capabilities"];
+            assert_eq!(capabilities["version"], serde_json::json!(1));
+            assert_eq!(capabilities["steering"], serde_json::json!(false));
+            assert_eq!(capabilities["mcp"], serde_json::json!(true));
 
             let session = new_session(&cx, &workspace).await.session_id;
 
@@ -988,7 +993,7 @@ async fn the_model_picker_advertises_the_active_model_and_switches_it() {
             let session = new_session(&cx, &workspace).await;
 
             // session/new advertises a Model select whose current value
-            // is the model the agent runs on, in the `<kind>/<model>`
+            // is the model the agent runs on, in the `<instance>/<model>`
             // shape every choice value carries ("mock" under the mock
             // feature), and the choice's description names its provider.
             let select = session

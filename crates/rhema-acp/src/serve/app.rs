@@ -72,6 +72,9 @@ pub(crate) struct QueuedPrompt {
     pub(crate) prompt: String,
     pub(crate) automatic: Option<AutomaticPrompt>,
     pub(crate) images: Vec<rhema_core::Image>,
+    /// Whether plain text may interrupt this prompt's generation.
+    /// Commands and automatic job/subagent turns clear it.
+    pub(crate) steerable: bool,
     /// v1 answers when the turn ends; v2 answered on acceptance, so
     /// there is nothing left to settle.
     pub(crate) responder: Option<Responder<PromptResponse>>,
@@ -80,6 +83,14 @@ pub(crate) struct QueuedPrompt {
 /// The prompts one session may hold waiting for its turn. Real
 /// type-ahead is a sentence or two; the cap is the guard, not a quota.
 const MAX_QUEUED: usize = 8;
+
+/// Text prompts waiting to interrupt the active generation. The TUI
+/// bounds this channel separately from its finishing-race queue; ACP
+/// falls back to the ordinary prompt queue when this one is full.
+const STEER_QUEUE_CAP: usize = 64;
+
+pub(crate) type SteerSender = tokio::sync::mpsc::Sender<QueuedPrompt>;
+pub(crate) type SteerReceiver = tokio::sync::mpsc::Receiver<QueuedPrompt>;
 
 /// The prompt that starts its turn now: the agent out of the slot,
 /// its memory, and the prompt whole.
@@ -93,6 +104,10 @@ pub(crate) struct RunRoute {
     /// Installed before the route returns, so an immediate cancel cannot
     /// fall between acceptance and the prompt task starting.
     pub(crate) cancelled: watch::Receiver<bool>,
+    /// v2 text prompts sent here interrupt the active generation. The
+    /// receiver stays with the whole prompt chain, including the gap
+    /// between two turns, so a finishing-race submit is not lost.
+    pub(crate) steered: SteerReceiver,
 }
 
 /// The next step in a prompt chain, decided under the session lock.
@@ -108,6 +123,9 @@ pub(crate) enum Route {
     Run(Box<RunRoute>),
     /// Parked behind a running turn; the chain answers it later.
     Parked,
+    /// Accepted onto the running chain's steering channel. The active
+    /// generation drops and this prompt runs next without an Idle edge.
+    Steered,
 }
 
 /// One live session: the agent between turns, the cancel sender of the
@@ -118,6 +136,8 @@ pub(crate) struct SessionSlot {
     /// name, or `"mock"` under the mock feature. A model switch may
     /// change it; the provider moves with it.
     pub(crate) kind: &'static str,
+    /// The normalized instance namespace the model picker advertises.
+    pub(crate) namespace: String,
     /// The provider the agent's turns run on; a model switch that names
     /// another kind replaces it.
     pub(crate) provider: Arc<dyn ModelProvider>,
@@ -164,6 +184,10 @@ pub(crate) struct SessionSlot {
     pub(crate) titled: bool,
     /// The watch sender the prompt task listens to; `None` when idle.
     pub(crate) cancel: Option<watch::Sender<bool>>,
+    /// The v2 steering sender paired with the chain's receiver.
+    pub(crate) steer: Option<SteerSender>,
+    /// Whether the generation currently checked out accepts user steering.
+    pub(crate) steerable: bool,
     /// Serializes command dispatch with cancellation. A command either
     /// finishes before cancel takes this lock or sees the cancelled flag.
     pub(crate) dispatch: Arc<Mutex<()>>,
@@ -397,6 +421,7 @@ fn slot_facts(slot: &SessionSlot) -> serde_json::Value {
         "cwd": slot.workspace.to_string_lossy(),
         "title": slot.title,
         "kind": slot.kind,
+        "instance": slot.namespace,
         "model": slot.model,
     })
 }
@@ -696,6 +721,7 @@ impl App {
         if let Some(replies) = &self.options.mock_replies {
             return Some(backend::Resolved {
                 kind: "mock",
+                namespace: "mock".to_owned(),
                 provider: Arc::new(rhema_core::MockProvider::new(replies.iter().cloned())),
                 model: self
                     .options
@@ -743,6 +769,7 @@ impl App {
                         .unwrap_or_else(|| "mock".to_owned());
                     vec![backend::CatalogRow {
                         provider: "mock",
+                        namespace: "mock".to_owned(),
                         card: rhema_provider::ModelCard {
                             id: model.clone(),
                             display_name: model,
@@ -985,11 +1012,11 @@ impl App {
     /// The card of the model a session runs on, from its catalog rows.
     pub(crate) fn card_for<'a>(
         rows: &'a [backend::CatalogRow],
-        kind: &str,
+        namespace: &str,
         model: &str,
     ) -> Option<&'a rhema_provider::ModelCard> {
         rows.iter()
-            .find(|row| row.provider == kind && row.card.id == model)
+            .find(|row| row.namespace == namespace && row.card.id == model)
             .map(|row| &row.card)
     }
 
@@ -998,10 +1025,10 @@ impl App {
     /// unknown, not "none reasoning".
     pub(crate) fn reasoning_levels(
         rows: &[backend::CatalogRow],
-        kind: &str,
+        namespace: &str,
         model: &str,
     ) -> Vec<ThinkingEffort> {
-        Self::card_for(rows, kind, model)
+        Self::card_for(rows, namespace, model)
             .map(|card| card.reasoning_levels.clone())
             .unwrap_or_default()
     }
@@ -1009,10 +1036,10 @@ impl App {
     /// The current model's window and prices, from the session's rows.
     pub(crate) fn card_facts(
         rows: &[backend::CatalogRow],
-        kind: &str,
+        namespace: &str,
         model: &str,
     ) -> (Option<u64>, Option<rhema_provider::Pricing>) {
-        match Self::card_for(rows, kind, model) {
+        match Self::card_for(rows, namespace, model) {
             Some(card) => (card.input_token_limit, card.pricing),
             None => (None, None),
         }
@@ -1022,17 +1049,17 @@ impl App {
     /// the model it runs on and the effort it thinks with.
     pub(crate) fn config_selects(
         &self,
-        kind: &str,
+        namespace: &str,
         model: &str,
         thinking: ThinkingEffort,
         rows: &[backend::CatalogRow],
     ) -> Vec<SessionConfigOption> {
-        let mut selects = self.model_select(kind, model, rows);
+        let mut selects = self.model_select(namespace, model, rows);
         // The select shows the level the request will carry, not the raw
         // stored one: a `medium` on a model advertising only
         // low/high/max reads and rebuilds as `high`.
         selects.push(
-            self.thinking_select(thinking.nearest(&Self::reasoning_levels(rows, kind, model))),
+            self.thinking_select(thinking.nearest(&Self::reasoning_levels(rows, namespace, model))),
         );
         selects
     }
@@ -1074,7 +1101,7 @@ impl App {
     }
 
     /// The `Model` select one session carries: the model it runs on is
-    /// the current value, `<kind>/<model>`, and every catalog row is
+    /// the current value, `<instance>/<model>`, and every catalog row is
     /// a choice, led by the current model when the catalog does not
     /// list it (a `--model` override, or its provider's slice failed to
     /// fetch). Each choice's description carries its provider and the
@@ -1082,26 +1109,26 @@ impl App {
     /// client can show pricing and context window beside the name.
     pub(crate) fn model_select(
         &self,
-        kind: &str,
+        namespace: &str,
         model: &str,
         rows: &[backend::CatalogRow],
     ) -> Vec<SessionConfigOption> {
-        let current = format!("{kind}/{model}");
+        let current = format!("{namespace}/{model}");
         let mut options = Vec::with_capacity(rows.len() + 1);
-        let current_card = rows
+        let current_row = rows
             .iter()
-            .find(|row| row.provider == kind && row.card.id == model)
-            .map(|row| &row.card);
+            .find(|row| row.namespace == namespace && row.card.id == model);
+        let current_card = current_row.map(|row| &row.card);
         options.push(
             SessionConfigSelectOption::new(current.clone(), model.to_owned())
-                .description(match current_card {
-                    Some(card) => card_description(kind, card),
-                    None => kind.to_owned(),
+                .description(match current_row {
+                    Some(row) => card_description(row.provider, &row.card),
+                    None => namespace.to_owned(),
                 })
                 .meta(current_card.and_then(card_meta)),
         );
         for row in rows {
-            let value = format!("{}/{}", row.provider, row.card.id);
+            let value = row.qualified();
             if value == current {
                 continue;
             }
@@ -1325,16 +1352,46 @@ impl App {
         }
     }
 
-    /// Routes a prompt for a session: the agent, when it is home, out
-    /// for the prompt to run now; `Parked` when a turn is in flight,
-    /// the prompt behind it, answered when its own turn ends. The
-    /// route, agent take, and cancel installation share one lock.
+    /// Routes a v1 prompt. V1 keeps its original park-and-answer
+    /// contract; v2 opts into steering through [`Self::route_prompt_v2`].
     pub(crate) fn route_prompt(
         &self,
         id: &str,
         prompt: String,
         images: Vec<rhema_core::Image>,
         responder: Option<Responder<PromptResponse>>,
+    ) -> Result<Route, Error> {
+        self.route_prompt_inner(id, prompt, images, responder, false, false)
+    }
+
+    /// Routes a v2 prompt. Plain text can interrupt an active user
+    /// generation when no earlier prompt is parked. Commands, images,
+    /// and text behind them keep their arrival order on the ordinary
+    /// queue. `command` also marks the new generation as not steerable
+    /// while it runs.
+    pub(crate) fn route_prompt_v2(
+        &self,
+        id: &str,
+        prompt: String,
+        images: Vec<rhema_core::Image>,
+        command: bool,
+    ) -> Result<Route, Error> {
+        let allow_steer = !command && images.is_empty();
+        self.route_prompt_inner(id, prompt, images, None, allow_steer, !command)
+    }
+
+    /// The route, agent take, cancel installation, and steering send
+    /// share one lock. That makes the finishing race explicit: either
+    /// the chain receives the prompt before it marks itself idle, or a
+    /// later route starts a fresh chain.
+    fn route_prompt_inner(
+        &self,
+        id: &str,
+        prompt: String,
+        images: Vec<rhema_core::Image>,
+        responder: Option<Responder<PromptResponse>>,
+        allow_steer: bool,
+        steerable: bool,
     ) -> Result<Route, Error> {
         let mut sessions = self.lock();
         let Some(slot) = sessions.get_mut(id) else {
@@ -1348,7 +1405,10 @@ impl App {
             self.note_history_len(id, agent.session().history.len());
             slot.chain_active = true;
             let (cancel, cancelled) = watch::channel(false);
+            let (steer, steered) = tokio::sync::mpsc::channel(STEER_QUEUE_CAP);
             slot.cancel = Some(cancel);
+            slot.steer = Some(steer);
+            slot.steerable = steerable;
             return Ok(Route::Run(Box::new(RunRoute {
                 agent,
                 automatic: None,
@@ -1357,19 +1417,48 @@ impl App {
                 prompt,
                 images,
                 cancelled,
+                steered,
             })));
+        }
+        let mut queued = QueuedPrompt {
+            prompt,
+            automatic: None,
+            images,
+            responder,
+            steerable,
+        };
+        let cancelled = slot
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| *cancel.subscribe().borrow());
+        // A prompt submitted after cancel joins the ordinary queue. The
+        // old chain discards only steering buffered before that cancel,
+        // then gives this prompt a fresh cancel generation.
+        if allow_steer
+            && slot.steerable
+            && slot.queued.is_empty()
+            && !cancelled
+            && queued.images.is_empty()
+            && let Some(steer) = slot.steer.as_ref()
+        {
+            match steer.try_send(queued) {
+                Ok(()) => return Ok(Route::Steered),
+                Err(tokio::sync::mpsc::error::TrySendError::Full(returned)) => {
+                    queued = returned;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(Error::invalid_request().data(format!(
+                        "session {id} is finishing its turn; send the prompt again"
+                    )));
+                }
+            }
         }
         if slot.queued.len() >= MAX_QUEUED {
             return Err(Error::invalid_request().data(format!(
                 "session {id} already holds {MAX_QUEUED} prompts; wait for one to finish"
             )));
         }
-        slot.queued.push_back(QueuedPrompt {
-            prompt,
-            automatic: None,
-            images,
-            responder,
-        });
+        slot.queued.push_back(queued);
         Ok(Route::Parked)
     }
 
@@ -1379,17 +1468,60 @@ impl App {
     pub(crate) fn next_in_chain(&self, id: &str) -> Option<ChainNext> {
         let mut sessions = self.lock();
         let slot = sessions.get_mut(id)?;
+        Some(Self::next_locked(slot))
+    }
+
+    /// V2's chain also drains text that raced the previous generation's
+    /// completion. The drain and the next/idle decision share the route
+    /// lock, so a sender cannot land between an empty check and Idle.
+    /// Cancellation discards buffered steering instead of running it.
+    pub(crate) fn next_in_chain_v2(
+        &self,
+        id: &str,
+        steered: &mut SteerReceiver,
+    ) -> Option<ChainNext> {
+        let mut sessions = self.lock();
+        let slot = sessions.get_mut(id)?;
+        let cancelled = slot
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| *cancel.subscribe().borrow());
+        // Accepted work is drained without the new-arrival cap. These
+        // prompts already have acceptance responses; leaving one in the
+        // receiver could drop it when the chain closes.
+        let mut buffered = Vec::new();
+        while let Ok(queued) = steered.try_recv() {
+            // V2 answered on acceptance, so a steered prompt has no
+            // responder left to settle when cancel drops it. Post-cancel
+            // prompts never enter this channel; routing parks them.
+            if !cancelled {
+                buffered.push(queued);
+            }
+        }
+        // Steering requires the ordinary queue to be empty at arrival.
+        // Every prompt parked since then is therefore newer than all the
+        // buffered steering work, even when this finish won the race.
+        for queued in buffered.into_iter().rev() {
+            slot.queued.push_front(queued);
+        }
+        Some(Self::next_locked(slot))
+    }
+
+    fn next_locked(slot: &mut SessionSlot) -> ChainNext {
         if let Some(queued) = slot.queued.pop_front() {
+            slot.steerable = queued.steerable;
             // The old turn's sender may already be cancelled. Install
             // this prompt's receiver before it leaves the queue so a
             // cancel in the between-turn gap cannot be lost.
             let (cancel, cancelled) = watch::channel(false);
             slot.cancel = Some(cancel);
-            return Some(ChainNext::Prompt(Box::new(queued), cancelled));
+            return ChainNext::Prompt(Box::new(queued), cancelled);
         }
         slot.chain_active = false;
         slot.cancel = None;
-        Some(ChainNext::Idle)
+        slot.steer = None;
+        slot.steerable = false;
+        ChainNext::Idle
     }
 
     /// Parks the done flag of the commit-hook save that just
@@ -1498,6 +1630,8 @@ impl App {
             };
             slot.chain_active = false;
             slot.cancel = None;
+            slot.steer = None;
+            slot.steerable = false;
             // This cleanup runs only when a chain unwinds. Its parked
             // prompts have no task left to run them, so cancel them
             // instead of letting a later chain execute them out of order.
@@ -1513,13 +1647,11 @@ impl App {
         self.flush_automatic(id);
     }
 
-    /// Swaps the session's model, and, when the choice names another
-    /// provider kind, the provider with it: the agent is rebuilt over
-    /// the session's existing history, so the conversation continues
-    /// under the new model. Returns both selects with their new
-    /// current values (the client re-renders its pickers). An unknown
-    /// session or a turn in flight is `invalid_request`; a bad choice
-    /// value or a kind whose credentials do not resolve is
+    /// Swaps the session's model and, when the choice names another
+    /// instance, the provider with it. The agent is rebuilt over the
+    /// session's existing history. Returns both selects with their new
+    /// current values. An unknown session or a turn in flight is
+    /// `invalid_request`; a bad choice or missing credentials is
     /// `invalid_params` naming the fix.
     pub(crate) fn switch_model(
         &self,
@@ -1528,17 +1660,18 @@ impl App {
     ) -> Result<Vec<SessionConfigOption>, Error> {
         // The swap runs under the lock; the selects are built once it
         // is released, since `model_select` borrows `self` again.
-        let (kind, model, thinking, rows) = {
+        let (namespace, model, thinking, rows) = {
             let mut sessions = self.lock();
             let slot = sessions.get_mut(id).ok_or_else(|| {
                 Error::invalid_request()
                     .data("unknown session, or a turn is already running for it")
             })?;
-            let (kind, model) = backend::split_switch(value, slot.kind)
+            let (namespace, model) = backend::split_switch(value, &slot.namespace)
                 .map_err(|message| Error::invalid_params().data(message))?;
-            let provider = match kind {
-                Some(kind) => backend::provider_for(
-                    kind,
+            let resolved = match namespace {
+                Some(namespace) => backend::resolve_qualified(
+                    namespace,
+                    model,
                     &self.effective,
                     self.options.llama_url.as_deref(),
                     self.secrets.as_deref(),
@@ -1546,13 +1679,21 @@ impl App {
                 .map_err(|message| Error::invalid_params().data(message))?
                 .ok_or_else(|| {
                     Error::invalid_params().data(format!(
-                        "no usable credentials for {kind}; log in once with the \
+                        "no usable credentials for {namespace}; log in once with the \
                          rhema TUI or set its API key"
                     ))
                 })?,
-                None => slot.provider.clone(),
+                None => backend::Resolved {
+                    kind: slot.kind,
+                    namespace: slot.namespace.clone(),
+                    provider: slot.provider.clone(),
+                    model,
+                },
             };
-            let kind = kind.unwrap_or(slot.kind);
+            let kind = resolved.kind;
+            let namespace = resolved.namespace;
+            let provider = resolved.provider;
+            let model = resolved.model;
             let previous_agent = slot.agent.as_ref().ok_or_else(|| {
                 Error::invalid_request()
                     .data("unknown session, or a turn is already running for it")
@@ -1573,7 +1714,7 @@ impl App {
                 self.agent_config(
                     provider.clone(),
                     slot.thinking,
-                    Self::reasoning_levels(&slot.catalog_rows, kind, &model),
+                    Self::reasoning_levels(&slot.catalog_rows, &namespace, &model),
                     &model,
                     &slot.workspace,
                     id,
@@ -1582,6 +1723,7 @@ impl App {
             )
             .map_err(|err| Error::internal_error().data(err.to_string()))?;
             slot.kind = kind;
+            slot.namespace = namespace.clone();
             slot.provider = provider;
             slot.model = model.clone();
             // Stamp from the slot already in hand: `stamp_driver_state`
@@ -1592,6 +1734,7 @@ impl App {
                 "cwd": slot.workspace.to_string_lossy(),
                 "title": slot.title,
                 "kind": slot.kind,
+                "instance": slot.namespace,
                 "model": slot.model,
             });
             agent.session_mut().driver_state =
@@ -1599,13 +1742,13 @@ impl App {
             slot.transcript = agent.transcript_mirror();
             slot.agent = Some(agent);
             let rows = slot.catalog_rows.clone();
-            let (context_size, pricing) = Self::card_facts(&rows, kind, &model);
+            let (context_size, pricing) = Self::card_facts(&rows, &namespace, &model);
             slot.context_size = context_size;
             slot.pricing = pricing;
             let thinking = slot.thinking;
-            (kind, model, thinking, rows)
+            (namespace, model, thinking, rows)
         };
-        Ok(self.config_selects(kind, &model, thinking, &rows))
+        Ok(self.config_selects(&namespace, &model, thinking, &rows))
     }
 
     /// Swaps the session's reasoning effort: the agent is rebuilt over
@@ -1624,7 +1767,7 @@ impl App {
             ))
         })?;
         // The swap runs under the lock, as a model switch does.
-        let (kind, model, rows, effort) = {
+        let (namespace, model, rows, effort) = {
             let mut sessions = self.lock();
             let slot = sessions.get_mut(id).ok_or_else(|| {
                 Error::invalid_request()
@@ -1650,7 +1793,7 @@ impl App {
             // level outside its list moves to the nearest one it does
             // (`medium` -> `high` on a low/high/max model), so the slot,
             // the echoed answer, and the request all read one level.
-            let levels = Self::reasoning_levels(&slot.catalog_rows, slot.kind, &slot.model);
+            let levels = Self::reasoning_levels(&slot.catalog_rows, &slot.namespace, &slot.model);
             let effort = effort.nearest(&levels);
             let mut agent = HostAgent::from_session(
                 self.agent_config(
@@ -1670,13 +1813,16 @@ impl App {
             slot.transcript = agent.transcript_mirror();
             slot.agent = Some(agent);
             (
-                slot.kind,
+                slot.namespace.clone(),
                 slot.model.clone(),
                 slot.catalog_rows.clone(),
                 effort,
             )
         };
-        Ok((effort, self.config_selects(kind, &model, effort, &rows)))
+        Ok((
+            effort,
+            self.config_selects(&namespace, &model, effort, &rows),
+        ))
     }
 
     /// The commands a prompt's first line can name. A client lists
@@ -1702,7 +1848,7 @@ impl App {
             CommandSpec::new(
                 "model",
                 "Switch the model this session runs on",
-                "provider/model, as the model picker lists them",
+                "instance/model, as the model picker lists them",
             ),
         ]
     }
@@ -1736,8 +1882,12 @@ impl App {
                     Error::invalid_request()
                         .data("unknown session, or a turn is already running for it")
                 })?;
-                let selects =
-                    self.config_selects(slot.kind, &slot.model, slot.thinking, &slot.catalog_rows);
+                let selects = self.config_selects(
+                    &slot.namespace,
+                    &slot.model,
+                    slot.thinking,
+                    &slot.catalog_rows,
+                );
                 (slot.thinking, selects)
             };
             return Ok(CommandAnswer {
@@ -1768,26 +1918,27 @@ impl App {
     /// answers with the failure the switch names.
     pub(crate) fn model_command(&self, id: &str, args: &str) -> Result<CommandAnswer, Error> {
         if args.is_empty() {
-            let (kind, model, rows, selects) = {
+            let (namespace, model, rows, selects) = {
                 let sessions = self.lock();
                 let slot = sessions.get(id).ok_or_else(|| {
                     Error::invalid_request()
                         .data("unknown session, or a turn is already running for it")
                 })?;
-                let selects =
-                    self.config_selects(slot.kind, &slot.model, slot.thinking, &slot.catalog_rows);
+                let selects = self.config_selects(
+                    &slot.namespace,
+                    &slot.model,
+                    slot.thinking,
+                    &slot.catalog_rows,
+                );
                 (
-                    slot.kind,
+                    slot.namespace.clone(),
                     slot.model.clone(),
                     slot.catalog_rows.clone(),
                     selects,
                 )
             };
-            let mut choices: Vec<String> = rows
-                .iter()
-                .map(|row| format!("{}/{}", row.provider, row.card.id))
-                .collect();
-            let current = format!("{kind}/{model}");
+            let mut choices: Vec<String> = rows.iter().map(|row| row.qualified()).collect();
+            let current = format!("{namespace}/{model}");
             choices.retain(|choice| *choice != current);
             choices.insert(0, current);
             return Ok(CommandAnswer {
@@ -1800,10 +1951,22 @@ impl App {
             });
         }
         match self.switch_model(id, args) {
-            Ok(selects) => Ok(CommandAnswer {
-                message: format!("model switched to {args}"),
-                selects,
-            }),
+            Ok(selects) => {
+                let current = selects
+                    .iter()
+                    .find(|option| option.id.0.as_ref() == "model")
+                    .and_then(|option| match &option.kind {
+                        agent_client_protocol::v1::schema::SessionConfigKind::Select(select) => {
+                            Some(select.current_value.0.as_ref())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(args);
+                Ok(CommandAnswer {
+                    message: format!("model switched to {current}"),
+                    selects,
+                })
+            }
             Err(err) => Ok(CommandAnswer {
                 message: format!("{err}"),
                 selects: Vec::new(),
@@ -2115,7 +2278,10 @@ impl App {
             slot.chain_active = true;
             slot.last_used = std::time::Instant::now();
             let (cancel, cancelled) = watch::channel(false);
+            let (steer, steered) = tokio::sync::mpsc::channel(STEER_QUEUE_CAP);
             slot.cancel = Some(cancel);
+            slot.steer = Some(steer);
+            slot.steerable = false;
             Route::Run(Box::new(RunRoute {
                 agent,
                 automatic: Some(automatic),
@@ -2124,6 +2290,7 @@ impl App {
                 prompt,
                 images: Vec::new(),
                 cancelled,
+                steered,
             }))
         });
         let cards = cards.into_iter().map(|card| card.notice).collect();
@@ -2445,20 +2612,13 @@ pub(crate) fn subagent_providers(
     secrets: Option<std::sync::Arc<dyn rhema_config::secrets::SecretStore>>,
     llama_url: Option<&str>,
 ) -> rhema_host_agent::SubagentProviders {
-    fn normalize(name: &str) -> String {
-        name.trim()
-            .to_lowercase()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("-")
-    }
     let llama_url = llama_url.map(str::to_owned);
     let mut namespaces = Vec::new();
     for (name, _) in profile.instance_entries() {
         if backend::provider_for_instance(name, profile, llama_url.as_deref(), secrets.as_deref())
             .is_some()
         {
-            let namespace = normalize(name);
+            let namespace = backend::normalize_instance_name(name);
             if !namespaces.contains(&namespace) {
                 namespaces.push(namespace);
             }
@@ -2486,7 +2646,7 @@ pub(crate) fn subagent_providers(
             if let Some((name, _)) = owned
                 .instance_entries()
                 .into_iter()
-                .find(|(name, _)| normalize(name) == namespace)
+                .find(|(name, _)| backend::normalize_instance_name(name) == namespace)
             {
                 return backend::provider_for_instance(
                     name,
@@ -2546,6 +2706,7 @@ mod wiring_tests {
         };
         let catalog = vec![backend::CatalogRow {
             provider: "mock",
+            namespace: "mock".to_owned(),
             card: rhema_provider::ModelCard {
                 id: "mock".to_owned(),
                 display_name: "Mock".to_owned(),
@@ -2681,6 +2842,7 @@ mod wiring_tests {
             ))),
             chain_active: !home,
             kind: "mock",
+            namespace: "mock".to_owned(),
             provider,
             agent: home.then_some(agent),
             model: "test-model".to_owned(),
@@ -2692,6 +2854,8 @@ mod wiring_tests {
             title: None,
             titled: false,
             cancel: None,
+            steer: None,
+            steerable: false,
             dispatch: Arc::new(Mutex::new(())),
             inflight_save: None,
             queued: std::collections::VecDeque::new(),
@@ -2723,6 +2887,110 @@ mod wiring_tests {
             config: Some(rhema_config::Settings::default()),
             ..AcpOptions::default()
         })
+    }
+
+    #[test]
+    fn model_switch_uses_the_selected_instance_namespace() {
+        let mut settings = rhema_config::Settings::default();
+        settings.set_for_profile(None, |profile| {
+            profile.provider = Some("zai".to_owned());
+            profile.instance = Some("GLM Coding Plan".to_owned());
+            for name in ["GLM Coding Plan", "Zai Backup"] {
+                profile.upsert_instance(
+                    name,
+                    rhema_config::ProviderInstance {
+                        provider: "zai".to_owned(),
+                        api_key: Some("zkey".to_owned()),
+                        ..rhema_config::ProviderInstance::default()
+                    },
+                );
+            }
+        });
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(settings),
+            ..AcpOptions::default()
+        });
+        let dir = tempfile::tempdir().expect("a temporary workspace");
+        let id = "instance-switch";
+        let mut slot = test_slot(&app, id, dir.path().to_path_buf(), true);
+        let card = |limit| rhema_provider::ModelCard {
+            id: "shared".to_owned(),
+            display_name: "Shared".to_owned(),
+            description: String::new(),
+            input_token_limit: Some(limit),
+            output_token_limit: None,
+            supports_vision: None,
+            supports_chat: true,
+            pricing: None,
+            family: None,
+            release_date: None,
+            reasoning_levels: Vec::new(),
+        };
+        slot.catalog_rows = vec![
+            backend::CatalogRow {
+                provider: "zai",
+                namespace: "glm-coding-plan".to_owned(),
+                card: card(100_000),
+            },
+            backend::CatalogRow {
+                provider: "zai",
+                namespace: "zai-backup".to_owned(),
+                card: card(200_000),
+            },
+        ];
+        app.lock().insert(id.to_owned(), slot);
+
+        let answer = app
+            .model_command(id, "zai/shared")
+            .expect("a legacy kind switch answers");
+        assert_eq!(answer.message, "model switched to glm-coding-plan/shared");
+        let current = answer
+            .selects
+            .iter()
+            .find(|option| option.id.0.as_ref() == "model")
+            .expect("the switch returns the model select");
+        let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) = &current.kind
+        else {
+            panic!("the model option is a select");
+        };
+        assert_eq!(select.current_value.0.as_ref(), "glm-coding-plan/shared");
+
+        let selects = app
+            .switch_model(id, "zai-backup/shared")
+            .expect("the second instance accepts the switch");
+        let model = selects
+            .iter()
+            .find(|option| option.category.as_ref() == Some(&SessionConfigOptionCategory::Model))
+            .expect("the model select");
+        let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) = &model.kind
+        else {
+            panic!("the model option is a select");
+        };
+        assert_eq!(select.current_value.0.as_ref(), "zai-backup/shared");
+        let agent_client_protocol::v1::schema::SessionConfigSelectOptions::Ungrouped(choices) =
+            &select.options
+        else {
+            panic!("the model choices are ungrouped");
+        };
+        let mut values: Vec<&str> = choices
+            .iter()
+            .map(|choice| choice.value.0.as_ref())
+            .collect();
+        values.sort_unstable();
+        assert_eq!(values, ["glm-coding-plan/shared", "zai-backup/shared"]);
+
+        let sessions = app.lock();
+        let slot = sessions.get(id).expect("the switched slot");
+        assert_eq!(slot.kind, "zai");
+        assert_eq!(slot.namespace, "zai-backup");
+        assert_eq!(slot.model, "shared");
+        assert_eq!(slot.context_size, Some(200_000));
+        let agent = slot.agent.as_ref().expect("the rebuilt agent");
+        assert_eq!(
+            agent.session().driver_state["instance"],
+            serde_json::json!("zai-backup")
+        );
     }
 
     #[test]
@@ -3103,6 +3371,7 @@ mod wiring_tests {
             ))),
             chain_active: false,
             kind: "mock",
+            namespace: "mock".to_owned(),
             provider,
             agent: Some(agent),
             model: "test-model".to_owned(),
@@ -3114,6 +3383,8 @@ mod wiring_tests {
             title: None,
             titled: false,
             cancel: None,
+            steer: None,
+            steerable: false,
             dispatch: Arc::new(Mutex::new(())),
             inflight_save: None,
             queued: std::collections::VecDeque::new(),
@@ -3339,6 +3610,190 @@ mod wiring_tests {
         assert!(app.poll_automatic(id).is_none());
         assert_eq!(jobs.take_finished().len(), 1);
         assert_eq!(jobs.take_notifications(), vec![line]);
+    }
+
+    #[test]
+    fn a_prompt_after_cancel_survives_the_discarded_steering_buffer() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-post-cancel-steering";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let Ok(Route::Run(run)) = app.route_prompt_v2(id, "first".to_owned(), Vec::new(), false)
+        else {
+            panic!("the first prompt runs");
+        };
+        let RunRoute { mut steered, .. } = *run;
+        assert!(matches!(
+            app.route_prompt_v2(id, "before cancel".to_owned(), Vec::new(), false),
+            Ok(Route::Steered)
+        ));
+        app.cancel(id);
+        assert!(
+            matches!(
+                app.route_prompt_v2(id, "after cancel".to_owned(), Vec::new(), false),
+                Ok(Route::Parked)
+            ),
+            "post-cancel input must not join the discarded steering buffer"
+        );
+
+        let Some(ChainNext::Prompt(queued, cancelled)) = app.next_in_chain_v2(id, &mut steered)
+        else {
+            panic!("the post-cancel prompt dequeues");
+        };
+        assert_eq!(queued.prompt, "after cancel");
+        assert!(!*cancelled.borrow(), "it gets a fresh cancel generation");
+        assert!(
+            steered.try_recv().is_err(),
+            "pre-cancel steering was dropped"
+        );
+    }
+
+    #[test]
+    fn the_finish_drain_preserves_every_accepted_steering_prompt() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-steering-finish-drain";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let Ok(Route::Run(run)) = app.route_prompt_v2(id, "first".to_owned(), Vec::new(), false)
+        else {
+            panic!("the first prompt runs");
+        };
+        let RunRoute { mut steered, .. } = *run;
+        for index in 0..(MAX_QUEUED + 4) {
+            assert!(matches!(
+                app.route_prompt_v2(id, format!("steer {index}"), Vec::new(), false),
+                Ok(Route::Steered)
+            ));
+        }
+
+        let mut prompts = Vec::new();
+        loop {
+            match app.next_in_chain_v2(id, &mut steered) {
+                Some(ChainNext::Prompt(queued, _)) => prompts.push(queued.prompt),
+                Some(ChainNext::Idle) => break,
+                None => panic!("the slot disappears"),
+            }
+        }
+        let expected = (0..(MAX_QUEUED + 4))
+            .map(|index| format!("steer {index}"))
+            .collect::<Vec<_>>();
+        assert_eq!(prompts, expected);
+    }
+
+    #[test]
+    fn the_finish_drain_precedes_later_parked_prompts() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-steering-finish-order";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let Ok(Route::Run(run)) = app.route_prompt_v2(id, "first".to_owned(), Vec::new(), false)
+        else {
+            panic!("the first prompt runs");
+        };
+        let RunRoute { mut steered, .. } = *run;
+        assert!(matches!(
+            app.route_prompt_v2(id, "accepted steer".to_owned(), Vec::new(), false),
+            Ok(Route::Steered)
+        ));
+        assert!(matches!(
+            app.route_prompt_v2(id, "/model".to_owned(), Vec::new(), true),
+            Ok(Route::Parked)
+        ));
+
+        // The old generation finishes before its task receives the steer.
+        let mut prompts = Vec::new();
+        for _ in 0..2 {
+            let Some(ChainNext::Prompt(queued, _)) = app.next_in_chain_v2(id, &mut steered) else {
+                panic!("both accepted prompts dequeue");
+            };
+            prompts.push(queued.prompt);
+        }
+        assert_eq!(prompts, vec!["accepted steer", "/model"]);
+    }
+
+    #[test]
+    fn a_non_steerable_generation_parks_plain_text() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-automatic-not-steerable";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let Ok(Route::Run(run)) = app.route_prompt_v2(id, "/model".to_owned(), Vec::new(), true)
+        else {
+            panic!("the command route runs");
+        };
+        let RunRoute { mut steered, .. } = *run;
+        assert!(matches!(
+            app.route_prompt_v2(id, "user text".to_owned(), Vec::new(), false),
+            Ok(Route::Parked)
+        ));
+        let Some(ChainNext::Prompt(queued, _)) = app.next_in_chain_v2(id, &mut steered) else {
+            panic!("the parked user text dequeues");
+        };
+        assert_eq!(queued.prompt, "user text");
+    }
+
+    #[test]
+    fn text_behind_a_parked_prompt_keeps_arrival_order() {
+        let app = App::new(AcpOptions {
+            mock_replies: Some(Vec::new()),
+            config: Some(rhema_config::Settings::default()),
+            ..AcpOptions::default()
+        });
+        let id = "acp-steering-behind-parked-prompt";
+        app.lock().insert(
+            id.to_owned(),
+            test_slot(&app, id, std::env::temp_dir(), true),
+        );
+        let Ok(Route::Run(run)) = app.route_prompt_v2(id, "first".to_owned(), Vec::new(), false)
+        else {
+            panic!("the first prompt runs");
+        };
+        let RunRoute { mut steered, .. } = *run;
+        assert!(matches!(
+            app.route_prompt_v2(id, "/model".to_owned(), Vec::new(), true),
+            Ok(Route::Parked)
+        ));
+        assert!(
+            matches!(
+                app.route_prompt_v2(id, "later text".to_owned(), Vec::new(), false),
+                Ok(Route::Parked)
+            ),
+            "text must not jump ahead of an earlier parked prompt"
+        );
+
+        let mut prompts = Vec::new();
+        for _ in 0..2 {
+            let Some(ChainNext::Prompt(queued, _)) = app.next_in_chain_v2(id, &mut steered) else {
+                panic!("both parked prompts dequeue");
+            };
+            prompts.push(queued.prompt);
+        }
+        assert_eq!(prompts, vec!["/model", "later text"]);
+        assert!(steered.try_recv().is_err(), "nothing bypassed the queue");
     }
 
     #[test]
