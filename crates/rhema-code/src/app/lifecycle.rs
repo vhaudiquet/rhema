@@ -66,6 +66,29 @@ impl App {
                 self.subscription = result.ok().map(|allowance| (provider, allowance));
                 Vec::new()
             }
+            UiEvent::ProviderUsageLoaded {
+                profile,
+                instance,
+                request,
+                result,
+            } => {
+                let key = (profile, instance);
+                if self
+                    .provider_usage
+                    .get(&key)
+                    .is_some_and(|usage| usage.request == request)
+                {
+                    self.provider_usage.insert(
+                        key,
+                        ProviderUsage {
+                            request,
+                            status: ProviderUsageStatus::Loaded(result),
+                        },
+                    );
+                    self.sync_provider_usage_page();
+                }
+                Vec::new()
+            }
             UiEvent::SandboxAssembled { choice, result } => {
                 self.assembling = None;
                 match result {
@@ -100,11 +123,14 @@ impl App {
                 // that raced the finish rides along as the next turn.
                 let mut effects = self.end_turn(agent, result, steer);
                 effects.push(Effect::FetchUsage);
+                self.refresh_visible_provider_usage(&mut effects);
                 effects
             }
             UiEvent::TurnCancelled { agent, steer } => {
                 self.cancel_finished(agent, steer);
-                vec![Effect::FetchUsage]
+                let mut effects = vec![Effect::FetchUsage];
+                self.refresh_visible_provider_usage(&mut effects);
+                effects
             }
             UiEvent::UpdateChecked { result } => {
                 self.update.check = crate::screens::UpdateCheck::Done(result);

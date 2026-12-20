@@ -40,9 +40,9 @@ use crate::sessions;
 use crate::status::{self, Status, Tracker, first_line};
 use crate::store::{ConfigStore, DiskStore};
 use crate::turn::{
-    spawn_chatgpt_revocation, spawn_clipboard_grab, spawn_model_fetch, spawn_session_listing,
-    spawn_session_resume, spawn_turn_with_accounting, spawn_update_check, spawn_update_install,
-    spawn_usage_fetch,
+    spawn_chatgpt_revocation, spawn_clipboard_grab, spawn_model_fetch, spawn_provider_usage_fetch,
+    spawn_session_listing, spawn_session_resume, spawn_turn_with_accounting, spawn_update_check,
+    spawn_update_install, spawn_usage_fetch,
 };
 use crate::{events::UiEvent, ui};
 
@@ -1277,6 +1277,17 @@ fn dispatch(app: &mut App, tx: &UnboundedSender<UiEvent>, status: &mut Tracker, 
                 return;
             };
             spawn_usage_fetch(backend, tx.clone());
+        }
+        Effect::FetchProviderUsage => {
+            for fetch in app.prepare_provider_usage_fetch() {
+                spawn_provider_usage_fetch(
+                    fetch.profile,
+                    fetch.instance,
+                    fetch.request,
+                    fetch.backend,
+                    tx.clone(),
+                );
+            }
         }
         Effect::StartTurn {
             text,

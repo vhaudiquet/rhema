@@ -287,11 +287,17 @@ impl App {
                     // A dialog is modal: clicks behind it do nothing.
                     return Vec::new();
                 }
-                let was = settings.section == crate::screens::SettingsSection::Models;
+                let previous = settings.section;
                 settings.focus_section(section);
-                let entered = !was && settings.section == crate::screens::SettingsSection::Models;
-                if entered {
+                if previous != crate::screens::SettingsSection::Models
+                    && settings.section == crate::screens::SettingsSection::Models
+                {
                     return self.models_page_opened();
+                }
+                if previous != crate::screens::SettingsSection::Providers
+                    && settings.section == crate::screens::SettingsSection::Providers
+                {
+                    return vec![Effect::FetchProviderUsage];
                 }
                 return Vec::new();
             }
@@ -397,20 +403,22 @@ impl App {
         {
             return vec![Effect::GrabClipboard];
         }
-        // The Models page asks for its catalog the moment it comes up:
-        // the section is read before the key moves it, because the key
-        // handler is what moves it.
+        // Pages that fetch ask the moment they come up: the section is
+        // read before the key moves it, because the key handler moves it.
         let mut entered_models = false;
+        let mut entered_providers = false;
         let routed = match &mut self.screen {
             Screen::Onboarding(wizard) => Routed::Onboarding(wizard.handle_key(key)),
             Screen::Picker(picker) => Routed::Picker(picker.handle_key(key)),
             Screen::Profile(profile) => Routed::Profile(profile.handle_key(key)),
             Screen::Resume(resume) => Routed::Resume(resume.handle_key(key)),
             Screen::Settings(settings) => {
-                let was = settings.section == crate::screens::SettingsSection::Models;
+                let previous = settings.section;
                 let action = settings.handle_key(key);
-                entered_models =
-                    !was && settings.section == crate::screens::SettingsSection::Models;
+                entered_models = previous != crate::screens::SettingsSection::Models
+                    && settings.section == crate::screens::SettingsSection::Models;
+                entered_providers = previous != crate::screens::SettingsSection::Providers
+                    && settings.section == crate::screens::SettingsSection::Providers;
                 Routed::Settings(action)
             }
             Screen::Chat => {
@@ -435,6 +443,9 @@ impl App {
                 let mut effects = self.perform_settings(action);
                 if entered_models {
                     effects.extend(self.models_page_opened());
+                }
+                if entered_providers {
+                    effects.push(Effect::FetchProviderUsage);
                 }
                 effects
             }
@@ -478,7 +489,6 @@ impl App {
                 self.screen = Screen::Chat;
                 Vec::new()
             }
-            SettingsAction::ActivateInstance => self.activate_instance(),
             SettingsAction::RemoveInstance => self.remove_instance(),
             SettingsAction::SelectProfile => {
                 let name = match &self.screen {

@@ -239,6 +239,18 @@ pub enum UiEvent {
         /// thing; `Err` when the fetch failed.
         result: Result<Option<rhema_provider::Allowance>, String>,
     },
+    /// One saved provider instance's account-usage fetch completed.
+    ProviderUsageLoaded {
+        /// The profile whose login was queried.
+        profile: String,
+        /// The instance name in that profile.
+        instance: String,
+        /// The request number, used to drop an older fetch's answer.
+        request: u64,
+        /// The allowance, `None` when the provider reports no usage for
+        /// this login; `Err` when the fetch failed.
+        result: Result<Option<rhema_provider::Allowance>, String>,
+    },
     /// A step of the running login flow: an instruction to render, a
     /// progress note, the credential to persist, or the failure. The
     /// protocol specifics stay in the flow; the app only routes these.

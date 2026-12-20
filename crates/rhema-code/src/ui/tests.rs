@@ -5,7 +5,9 @@ use super::footer::footer_model;
 use super::settings::usage_k;
 use super::*;
 use crate::palette::DARK;
-use crate::screens::{CatalogModel, CurrentModel, ModelPicker, PickerScreen};
+use crate::screens::{
+    CatalogModel, CurrentModel, ModelPicker, PickerScreen, ProviderUsage, ProviderUsageStatus,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -1157,25 +1159,287 @@ fn the_settings_screen_draws_the_sidebar_and_the_page() {
         heading_row.contains("Providers"),
         "the content titles beside the heading: {heading_row}"
     );
-    assert!(text.contains("Profile"), "the page's rows: {text}");
-    assert!(text.contains("personal"), "{text}");
-    assert!(
-        text.contains("google (google)  active"),
-        "the active instance row: {text}"
-    );
+    let page = page_text(&text);
+    assert!(!page.contains("Logins"), "no login heading: {page}");
+    for label in ["Profile ", "Provider ", "Model "] {
+        assert!(!page.contains(label), "no {label:?} field: {page}");
+    }
+    assert!(!page.contains("personal"), "no profile summary: {page}");
+    assert!(page.contains("google (google)"), "the instance row: {page}");
+    assert!(!page.contains(" active"), "no active mark: {page}");
     assert!(
         text.contains("+ Add a new instance..."),
         "the add row: {text}"
     );
     assert!(
-        text.contains("enter activates · d removes"),
-        "the footer hints follow the selected instance: {text}"
+        text.contains("d removes") && !text.contains("enter activates"),
+        "the footer only advertises removal on the selected instance: {text}"
     );
     // Every sidebar row plus the instance and add rows are clickable.
     assert_eq!(
         hits.len(),
         settings.sections().len() + 2,
         "sidebar rows and the two page rows register: {hits:?}"
+    );
+}
+
+#[test]
+fn the_providers_page_shows_account_usage_for_every_login() {
+    let loaded = |amount: &str, kind: &str| {
+        ProviderUsageStatus::Loaded(Ok(Some(rhema_provider::Allowance {
+            amount: amount.to_owned(),
+            kind: kind.to_owned(),
+        })))
+    };
+    let mut settings = crate::screens::SettingsScreen::new();
+    for (name, provider, status) in [
+        ("GLM Coding Plan", "zai", loaded("5h 53% wk 88%", "")),
+        ("OpenCode Go", "opencode", loaded("5h 70% wk 0% mo 50%", "")),
+        ("Mistral API", "mistral", loaded("€12.34", "")),
+        ("OpenRouter", "openrouter", loaded("$4.12", "")),
+        ("GitHub Copilot", "copilot", loaded("238/300", "premium")),
+        ("Google", "google", ProviderUsageStatus::Loaded(Ok(None))),
+        ("DeepSeek", "deepseek", ProviderUsageStatus::Loading),
+        (
+            "Anthropic",
+            "anthropic",
+            ProviderUsageStatus::Loaded(Err("offline".to_owned())),
+        ),
+    ] {
+        settings.stored.upsert_instance(
+            name,
+            rhema_config::ProviderInstance {
+                provider: provider.to_owned(),
+                ..rhema_config::ProviderInstance::default()
+            },
+        );
+        settings
+            .provider_usage
+            .insert(name.to_owned(), ProviderUsage { request: 1, status });
+    }
+
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                false,
+            );
+        })
+        .unwrap();
+    let text: String = (0..40)
+        .map(|y| {
+            (0..120)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let page = page_text(&text);
+    for expected in [
+        "GLM Coding Plan (zai)",
+        "Usage left 5h 53% wk 88%",
+        "OpenCode Go (opencode)",
+        "Usage left 5h 70% wk 0% mo 50%",
+        "Mistral API (mistral)",
+        "Usage left €12.34",
+        "OpenRouter (openrouter)",
+        "Usage left $4.12",
+        "GitHub Copilot (copilot)",
+        "Usage left 238/300 premium",
+        "Google (google)",
+        "Usage left not reported",
+        "DeepSeek (deepseek)",
+        "Usage left loading…",
+        "Anthropic (anthropic)",
+        "Usage left fetch failed · offline",
+    ] {
+        assert!(page.contains(expected), "missing {expected:?}: {page}");
+    }
+    assert_eq!(
+        hits.iter()
+            .filter(|(_, hit)| matches!(hit, crate::app::SettingsHit::PageRow(_)))
+            .count(),
+        9,
+        "usage detail lines do not add click targets: {hits:?}"
+    );
+}
+
+#[test]
+fn low_provider_usage_numbers_use_the_error_color() {
+    fn usage_line(page: &[Line<'static>], name: &str) -> Line<'static> {
+        let row = page
+            .iter()
+            .position(|line| line.to_string().contains(&format!("{name} (zai)")))
+            .expect("the login row");
+        page[row + 1].clone()
+    }
+    fn ink(line: &Line<'static>, number: &str) -> Color {
+        line.spans
+            .iter()
+            .find(|span| span.content.trim() == number)
+            .unwrap_or_else(|| panic!("missing {number:?} in {line:?}"))
+            .style
+            .fg
+            .expect("the number has ink")
+    }
+
+    let mut settings = crate::screens::SettingsScreen::new();
+    for (name, amount, kind) in [
+        ("windows", "5h 70% wk 0% mo 50%", ""),
+        ("percent-boundary", "5h 4.9% wk 5%", ""),
+        ("low-dollars", "$1.99", ""),
+        ("dollar-boundary", "$2.00", ""),
+        ("requests", "238/300", "premium"),
+    ] {
+        settings.stored.upsert_instance(
+            name,
+            rhema_config::ProviderInstance {
+                provider: "zai".to_owned(),
+                ..rhema_config::ProviderInstance::default()
+            },
+        );
+        settings.provider_usage.insert(
+            name.to_owned(),
+            ProviderUsage {
+                request: 1,
+                status: ProviderUsageStatus::Loaded(Ok(Some(rhema_provider::Allowance {
+                    amount: amount.to_owned(),
+                    kind: kind.to_owned(),
+                }))),
+            },
+        );
+    }
+    let (page, ..) = crate::ui::settings::settings_page(&settings, &DARK, 120, None);
+
+    let windows = usage_line(&page, "windows");
+    assert!(windows.to_string().contains("Usage left"));
+    assert_eq!(ink(&windows, "70%"), DARK.text);
+    assert_eq!(ink(&windows, "0%"), DARK.error);
+    assert_eq!(ink(&windows, "50%"), DARK.text);
+
+    let percent = usage_line(&page, "percent-boundary");
+    assert_eq!(ink(&percent, "4.9%"), DARK.error);
+    assert_eq!(ink(&percent, "5%"), DARK.text);
+    assert_eq!(ink(&usage_line(&page, "low-dollars"), "$1.99"), DARK.error);
+    assert_eq!(
+        ink(&usage_line(&page, "dollar-boundary"), "$2.00"),
+        DARK.text
+    );
+    assert_eq!(ink(&usage_line(&page, "requests"), "238/300"), DARK.text);
+}
+
+#[test]
+fn a_provider_usage_error_is_one_bounded_paragraph() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    settings.stored.upsert_instance(
+        "OpenRouter",
+        rhema_config::ProviderInstance {
+            provider: "openrouter".to_owned(),
+            ..rhema_config::ProviderInstance::default()
+        },
+    );
+    settings.provider_usage.insert(
+        "OpenRouter".to_owned(),
+        ProviderUsage {
+            request: 1,
+            status: ProviderUsageStatus::Loaded(Err(format!(
+                "first line\nsecond line \u{1b}[31m{}",
+                "x".repeat(500)
+            ))),
+        },
+    );
+    let (page, ..) = crate::ui::settings::settings_page(&settings, &DARK, 40, None);
+    let text = |line: &ratatui::text::Line| line.to_string();
+    let name = page
+        .iter()
+        .position(|line| text(line).contains("OpenRouter (openrouter)"))
+        .unwrap();
+    let add = page
+        .iter()
+        .position(|line| text(line).contains("+ Add a new instance"))
+        .unwrap();
+    let detail = &page[name + 1..add];
+    assert!(detail.len() <= 5, "the error stays bounded: {detail:?}");
+    assert!(detail.iter().all(|line| !text(line).contains('\n')));
+    let flattened = detail.iter().map(text).collect::<Vec<_>>().join(" ");
+    let flattened = flattened.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flattened.contains("Usage left fetch failed · first line second line"),
+        "{flattened}"
+    );
+    assert!(!flattened.chars().any(char::is_control));
+    assert!(text(detail.last().unwrap()).ends_with('…'));
+}
+
+#[test]
+fn a_short_providers_page_keeps_the_selected_usage_in_view() {
+    let mut settings = crate::screens::SettingsScreen::new();
+    for name in ["first", "second"] {
+        settings.stored.upsert_instance(
+            name,
+            rhema_config::ProviderInstance {
+                provider: "zai".to_owned(),
+                ..rhema_config::ProviderInstance::default()
+            },
+        );
+        settings.provider_usage.insert(
+            name.to_owned(),
+            ProviderUsage {
+                request: 1,
+                status: ProviderUsageStatus::Loaded(Ok(Some(rhema_provider::Allowance {
+                    amount: "5h 53% wk 88%".to_owned(),
+                    kind: String::new(),
+                }))),
+            },
+        );
+    }
+    settings.row = 1;
+    let mut hits = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_settings(
+                frame,
+                &settings,
+                &DARK,
+                &crate::icons::UNICODE,
+                &mut hits,
+                false,
+            );
+        })
+        .unwrap();
+    let rows: Vec<String> = (0..10)
+        .map(|y| {
+            (0..100)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    let name_row = rows
+        .iter()
+        .position(|row| row.contains("second (zai)"))
+        .expect("the selected login stays visible");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Usage left 5h 53% wk 88%")),
+        "its usage line stays visible too: {rows:?}"
+    );
+    let name_hit = hits
+        .iter()
+        .find(|(_, hit)| *hit == crate::app::SettingsHit::PageRow(1))
+        .expect("the selected login is clickable");
+    assert_eq!(name_hit.0.y as usize, name_row);
+    assert!(
+        hits.iter().all(|(rect, hit)| {
+            !matches!(hit, crate::app::SettingsHit::PageRow(_)) || rect.y as usize != name_row + 1
+        }),
+        "the usage detail is not a separate page-row click target: {hits:?}"
     );
 }
 
@@ -1393,6 +1657,7 @@ fn the_subagents_page_lists_the_cap_and_the_default_model() {
     assert!(text.contains("Maximum parallel subagents"), "{text}");
     assert!(text.contains("Default subagent model"), "{text}");
     assert!(text.contains("opencode-go/deepseek-v4.1-flash"), "{text}");
+    assert!(!text.contains("Subagents run one generic prompt"), "{text}");
     let rows: Vec<crate::app::SettingsHit> = hits
         .iter()
         .filter_map(|(_, hit)| (*hit == crate::app::SettingsHit::PageRow(0)).then_some(*hit))
@@ -3236,11 +3501,10 @@ mod scroll_tests {
         assert!(failed.ends_with('✗'), "the failure mark trails: {failed}");
     }
 
-    /// The providers page reports the stored key state: one row per
-    /// instance with its provider, the active one marked, the add row
-    /// closing the list.
+    /// The providers page lists one row per instance with its provider,
+    /// without an active mark, and closes the list with the add row.
     #[test]
-    fn the_providers_page_reports_the_stored_key_state() {
+    fn the_providers_page_lists_instances_without_an_active_mark() {
         let mut settings = crate::screens::SettingsScreen::new();
         settings.stored.instances.insert(
             "home".to_owned(),
@@ -3287,8 +3551,8 @@ mod scroll_tests {
             .flat_map(|y| (0..buffer.area.width).map(move |x| buffer[(x, y)].symbol().to_owned()))
             .collect();
         assert!(screen.contains("home (llama-cpp)"), "{screen}");
-        assert!(screen.contains("work sub (copilot)  active"), "{screen}");
-        assert_eq!(screen.matches(" active").count(), 1, "{screen}");
+        assert!(screen.contains("work sub (copilot)"), "{screen}");
+        assert_eq!(screen.matches(" active").count(), 0, "{screen}");
         assert!(screen.contains("+ Add a new instance..."), "{screen}");
         // One click target per rendered row: the three instance rows.
         let page_rows = hits
@@ -6974,16 +7238,22 @@ fn the_page_header_carries_the_section_and_its_state() {
     settings.profile = "personal".into();
     settings.stored.provider = Some("google".into());
     settings.stored.model = Some("gemini-3".into());
-    let text = |width: usize| {
-        crate::ui::settings::settings_page(&settings, &DARK, width, None)
+    fn text(settings: &crate::screens::SettingsScreen, width: usize) -> String {
+        crate::ui::settings::settings_page(settings, &DARK, width, None)
             .0
             .first()
             .map(|line| line.to_string())
             .unwrap_or_default()
-    };
-    let wide = text(100);
-    assert!(wide.starts_with("Providers "), "{wide}");
-    assert!(wide.ends_with(" personal · google/gemini-3"), "{wide}");
+    }
+    let providers = text(&settings, 100);
+    assert!(providers.starts_with("Providers "), "{providers}");
+    assert!(!providers.contains("personal"), "{providers}");
+    assert!(!providers.contains("google/gemini-3"), "{providers}");
+
+    settings.focus_section(SettingsSection::Profiles);
+    let wide = text(&settings, 100);
+    assert!(wide.starts_with("Profiles "), "{wide}");
+    assert!(wide.ends_with(" personal"), "{wide}");
     assert!(wide.contains('─'), "a rule fills the middle: {wide}");
     assert_eq!(
         unicode_width::UnicodeWidthStr::width(wide.as_str()),
@@ -6991,10 +7261,10 @@ fn the_page_header_carries_the_section_and_its_state() {
         "the header fills the pane exactly"
     );
     // A narrow pane keeps the title and the rule, and drops the state.
-    let narrow = text(30);
-    assert!(narrow.starts_with("Providers "), "{narrow}");
+    let narrow = text(&settings, 15);
+    assert!(narrow.starts_with("Profiles "), "{narrow}");
     assert!(!narrow.contains("personal"), "{narrow}");
-    assert_eq!(unicode_width::UnicodeWidthStr::width(narrow.as_str()), 30);
+    assert_eq!(unicode_width::UnicodeWidthStr::width(narrow.as_str()), 15);
 }
 
 /// The page's text column stops at 100 cells on a wide terminal: the

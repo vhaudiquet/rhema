@@ -8,8 +8,8 @@ impl App {
     /// Opens the settings screen on `section`. `/settings` and `/login`
     /// both land on Providers, the login flow lives there now. The
     /// Providers page edits the session's profile live; the other pages
-    /// read snapshots of this moment. Openable mid-turn: only the
-    /// instance actions wait for an idle session.
+    /// read snapshots of this moment. Openable mid-turn without
+    /// steering the running turn.
     pub fn open_settings_at(&mut self, section: SettingsSection) {
         let mut settings = Self::build_settings_screen(
             &self.config,
@@ -48,6 +48,81 @@ impl App {
         settings.sync_current_model();
         settings.focus_section(section);
         self.screen = Screen::Settings(Box::new(settings));
+        self.sync_provider_usage_page();
+    }
+
+    /// Copies the current profile's account-usage states into the open
+    /// settings screen. A no-op when settings is closed.
+    pub(crate) fn sync_provider_usage_page(&mut self) {
+        let profile = match &self.screen {
+            Screen::Settings(settings) => settings.profile.clone(),
+            _ => return,
+        };
+        let usage = self
+            .provider_usage
+            .iter()
+            .filter(|((name, _), _)| name == &profile)
+            .map(|((_, instance), usage)| (instance.clone(), usage.clone()))
+            .collect();
+        if let Screen::Settings(settings) = &mut self.screen
+            && settings.profile == profile
+        {
+            settings.provider_usage = usage;
+        }
+    }
+
+    /// Marks every login on the Providers page with a fresh usage request
+    /// and returns the endpoint calls the runner must start. Providers
+    /// without an endpoint, or without readable credentials, settle inline
+    /// instead of producing a network request.
+    pub(crate) fn prepare_provider_usage_fetch(&mut self) -> Vec<ProviderUsageFetch> {
+        let profile_name = match &self.screen {
+            Screen::Settings(settings) => settings.profile.clone(),
+            _ => self
+                .session_profile
+                .clone()
+                .unwrap_or_else(|| rhema_config::DEFAULT_PROFILE.to_owned()),
+        };
+        let profile = self.config.effective(Some(&profile_name));
+        let names: BTreeSet<String> = profile.instances.keys().cloned().collect();
+        self.provider_usage
+            .retain(|(name, instance), _| name != &profile_name || names.contains(instance));
+
+        let mut fetches = Vec::new();
+        for (name, instance) in profile.instance_entries() {
+            let name = name.to_owned();
+            let (status, backend) = if !Backend::kind_reports_usage(&instance.provider) {
+                (ProviderUsageStatus::Loaded(Ok(None)), None)
+            } else {
+                match Backend::from_instance_named_with_store(
+                    &name,
+                    &profile,
+                    self.secrets.as_ref(),
+                ) {
+                    Some(backend) => (ProviderUsageStatus::Loading, Some(backend)),
+                    None => (
+                        ProviderUsageStatus::Loaded(Err("credentials unavailable".to_owned())),
+                        None,
+                    ),
+                }
+            };
+            self.provider_usage_seq = self.provider_usage_seq.wrapping_add(1);
+            let request = self.provider_usage_seq;
+            self.provider_usage.insert(
+                (profile_name.clone(), name.clone()),
+                ProviderUsage { request, status },
+            );
+            if let Some(backend) = backend {
+                fetches.push(ProviderUsageFetch {
+                    profile: profile_name.clone(),
+                    instance: name,
+                    request,
+                    backend,
+                });
+            }
+        }
+        self.sync_provider_usage_page();
+        fetches
     }
 
     /// Assembles the settings screen: the live Providers page over the
@@ -1427,6 +1502,17 @@ impl App {
                 self.error = Some(err);
                 Vec::new()
             }
+        }
+    }
+
+    /// Refreshes the per-instance rows when a turn ends on the page that
+    /// displays them. Other screens keep their existing active-only fetch.
+    pub(crate) fn refresh_visible_provider_usage(&self, effects: &mut Vec<Effect>) {
+        if matches!(
+            &self.screen,
+            Screen::Settings(settings) if settings.section == SettingsSection::Providers
+        ) {
+            effects.push(Effect::FetchProviderUsage);
         }
     }
 

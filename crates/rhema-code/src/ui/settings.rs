@@ -7,6 +7,7 @@ use super::dialogs::{
     render_deletion_confirm, render_mcp_confirm, render_sandbox_confirm,
 };
 use super::*;
+use crate::screens::ProviderUsageStatus;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The page's air: cells of padding on each side of its text, and rows
@@ -275,12 +276,26 @@ pub(crate) fn render_settings(
     } else {
         row_hits
             .iter()
-            .find(|(_, hit)| *hit == SettingsHit::PageRow(settings.row))
-            .map(|(line, _)| {
-                u16::try_from(*line)
-                    .unwrap_or(u16::MAX)
-                    .saturating_add(1)
-                    .saturating_sub(viewport)
+            .position(|(_, hit)| *hit == SettingsHit::PageRow(settings.row))
+            .map(|selected| {
+                let (line, _) = row_hits[selected];
+                let line = u16::try_from(line).unwrap_or(u16::MAX);
+                if settings.section == SettingsSection::Providers {
+                    // The next login starts after this one's wrapped
+                    // usage detail. Keep the whole row in view, not just
+                    // its name. A row taller than the viewport keeps its
+                    // name. Other pages retain their one-line scrolling.
+                    let end = row_hits
+                        .get(selected + 1)
+                        .map(|(next, _)| *next)
+                        .unwrap_or(line as usize + 1);
+                    u16::try_from(end)
+                        .unwrap_or(u16::MAX)
+                        .saturating_sub(viewport)
+                        .min(line)
+                } else {
+                    line.saturating_add(1).saturating_sub(viewport)
+                }
             })
             .unwrap_or(0)
     };
@@ -958,13 +973,7 @@ fn page_header(
 fn section_state(settings: &crate::screens::SettingsScreen) -> Option<String> {
     let on_off = |on: bool| if on { "on" } else { "off" }.to_owned();
     let state = match settings.section {
-        SettingsSection::Providers => {
-            let provider = settings.stored.provider_name()?;
-            match &settings.stored.model {
-                Some(model) => format!("{} · {provider}/{model}", settings.profile),
-                None => format!("{} · {provider}", settings.profile),
-            }
-        }
+        SettingsSection::Providers => return None,
         SettingsSection::Models => settings.stored.model.clone()?,
         SettingsSection::Profiles => settings.profile.clone(),
         SettingsSection::Sandbox => settings.sandbox_active.stored_name().to_owned(),
@@ -1009,7 +1018,7 @@ fn page_footer(settings: &crate::screens::SettingsScreen, _width: usize) -> Stri
         SettingsSection::Models => String::new(),
         SettingsSection::Providers => {
             if settings.selected_instance().is_some() {
-                "enter activates · d removes".to_owned()
+                "d removes".to_owned()
             } else {
                 "enter adds an instance".to_owned()
             }
@@ -1087,6 +1096,41 @@ fn page_footer(settings: &crate::screens::SettingsScreen, _width: usize) -> Stri
     }
 }
 
+/// An allowance as separately colored tokens. A displayed percentage
+/// below 5 and a dollar balance below $2 take the error ink. Other
+/// currencies and request counts keep the body ink: their warning
+/// thresholds would need a conversion or a different unit.
+fn allowance_spans(allowance: &rhema_provider::Allowance, theme: &Theme) -> Vec<Span<'static>> {
+    let mut value = allowance.amount.clone();
+    if !allowance.kind.is_empty() {
+        value.push(' ');
+        value.push_str(&allowance.kind);
+    }
+    value
+        .split_inclusive(char::is_whitespace)
+        .map(|part| {
+            let color = if low_usage_number(part) {
+                theme.error
+            } else {
+                theme.text
+            };
+            Span::raw(part.to_owned()).fg(color)
+        })
+        .collect()
+}
+
+fn low_usage_number(part: &str) -> bool {
+    let part = part.trim();
+    let (number, threshold) = if let Some(number) = part.strip_suffix('%') {
+        (number, 5.0)
+    } else if let Some(number) = part.strip_prefix('$') {
+        (number, 2.0)
+    } else {
+        return false;
+    };
+    number.parse::<f64>().is_ok_and(|number| number < threshold)
+}
+
 /// A settings page: its content lines, its footer hints, and the click
 /// targets of its interactive rows as rendered line indices, the text
 /// is wrapped to the pane's width, so the indices are exact.
@@ -1115,27 +1159,6 @@ pub(crate) fn settings_page(
             (lines, Vec::new(), Vec::new())
         }
         SettingsSection::Providers => {
-            let provider_value = match settings.stored.provider_name() {
-                None => Span::raw("None".to_owned()).fg(theme.warn),
-                Some(provider) => match &settings.stored.instance {
-                    Some(instance) => Span::raw(format!("{instance} ({provider})")).fg(theme.text),
-                    None => Span::raw(provider).fg(theme.text),
-                },
-            };
-            let model_value = match &settings.stored.model {
-                Some(model) => Span::raw(model.clone()).fg(theme.text),
-                None => Span::raw("None".to_owned()).fg(theme.text3),
-            };
-            lines.extend(settings_field(
-                "Profile",
-                Span::raw(settings.profile.clone()).fg(theme.text),
-                theme,
-                width,
-            ));
-            lines.extend(settings_field("Provider", provider_value, theme, width));
-            lines.extend(settings_field("Model", model_value, theme, width));
-            lines.push(Line::default());
-            lines.push(Line::from(Span::raw("Logins").bold()));
             // One interactive row per instance plus the add row.
             let mut row_hits = Vec::new();
             for (index, row) in settings.instance_rows().into_iter().enumerate() {
@@ -1148,19 +1171,44 @@ pub(crate) fn settings_page(
                         Span::raw("+ Add a new instance...").fg(theme.text2),
                     ])
                 } else {
-                    let mut spans =
-                        vec![
-                            marker,
-                            Span::raw(format!("{} ({})", row.name, row.provider))
-                                .fg(if row.active { theme.text } else { theme.text2 }),
-                        ];
-                    if row.active {
-                        spans.push(Span::raw("  ").fg(theme.text3));
-                        spans.push(row_state(RowState::Active, theme));
-                    }
-                    Line::from(spans)
+                    Line::from(vec![
+                        marker,
+                        Span::raw(format!("{} ({})", row.name, row.provider)).fg(theme.text),
+                    ])
                 };
                 lines.push(settings_row(line, selected, theme));
+                if !row.add
+                    && let Some(usage) = settings.provider_usage.get(row.name)
+                {
+                    let mut spans = vec![Span::raw("    Usage left ").fg(theme.text3)];
+                    match &usage.status {
+                        ProviderUsageStatus::Loading => {
+                            spans.push(Span::raw("loading…").fg(theme.text3));
+                        }
+                        ProviderUsageStatus::Loaded(Ok(Some(allowance))) => {
+                            spans.extend(allowance_spans(allowance, theme));
+                        }
+                        ProviderUsageStatus::Loaded(Ok(None)) => {
+                            spans.push(Span::raw("not reported").fg(theme.text3));
+                        }
+                        ProviderUsageStatus::Loaded(Err(error)) => {
+                            // An upstream error can be an HTML document.
+                            // Keep it one bounded paragraph so it cannot
+                            // turn the login list into hundreds of rows.
+                            let error = crate::transcript::one_row(error);
+                            spans.push(
+                                Span::raw(format!("fetch failed · {}", column(&error, 120).0))
+                                    .fg(theme.warn),
+                            );
+                        }
+                    }
+                    let usage_line = Line::from(spans);
+                    lines.extend(
+                        wrap_line(&usage_line, width)
+                            .into_iter()
+                            .map(|line| settings_row(line, false, theme)),
+                    );
+                }
             }
             (lines, footer(&hints), row_hits)
         }
@@ -1509,12 +1557,6 @@ pub(crate) fn settings_page(
             ]);
             let model_hit = lines.len();
             lines.push(settings_row(model_line, model_selected, theme));
-            lines.push(Line::default());
-            lines.extend(settings_hint(
-                "Subagents run one generic prompt; the model supplies the task.",
-                theme,
-                width,
-            ));
             (
                 lines,
                 footer(&hints),

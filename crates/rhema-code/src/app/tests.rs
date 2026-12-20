@@ -462,10 +462,10 @@ fn descend_to_credential(h: &mut Harness, provider: LoginProvider) -> String {
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
     };
-    // Down to the add row of the instance list, then enter.
-    for _ in 0..settings.instance_rows().len().saturating_sub(1) {
-        h.app.on_key(key(KeyCode::Down));
-    }
+    assert!(
+        settings.instance_rows()[settings.row].add,
+        "the Providers page opens on its add row"
+    );
     h.app.on_key(key(KeyCode::Enter));
     // The dialog opens on the categories: walk to the provider's group,
     // then to its row inside the group.
@@ -628,6 +628,139 @@ fn the_allowance_lands_and_a_failed_fetch_clears_it() {
 }
 
 #[test]
+fn the_providers_page_prepares_one_usage_fetch_per_supported_login() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    for (name, provider, base_url) in [
+        ("GLM Coding Plan", "zai", None),
+        ("Mistral API", "mistral", None),
+        (
+            "OpenCode Go",
+            "opencode",
+            Some("https://opencode.ai/inference/go/openai/v1"),
+        ),
+        ("OpenRouter", "openrouter", None),
+    ] {
+        h.app.config.set_for_profile(Some("personal"), |profile| {
+            profile.upsert_instance(
+                name,
+                rhema_config::ProviderInstance {
+                    provider: provider.into(),
+                    api_key: Some("key".into()),
+                    base_url: base_url.map(str::to_owned),
+                    ..rhema_config::ProviderInstance::default()
+                },
+            );
+        });
+    }
+    h.app.open_settings_at(SettingsSection::Providers);
+
+    let fetches = h.app.prepare_provider_usage_fetch();
+    assert_eq!(
+        fetches
+            .iter()
+            .map(|fetch| fetch.instance.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "GLM Coding Plan",
+            "Mistral API",
+            "OpenCode Go",
+            "OpenRouter"
+        ]
+    );
+    let requests: BTreeSet<u64> = fetches.iter().map(|fetch| fetch.request).collect();
+    assert_eq!(
+        requests.len(),
+        fetches.len(),
+        "each fetch has its own request"
+    );
+    for fetch in &fetches {
+        let usage = &h.app.provider_usage[&(fetch.profile.clone(), fetch.instance.clone())];
+        assert_eq!(usage.request, fetch.request);
+        assert!(matches!(usage.status, ProviderUsageStatus::Loading));
+    }
+    let Screen::Settings(settings) = &h.app.screen else {
+        panic!("expected settings");
+    };
+    assert_eq!(settings.provider_usage.len(), 5, "every login has a state");
+    assert!(matches!(
+        &settings.provider_usage["google"].status,
+        ProviderUsageStatus::Loaded(Ok(None))
+    ));
+}
+
+#[test]
+fn a_stale_or_cross_profile_usage_answer_never_replaces_the_current_row() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.config.set_for_profile(Some("personal"), |profile| {
+        profile.upsert_instance(
+            "OpenRouter",
+            rhema_config::ProviderInstance {
+                provider: "openrouter".into(),
+                api_key: Some("key".into()),
+                ..rhema_config::ProviderInstance::default()
+            },
+        );
+    });
+    h.app.open_settings_at(SettingsSection::Providers);
+    let first = h.app.prepare_provider_usage_fetch().remove(0);
+    h.app.on_event(UiEvent::ProviderUsageLoaded {
+        profile: first.profile.clone(),
+        instance: first.instance.clone(),
+        request: first.request,
+        result: Ok(Some(rhema_provider::Allowance {
+            amount: "$4.12".into(),
+            kind: String::new(),
+        })),
+    });
+    let Screen::Settings(settings) = &h.app.screen else {
+        panic!("expected settings");
+    };
+    assert!(matches!(
+        &settings.provider_usage["OpenRouter"].status,
+        ProviderUsageStatus::Loaded(Ok(Some(allowance))) if allowance.amount == "$4.12"
+    ));
+
+    let second = h.app.prepare_provider_usage_fetch().remove(0);
+    assert!(second.request > first.request);
+    h.app.on_event(UiEvent::ProviderUsageLoaded {
+        profile: first.profile.clone(),
+        instance: first.instance.clone(),
+        request: first.request,
+        result: Err("stale failure".into()),
+    });
+    h.app.on_event(UiEvent::ProviderUsageLoaded {
+        profile: "work".into(),
+        instance: second.instance.clone(),
+        request: second.request,
+        result: Ok(Some(rhema_provider::Allowance {
+            amount: "$99.00".into(),
+            kind: String::new(),
+        })),
+    });
+    let Screen::Settings(settings) = &h.app.screen else {
+        panic!("expected settings");
+    };
+    assert!(matches!(
+        &settings.provider_usage["OpenRouter"].status,
+        ProviderUsageStatus::Loading
+    ));
+
+    h.app.on_event(UiEvent::ProviderUsageLoaded {
+        profile: second.profile.clone(),
+        instance: second.instance.clone(),
+        request: second.request,
+        result: Ok(None),
+    });
+    let Screen::Settings(settings) = &h.app.screen else {
+        panic!("expected settings");
+    };
+    assert!(matches!(
+        &settings.provider_usage["OpenRouter"].status,
+        ProviderUsageStatus::Loaded(Ok(None))
+    ));
+}
+
+#[test]
 fn raced_nudges_chain_one_turn_per_finish_in_order() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     let (steer, rx) = tokio::sync::mpsc::channel(STEER_QUEUE_CAP);
@@ -713,6 +846,26 @@ fn a_finished_turn_refreshes_the_allowance() {
         steer: tokio::sync::mpsc::channel(STEER_QUEUE_CAP).1,
     });
     assert_eq!(effects, vec![Effect::FetchUsage]);
+}
+
+#[test]
+fn a_turn_finished_on_the_providers_page_refreshes_every_login() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    h.app.open_settings_at(SettingsSection::Providers);
+    let agent = Box::new(h.app.agent.take().unwrap());
+    let effects = h.app.on_event(UiEvent::TurnFinished {
+        agent,
+        result: Ok(ModelOutput {
+            message: Message::text(Role::Assistant, "done"),
+            stop_reason: StopReason::EndTurn,
+            usage: Usage::default(),
+        }),
+        steer: tokio::sync::mpsc::channel(STEER_QUEUE_CAP).1,
+    });
+    assert_eq!(
+        effects,
+        vec![Effect::FetchUsage, Effect::FetchProviderUsage]
+    );
 }
 
 /// A reasoning-only response, a content-less assistant message the
@@ -851,13 +1004,14 @@ fn removing_an_instance_deletes_its_store_entry() {
         instance.secret_ref = Some("ref-1".into());
         instance.api_key = None;
     });
-    // /login opens the providers page over the session's profile;
-    // the instance row is selected, `d` arms the confirm, `y` forgets.
+    // /login opens on the add row. Up selects the instance, then `d`
+    // arms the confirm and `y` forgets it.
     for c in "/login".chars() {
         h.app.on_key(key(KeyCode::Char(c)));
     }
     h.app.on_key(key(KeyCode::Enter));
     assert!(matches!(h.app.screen, Screen::Settings(_)));
+    h.app.on_key(key(KeyCode::Up));
     let _ = h.app.on_key(key(KeyCode::Char('d')));
     let _ = h.app.on_key(key(KeyCode::Char('y')));
     let effective = h.store.load().unwrap().effective(None);
@@ -2458,7 +2612,7 @@ fn adding_a_single_model_server_still_waits_for_model_choice() {
 }
 
 #[test]
-fn enter_on_a_stored_instance_activates_it() {
+fn enter_on_a_stored_instance_does_not_activate_it() {
     let mut h = harness(None, None, Session::default());
     h.app.config.set_for_profile(Some("personal"), |settings| {
         settings.provider = Some("llama-cpp".into());
@@ -2488,30 +2642,23 @@ fn enter_on_a_stored_instance_activates_it() {
         );
     });
     crate::commands::dispatch(&mut h.app, "/login");
-    // "gpu box" sorts before "home": the first row is it.
+    // Up from the add row selects "gpu box", which sorts before "home".
+    h.app.on_key(key(KeyCode::Up));
     let effects = h.app.on_key(key(KeyCode::Enter));
-    assert_eq!(
-        effects,
-        vec![Effect::FetchUsage],
-        "a stored model goes straight to chat"
-    );
-    assert!(matches!(h.app.screen, Screen::Chat));
-    assert!(
-        matches!(&h.app.backend, Some(Backend::LlamaCpp { url, .. }) if url == "http://gpu:8080"),
-        "the activated instance's own URL serves: {:?}",
-        h.app.backend
-    );
-    let effective = h.store.load().unwrap().effective(None);
-    assert_eq!(effective.instance.as_deref(), Some("gpu box"));
-    assert_eq!(
-        effective.model.as_deref(),
-        Some("qwen3-8b"),
-        "the same provider keeps its stored model"
-    );
+    assert!(effects.is_empty());
+    assert!(matches!(
+        &h.app.screen,
+        Screen::Settings(settings)
+            if settings.section == SettingsSection::Providers && settings.dialog.is_none()
+    ));
+    assert!(h.app.backend.is_none(), "no backend switch occurs");
+    let effective = h.app.config.effective(Some("personal"));
+    assert_eq!(effective.instance.as_deref(), Some("home"));
+    assert_eq!(effective.model.as_deref(), Some("qwen3-8b"));
 }
 
 #[test]
-fn activating_across_providers_drops_the_foreign_model() {
+fn enter_on_an_instance_does_not_switch_providers_or_drop_the_model() {
     let mut h = harness(None, None, Session::default());
     h.app.config.set_for_profile(Some("personal"), |settings| {
         settings.provider = Some("openai".into());
@@ -2541,22 +2688,18 @@ fn activating_across_providers_drops_the_foreign_model() {
         );
     });
     crate::commands::dispatch(&mut h.app, "/login");
-    // "home" sorts before "openai": the first row is it.
+    // Up from the add row selects "home", which sorts before "openai".
+    h.app.on_key(key(KeyCode::Up));
     let effects = h.app.on_key(key(KeyCode::Enter));
-    // gpt-5 means nothing to a llama.cpp server: the Models page opens.
-    assert_eq!(
-        effects,
-        vec![Effect::FetchModels(FetchWhy::Bootstrap), Effect::FetchUsage]
-    );
-    assert!(
-        matches!(&h.app.screen, Screen::Settings(settings) if settings.section == SettingsSection::Models),
-        "the switch asks for a model, on the Models page"
-    );
-    assert_eq!(
-        h.store.load().unwrap().effective(None).model,
-        None,
-        "the foreign model id did not survive the switch"
-    );
+    assert!(effects.is_empty());
+    assert!(matches!(
+        &h.app.screen,
+        Screen::Settings(settings) if settings.section == SettingsSection::Providers
+    ));
+    let effective = h.app.config.effective(Some("personal"));
+    assert_eq!(effective.provider.as_deref(), Some("openai"));
+    assert_eq!(effective.instance.as_deref(), Some("openai"));
+    assert_eq!(effective.model.as_deref(), Some("gpt-5"));
 }
 
 #[test]
@@ -2578,7 +2721,9 @@ fn d_asks_then_y_forgets_the_highlighted_instance() {
         );
     });
     crate::commands::dispatch(&mut h.app, "/login");
-    // d arms the confirm; the profile still holds the instance.
+    // Up from the add row, then d arms the confirm; the profile still
+    // holds the instance.
+    h.app.on_key(key(KeyCode::Up));
     h.app.on_key(key(KeyCode::Char('d')));
     {
         let Screen::Settings(settings) = &h.app.screen else {
@@ -2664,6 +2809,7 @@ fn forgetting_a_chatgpt_login_revokes_its_renewable_session() {
     );
 
     crate::commands::dispatch(&mut h.app, "/login");
+    h.app.on_key(key(KeyCode::Up));
     h.app.on_key(key(KeyCode::Char('d')));
     let effects = h.app.on_key(key(KeyCode::Char('y')));
     let Effect::RevokeChatGpt {
@@ -6049,7 +6195,8 @@ fn an_opencode_companion_followup_can_be_skipped_question_by_question() {
 #[test]
 fn slash_settings_opens_the_live_providers_page() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
-    crate::commands::dispatch(&mut h.app, "/settings");
+    let effects = crate::commands::dispatch(&mut h.app, "/settings");
+    assert_eq!(effects, vec![Effect::FetchProviderUsage]);
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
     };
@@ -6060,8 +6207,8 @@ fn slash_settings_opens_the_live_providers_page() {
     let rows = settings.instance_rows();
     assert_eq!(rows.len(), 2, "the google instance plus the add row");
     assert!(!rows[0].add);
-    assert!(rows[0].active, "the only instance is the serving one");
     assert!(rows[1].add);
+    assert_eq!(settings.row, 1, "the add row has the initial cursor");
     assert!(!settings.workspace.is_empty(), "the About page names it");
 }
 
@@ -6249,8 +6396,7 @@ fn the_subagents_page_chooses_the_default_model_and_persists_it() {
 fn settings_enter_on_the_add_row_opens_the_dialog() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     crate::commands::dispatch(&mut h.app, "/settings");
-    // Down to the add row, enter: the pop-in dialog comes up.
-    h.app.on_key(key(KeyCode::Down));
+    // The page opens on the add row; enter opens the pop-in dialog.
     h.app.on_key(key(KeyCode::Enter));
     let Screen::Settings(settings) = &h.app.screen else {
         panic!("expected the settings screen");
@@ -6267,13 +6413,22 @@ fn settings_enter_on_the_add_row_opens_the_dialog() {
 }
 
 #[test]
-fn settings_enter_on_an_instance_reactivates_it_and_lands_in_the_chat() {
+fn settings_enter_on_an_instance_leaves_the_session_unchanged() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     crate::commands::dispatch(&mut h.app, "/settings");
-    // Enter on the highlighted instance re-activates it; with the
-    // model stored, the session lands back in the chat.
-    h.app.on_key(key(KeyCode::Enter));
-    assert!(matches!(h.app.screen, Screen::Chat));
+    h.app.on_key(key(KeyCode::Up));
+    let effective = h.app.config.effective(Some("personal"));
+    let before = (effective.provider, effective.instance, effective.model);
+    let effects = h.app.on_key(key(KeyCode::Enter));
+    assert!(effects.is_empty());
+    assert!(matches!(
+        &h.app.screen,
+        Screen::Settings(settings)
+            if settings.section == SettingsSection::Providers && settings.dialog.is_none()
+    ));
+    let effective = h.app.config.effective(Some("personal"));
+    let after = (effective.provider, effective.instance, effective.model);
+    assert_eq!(after, before);
 }
 
 /// `/settings` opens over a running turn without steering it: the
@@ -6289,7 +6444,11 @@ fn slash_settings_opens_over_a_running_turn_without_steering() {
     let effects = h.app.on_key(key(KeyCode::Enter));
     assert!(matches!(h.app.screen, Screen::Settings(_)));
     assert!(h.app.turn.running);
-    assert!(effects.is_empty(), "no steer, no turn start: {effects:?}");
+    assert_eq!(
+        effects,
+        vec![Effect::FetchProviderUsage],
+        "only the usage refresh, no steer or turn start"
+    );
     // The command never reached the transcript as a prompt.
     assert!(
         !h.app
@@ -6319,15 +6478,19 @@ fn other_commands_stay_inert_while_a_turn_runs() {
 }
 
 #[test]
-fn settings_instance_activation_waits_for_a_running_turn() {
+fn settings_enter_on_an_instance_is_inert_during_a_running_turn() {
     let mut h = harness(Some("k"), Some("m-a"), Session::default());
     crate::commands::dispatch(&mut h.app, "/settings");
     h.app.turn.running = true;
-    h.app.on_key(key(KeyCode::Enter));
-    assert!(
-        matches!(h.app.screen, Screen::Settings(_)),
-        "the switch waits for an idle session"
-    );
+    h.app.on_key(key(KeyCode::Up));
+    let effects = h.app.on_key(key(KeyCode::Enter));
+    assert!(effects.is_empty());
+    assert!(matches!(
+        &h.app.screen,
+        Screen::Settings(settings)
+            if settings.section == SettingsSection::Providers && settings.dialog.is_none()
+    ));
+    assert!(h.app.turn.running);
     // The screen itself still answers: esc leaves.
     h.app.on_key(key(KeyCode::Esc));
     assert!(matches!(h.app.screen, Screen::Chat));
@@ -7755,6 +7918,47 @@ fn a_page_that_comes_up_during_a_fetch_waits_on_it() {
     let picker = models_page(&h);
     assert_eq!(picker.status, ModelPickerStatus::Ready);
     assert_eq!(picker.rows().len(), 2);
+}
+
+#[test]
+fn entering_the_providers_page_from_the_sidebar_fetches_usage() {
+    let mut h = harness(Some("k"), Some("m-a"), Session::default());
+    crate::commands::dispatch(&mut h.app, "/model");
+    let effects = h.app.on_key(key(KeyCode::BackTab));
+    assert_eq!(effects, vec![Effect::FetchProviderUsage]);
+    assert!(matches!(
+        &h.app.screen,
+        Screen::Settings(settings)
+            if settings.section == SettingsSection::Providers
+                && settings.instance_rows()[settings.row].add
+    ));
+
+    // A click reaches the same page through the other input path.
+    h.app.on_key(key(KeyCode::Tab));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(&mut h.app, frame))
+        .unwrap();
+    let row_y = h
+        .app
+        .settings_hits
+        .iter()
+        .find_map(|(area, hit)| {
+            matches!(
+                hit,
+                crate::app::SettingsHit::Sidebar(SettingsSection::Providers)
+            )
+            .then_some(area.y)
+        })
+        .expect("the providers row is clickable");
+    let effects = h.app.on_click(4, row_y);
+    assert_eq!(effects, vec![Effect::FetchProviderUsage]);
+    assert!(matches!(
+        &h.app.screen,
+        Screen::Settings(settings)
+            if settings.section == SettingsSection::Providers
+                && settings.instance_rows()[settings.row].add
+    ));
 }
 
 /// A click on the sidebar reaches Models the same way Tab does.

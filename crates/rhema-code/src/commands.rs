@@ -507,12 +507,12 @@ fn decide(app: &mut App, argument: Option<&str>) -> Vec<Effect> {
 fn login(app: &mut App, _argument: Option<&str>) -> Vec<Effect> {
     // The login flow lives on the settings' Providers page now.
     app.open_settings_at(crate::screens::SettingsSection::Providers);
-    Vec::new()
+    vec![Effect::FetchProviderUsage]
 }
 
 fn settings(app: &mut App, _argument: Option<&str>) -> Vec<Effect> {
     app.open_settings_at(crate::screens::SettingsSection::Providers);
-    Vec::new()
+    vec![Effect::FetchProviderUsage]
 }
 
 /// `/update` runs the flow the settings' Update page runs: the check

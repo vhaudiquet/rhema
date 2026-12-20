@@ -138,8 +138,6 @@ pub enum SettingsAction {
     None,
     /// Esc or `q` (outside the add dialog): back to the chat.
     Back,
-    /// Enter on a logged-in instance: it becomes the active one.
-    ActivateInstance,
     /// `d` on a logged-in instance: forget it.
     RemoveInstance,
     /// Enter on the add row: the add-instance dialog opens.
@@ -346,8 +344,6 @@ pub struct InstanceRow<'a> {
     pub name: &'a str,
     /// The provider config name (empty on the add row).
     pub provider: &'a str,
-    /// Whether this instance's backend serves the profile.
-    pub active: bool,
     /// Whether this is the add-a-new-instance row.
     pub add: bool,
 }
@@ -402,6 +398,27 @@ impl SkillSource {
     }
 }
 
+/// One provider instance's account usage fetch. The request number
+/// keeps a slow answer from an older login or profile switch out of the
+/// current row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderUsage {
+    /// The fetch this state belongs to.
+    pub request: u64,
+    /// The fetch's current state.
+    pub status: ProviderUsageStatus,
+}
+
+/// The account usage a provider instance reported, or the fetch's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderUsageStatus {
+    /// The provider's usage endpoint is still answering.
+    Loading,
+    /// The endpoint answered. `Ok(None)` means it publishes no usage for
+    /// this login; `Err` carries the fetch failure for the row.
+    Loaded(Result<Option<rhema_provider::Allowance>, String>),
+}
+
 /// The settings screen: a sidebar of sections on the left, the selected
 /// section's page on the right, and, over the Providers page, the
 /// pop-in dialog that adds a login. The Providers page is live (its
@@ -436,6 +453,8 @@ pub struct SettingsScreen {
     /// The profile's stored settings, synced from the config whenever
     /// the app mutates it.
     pub stored: rhema_config::Profile,
+    /// Each login's account usage, keyed by instance name.
+    pub provider_usage: BTreeMap<String, ProviderUsage>,
     /// The add-instance dialog, when it is up.
     pub dialog: Option<AddInstanceDialog>,
     /// The shared model picker, the Models page's list: the same widget
@@ -581,6 +600,7 @@ impl SettingsScreen {
             scrollbar: true,
             profile: "personal".to_owned(),
             stored: rhema_config::Profile::default(),
+            provider_usage: BTreeMap::new(),
             dialog: None,
             model_picker: ModelPicker::new(Vec::new()),
             sandbox_offered: crate::sandbox::SandboxAvailability::default(),
@@ -618,10 +638,11 @@ impl SettingsScreen {
         }
     }
 
-    /// Lands on `section`: the page's row selection restarts at the
-    /// top, and the Models page puts its cursor on the model in use, so
-    /// Enter on an untouched page re-picks instead of jumping. A
-    /// section the sidebar does not list now lands on the first one
+    /// Lands on `section`: most pages restart at their top row, while
+    /// Providers selects its add row. The Models page puts its cursor on
+    /// the model in use, so Enter on an untouched page re-picks instead
+    /// of jumping. A section the sidebar does not list now lands on the
+    /// first one
     /// that it does: the Update page sent to when there is nothing to
     /// install never shows.
     pub fn focus_section(&mut self, section: SettingsSection) {
@@ -630,7 +651,11 @@ impl SettingsScreen {
         } else {
             SettingsSection::ALL[0]
         };
-        self.row = 0;
+        self.row = if self.section == SettingsSection::Providers {
+            self.instance_rows().len().saturating_sub(1)
+        } else {
+            0
+        };
         self.subagent_model_picking = false;
         self.model_picker.none_label = None;
         self.seed_model_cursor();
@@ -723,10 +748,8 @@ impl SettingsScreen {
     }
 
     /// The instance list as rendered rows: the stored instances in name
-    /// order, then the add row. The flag marks the instance whose
-    /// backend serves the profile.
+    /// order, then the add row.
     pub fn instance_rows(&self) -> Vec<InstanceRow<'_>> {
-        let active = self.stored.active_instance().map(|(name, _)| name);
         let mut rows: Vec<InstanceRow<'_>> = self
             .stored
             .instance_entries()
@@ -734,14 +757,12 @@ impl SettingsScreen {
             .map(|(name, instance)| InstanceRow {
                 name,
                 provider: instance.provider.as_str(),
-                active: active == Some(name),
                 add: false,
             })
             .collect();
         rows.push(InstanceRow {
             name: "",
             provider: "",
-            active: false,
             add: true,
         });
         rows
@@ -1040,9 +1061,9 @@ impl SettingsScreen {
             };
         }
         match self.section {
-            SettingsSection::Providers => match self.selected_instance() {
-                Some(_) => SettingsAction::ActivateInstance,
-                None => SettingsAction::OpenDialog,
+            SettingsSection::Providers => match self.instance_rows().get(self.row) {
+                Some(row) if row.add => SettingsAction::OpenDialog,
+                _ => SettingsAction::None,
             },
             SettingsSection::Profiles => match self.selected_profile() {
                 Some(_) => SettingsAction::SelectProfile,

@@ -17,11 +17,11 @@ use tokio::task::JoinHandle;
 use crate::events::{FetchWhy, OwnedEvent, UiEvent};
 use rhema_submissions::{Outcome, SubmissionId};
 
-/// The wall-clock bound on one backend's catalog fetch, DNS included:
-/// name resolution sits outside the adapters' request timeouts, so one
-/// unreachable instance (a `.lan` server that is off) must not hold
-/// the picker's whole answer past this.
-const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// The wall-clock bound on one backend's catalog or account-usage fetch,
+/// DNS included: name resolution sits outside the adapters' request
+/// timeouts, so one unreachable instance (a `.lan` server that is off)
+/// must not hold the other rows past this.
+const PROVIDER_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A sink that forwards every engine event to the UI loop, folding the
 /// usage it carries into the shared checkpoint accounting first.
@@ -484,7 +484,7 @@ pub fn spawn_model_fetch(
             set.spawn(async move {
                 let provider = candidate.backend.config_name();
                 let result = match tokio::time::timeout(
-                    CATALOG_FETCH_TIMEOUT,
+                    PROVIDER_FETCH_TIMEOUT,
                     candidate.backend.list_models(),
                 )
                 .await
@@ -592,6 +592,37 @@ pub fn spawn_usage_fetch(
     })
 }
 
+/// Spawns one saved instance's account-usage fetch. Each instance gets
+/// its own task, so a slow provider cannot hold back the other rows.
+pub fn spawn_provider_usage_fetch(
+    profile: String,
+    instance: String,
+    request: u64,
+    backend: crate::app::Backend,
+    events: UnboundedSender<UiEvent>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let result = match tokio::time::timeout(
+            PROVIDER_FETCH_TIMEOUT,
+            backend.subscription_usage(),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(format!(
+                "no answer within {} s",
+                PROVIDER_FETCH_TIMEOUT.as_secs()
+            )),
+        };
+        let _ = events.send(UiEvent::ProviderUsageLoaded {
+            profile,
+            instance,
+            request,
+            result,
+        });
+    })
+}
+
 /// Spawns the interactive login flow, forwarding its updates as
 /// [`UiEvent::LoginUpdate`]. The task ends when the flow does; a change
 /// on `cancelled` (the Esc path's `true`) or a dropped sender (the
@@ -671,6 +702,7 @@ pub async fn drive_turn_for_test(
             UiEvent::TurnCancelled { .. }
             | UiEvent::ModelsLoaded { .. }
             | UiEvent::UsageLoaded { .. }
+            | UiEvent::ProviderUsageLoaded { .. }
             | UiEvent::ApprovalRequested { .. }
             | UiEvent::SandboxAssembled { .. }
             | UiEvent::SessionsListed { .. }

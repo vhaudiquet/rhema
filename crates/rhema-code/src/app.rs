@@ -3,6 +3,7 @@
 //! or spawn turns are returned to the runner (`crate::run`), which owns
 //! the runtime and the terminal.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,8 +22,8 @@ use crate::events::{CatalogFailure, FetchWhy, OwnedEvent, ResumedLoad, UiEvent};
 use crate::onboarding::{OnboardingAction, OnboardingScreen};
 use crate::screens::{
     AddInstanceDialog, ChatAction, ChatState, ModelPickerAction, ModelPickerStatus, PickerScreen,
-    ProfileAction, ProfileScreen, SettingsAction, SettingsScreen, SettingsSection, SkillRow,
-    SkillSource,
+    ProfileAction, ProfileScreen, ProviderUsage, ProviderUsageStatus, SettingsAction,
+    SettingsScreen, SettingsSection, SkillRow, SkillSource,
 };
 use crate::store::ConfigStore;
 use crate::transcript::Transcript;
@@ -55,6 +56,14 @@ pub struct SessionModel {
     pub instance: Option<String>,
     /// The model id.
     pub model: String,
+}
+
+/// One account-usage fetch the runner must start.
+pub(crate) struct ProviderUsageFetch {
+    pub(crate) profile: String,
+    pub(crate) instance: String,
+    pub(crate) request: u64,
+    pub(crate) backend: Backend,
 }
 
 /// The whole application state.
@@ -97,6 +106,10 @@ pub struct App {
     /// backend the session has since left never shows. A failed fetch
     /// clears the badge, a stale figure reads as truth.
     pub subscription: Option<(&'static str, Option<Allowance>)>,
+    /// Account usage for every saved login, keyed by profile and instance.
+    pub(crate) provider_usage: BTreeMap<(String, String), ProviderUsage>,
+    /// The next request number a provider-usage fetch receives.
+    pub(crate) provider_usage_seq: u64,
     /// The profile this session runs under: the `--profile` flag over the
     /// stored active profile. `/profile` switches it mid-session.
     pub session_profile: Option<String>,
@@ -736,6 +749,8 @@ impl App {
                 .or_else(|| rhema_config::user_home().ok()),
             config_root,
             subscription: None,
+            provider_usage: BTreeMap::new(),
+            provider_usage_seq: 0,
             session,
             screen,
             models: Vec::new(),

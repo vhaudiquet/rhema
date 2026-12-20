@@ -42,6 +42,9 @@ runs the same check at every start and names a newer release under its
 banner; the Update page of `/settings` and `/update` install it without
 leaving the terminal.
 
+The Providers page in `/settings` shows remaining plan limits or credit
+for saved logins when the provider reports them.
+
 See <a href="./crates/rhema-code/README.md">Rhema Code README.md</a> for more.
 
 ## rhema-host-agent

@@ -891,6 +891,14 @@ impl Backend {
         }
     }
 
+    /// Whether this provider kind has an account-usage endpoint.
+    pub(crate) fn kind_reports_usage(kind: &str) -> bool {
+        matches!(
+            kind,
+            "openrouter" | "copilot" | "deepseek" | "zai" | "mistral" | "mistral-vibe" | "opencode"
+        )
+    }
+
     /// The backend's subscription allowance, when its provider reports
     /// one: prepaid credit on OpenRouter and DeepSeek, the seat's
     /// premium requests on Copilot, the Coding Plan's 5-hour and weekly
@@ -1129,6 +1137,8 @@ pub enum Effect {
     /// Fetch the active backend's subscription allowance, if its
     /// provider reports one.
     FetchUsage,
+    /// Fetch account usage for every saved instance on the Providers page.
+    FetchProviderUsage,
     /// Read the clipboard for the paste key off the UI thread; the
     /// grab lands back as a `UiEvent::ClipboardGrabbed`.
     GrabClipboard,

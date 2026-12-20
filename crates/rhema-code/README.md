@@ -48,6 +48,18 @@ What you send sits on the right in a rounded bubble, capped at three quarters of
 
 ### Rich settings
 
+The Providers page of `/settings` shows account usage under every saved
+login in the active profile. Opening the page fetches each login
+independently, and a turn that finishes while the page is open refreshes
+them. GLM Coding Plan shows its 5-hour and weekly limits, OpenCode Go its
+5-hour, weekly, and monthly limits, Mistral its remaining budget,
+OpenRouter and DeepSeek their remaining credit, and GitHub Copilot its
+remaining premium requests. A provider without a usage endpoint says
+`not reported`; a failed fetch says so beside that login instead of
+showing an old figure. Each line is labeled `Usage left`. Percentages
+below 5% and dollar balances below $2 use the theme's error color. The
+footer and Usage page still show only the active provider's allowance.
+
 <!-- TODO Screenshot -->
 
 ### Colors
@@ -242,7 +254,7 @@ Rhema Code reports what it is doing to the terminal, following [Mitchell Hashimo
 - `rhema onboard`: re-run the first-run wizard (profile, provider, model, colors, icons, skills).
 - `/model [provider/model]`: pick the model the profile runs. With no argument it opens the settings' Models page; with one it switches straight to it.
 - `/switch [provider/model]`: run this session on another model without writing the choice into the profile; the next launch returns to the stored model. With no argument it opens a picker over the catalog, and the pick rides the session alone.
-- `/settings`: everything the wizard sets, plus profiles, appearance, subagents, usage, and about. The Models page lists the catalog as a table under the page's own cursor — model, price in and out, capabilities, and context, each under its own bold column title — typing filters it (the column titles stay, and a filter that matches nothing says `no match` in the rows' own column), Enter (or a click) makes the pick the profile's model, and the row in use says so; the Providers page lists the logins; the Profiles page adds, removes, and switches profiles and cycles each one's name color; the Skills page toggles skills on and off and shows each one's license.
+- `/settings`: everything the wizard sets, plus profiles, appearance, subagents, usage, and about. The Models page lists the catalog as a table under the page's own cursor — model, price in and out, capabilities, and context, each under its own bold column title — typing filters it (the column titles stay, and a filter that matches nothing says `no match` in the rows' own column), Enter (or a click) makes the pick the profile's model, and the row in use says so; the Providers page lists the logins and their account usage; the Profiles page adds, removes, and switches profiles and cycles each one's name color; the Skills page toggles skills on and off and shows each one's license.
 - `/update`: check the distribution channel and install the newest release in place. Rhema Code runs the same check at every start and puts a line under the banner when a newer release exists. The `/settings` sidebar lists the Update page only while one does, beside this build's version and the channel's, and its Update now row runs the same install; `rhema update` runs it outside the TUI.
 
 ## About

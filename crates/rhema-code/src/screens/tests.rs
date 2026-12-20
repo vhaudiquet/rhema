@@ -614,13 +614,13 @@ fn settings_rows_move_within_the_providers_page_and_wrap() {
 }
 
 #[test]
-fn settings_enter_and_d_act_on_the_providers_rows() {
+fn settings_enter_is_inert_and_d_acts_on_the_providers_rows() {
     let mut settings = settings_screen();
     settings.stored = keyed_profile("google", "g-key");
-    // An instance row: enter activates, d arms the removal confirm.
+    // An instance row: enter does nothing, d arms the removal confirm.
     assert_eq!(
         settings.handle_key(key(KeyCode::Enter)),
-        SettingsAction::ActivateInstance
+        SettingsAction::None
     );
     assert_eq!(
         settings.handle_key(key(KeyCode::Char('d'))),

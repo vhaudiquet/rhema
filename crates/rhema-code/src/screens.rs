@@ -56,8 +56,8 @@ pub use providers::{
     providers_in,
 };
 pub use settings::{
-    InstanceRow, SettingsAction, SettingsScreen, SettingsSection, SkillRow, SkillSource,
-    UpdateCheck, UpdateInstall, UpdatePage,
+    InstanceRow, ProviderUsage, ProviderUsageStatus, SettingsAction, SettingsScreen,
+    SettingsSection, SkillRow, SkillSource, UpdateCheck, UpdateInstall, UpdatePage,
 };
 pub use websearch::{
     AddWebSearchDialog, WEBSEARCH_KINDS, WebSearchDialogAction, WebSearchDialogStage, WebSearchRow,
