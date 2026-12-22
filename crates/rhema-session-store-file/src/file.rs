@@ -57,10 +57,12 @@ impl FileStore {
 
     /// Allocates the next free `<millis:016>-<n:02>` id.
     ///
-    /// The fixed widths make lexicographic name order time order. The
-    /// directory is created `0700`; nothing else is written. Two
-    /// processes can pick the same name in the same millisecond, and
-    /// the second `save` wins.
+    /// The fixed widths make lexicographic name order time order. A
+    /// scoped store checks every sibling workspace directory too, so
+    /// the same id never names two sessions in one all-workspace
+    /// listing. The directory is created `0700`; nothing else is
+    /// written. Two processes can pick the same name in the same
+    /// millisecond, and the second `save` wins.
     pub fn next_id(&self) -> Result<SessionId, StoreError> {
         self.ensure_dir()?;
         let millis = now_millis();
@@ -70,11 +72,33 @@ impl FileStore {
             let id = SessionId::new(raw.clone()).map_err(|_| {
                 StoreError::Backend(format!("allocated session id {raw:?} is invalid"))
             })?;
-            if !self.path_for(&id).exists() {
+            if !self.taken(&id) {
                 return Ok(id);
             }
             n += 1;
         }
+    }
+
+    /// Whether `id` names a file in this scope or, for a scoped store,
+    /// any sibling workspace directory under the same base.
+    fn taken(&self, id: &SessionId) -> bool {
+        if self.path_for(id).exists() {
+            return true;
+        }
+        if self.dir == self.base {
+            return false;
+        }
+        let name = format!("{}.json", id.as_str());
+        let Ok(entries) = fs::read_dir(&self.base) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path != self.dir
+                && !entry.file_name().to_string_lossy().starts_with('.')
+                && path.is_dir()
+                && path.join(&name).exists()
+        })
     }
 
     /// Creates and tightens both directories on the save path.
@@ -383,6 +407,21 @@ mod tests {
         let second = store.next_id().unwrap();
         assert_ne!(first, second);
         assert!(!store.path_for(&second).exists());
+    }
+
+    #[test]
+    fn a_scoped_id_avoids_a_sibling_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("sessions");
+        let one = FileStore::scoped(&base, Path::new("/home/u/one"));
+        let two = FileStore::scoped(&base, Path::new("/home/u/two"));
+        let id = SessionId::new(format!("{:016}-00", now_millis())).unwrap();
+        one.save(&id, &session_with("in one")).unwrap();
+        assert!(!two.path_for(&id).exists());
+        assert!(
+            two.taken(&id),
+            "a scoped allocation sees the sibling bucket's id"
+        );
     }
 
     #[test]
