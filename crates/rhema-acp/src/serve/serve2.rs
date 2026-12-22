@@ -1145,6 +1145,18 @@ async fn run_one_turn(
         {
             let agent = restore.agent.as_mut().expect("the guard was just filled");
             agent.set_approval(approval);
+            // Generate the title before stamping driver state: stamp_driver_state
+            // writes slot_facts (including slot.title) into driver_state, and
+            // generate_and_store_title returns early if a title already exists.
+            rhema_title::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
+            if let Some(title) = agent
+                .session()
+                .driver_state
+                .get("title")
+                .and_then(|v| v.as_str())
+            {
+                app.set_slot_title(&session_id.0, title);
+            }
             app.stamp_driver_state(&session_id.0, agent.session_mut());
             if app.base.is_some() {
                 let app = Arc::clone(app);
@@ -1196,17 +1208,6 @@ async fn run_one_turn(
                 let _ = rhema_submissions::cancel(agent.session_mut(), &submission.id, at);
                 stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
                 return;
-            }
-            rhema_title::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
-            // Sync the generated title back to the slot so slot_facts stamps
-            // it into driver_state instead of overwriting with the raw prompt.
-            if let Some(title) = agent
-                .session()
-                .driver_state
-                .get("title")
-                .and_then(|v| v.as_str())
-            {
-                app.set_slot_title(&session_id.0, title);
             }
             if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
                 let _ = rhema_submissions::settle(
