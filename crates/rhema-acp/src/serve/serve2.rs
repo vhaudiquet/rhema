@@ -141,6 +141,16 @@ pub async fn serve_v2_over(
         .on_receive_request(
             {
                 let app = app.clone();
+                async move |request: super::catalog::CatalogRequest, responder, _cx| {
+                    let response = super::catalog::refresh_catalog(app.clone(), request).await?;
+                    responder.respond(response)
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let app = app.clone();
                 async move |request: NewSessionRequest, responder, cx| {
                     let response = new_session(&app, request, &cx).await?;
                     let _ = responder.respond(response);

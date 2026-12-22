@@ -61,6 +61,7 @@ use crate::backend;
 use crate::sink::{AcpSink, tool_kind};
 
 mod app;
+pub(crate) mod catalog;
 pub mod mcp;
 mod selects_v2;
 pub(crate) mod serve2;
@@ -222,6 +223,16 @@ async fn serve_connection(
                 let app = app.clone();
                 async move |request: mcp::McpRequest, responder, _cx| {
                     let response = mcp::handle_mcp(app.clone(), request).await?;
+                    responder.respond(response)
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let app = app.clone();
+                async move |request: catalog::CatalogRequest, responder, _cx| {
+                    let response = catalog::refresh_catalog(app.clone(), request).await?;
                     responder.respond(response)
                 }
             },
