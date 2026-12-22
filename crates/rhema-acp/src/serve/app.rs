@@ -603,6 +603,8 @@ pub(crate) struct App {
     base_system: Option<String>,
     /// The settings' subagent concurrency cap, when they carry one.
     subagent_jobs: Option<usize>,
+    /// How session titles are generated: none or local T5 model.
+    pub(crate) title_mode: rhema_config::TitleMode,
     /// Skill folder names the persisted settings switch off.
     skills_disabled: std::collections::BTreeSet<String>,
     /// The local MCP store and the global settings its mutes persist into.
@@ -717,6 +719,7 @@ impl App {
             effective,
             secrets,
             subagent_jobs: config.subagent_jobs,
+            title_mode: config.title_mode,
             skills_disabled: config.skills_disabled,
             mcp: Mutex::new(mcp),
             home,
@@ -2008,6 +2011,16 @@ impl App {
             && slot.title.is_none()
         {
             slot.title = title_of(prompt);
+        }
+    }
+
+    /// Overwrites the slot's title with a generated one, so the next
+    /// `slot_facts` stamp writes it into `driver_state` instead of the
+    /// raw first prompt. Used after local title generation runs.
+    pub(crate) fn set_slot_title(&self, id: &str, title: &str) {
+        let mut sessions = self.lock();
+        if let Some(slot) = sessions.get_mut(id) {
+            slot.title = Some(title.to_owned());
         }
     }
 

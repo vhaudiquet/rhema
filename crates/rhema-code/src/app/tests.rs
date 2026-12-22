@@ -6520,14 +6520,15 @@ fn the_appearance_reset_row_restores_every_default_in_one_save() {
     crate::commands::dispatch(&mut h.app, "/settings");
     tab_to(&mut h, SettingsSection::Appearance);
     // Move everything off its default first.
-    for short in ['c', 't', 'b', 'i', 's', 'r'] {
+    for short in ['c', 't', 'b', 'i', 's', 'r', 'T'] {
         h.app.on_key(key(KeyCode::Char(short)));
     }
     assert_ne!(h.app.options.colors, crate::palette::Palette::default());
     assert_eq!(h.app.options.theme, crate::palette::ThemeKind::Light);
     assert!(!h.app.options.scrollbar);
+    assert_ne!(h.app.config.title_mode, rhema_config::TitleMode::default());
     // Walk to the reset row and press it.
-    for _ in 0..6 {
+    for _ in 0..7 {
         h.app.on_key(key(KeyCode::Down));
     }
     h.app.on_key(key(KeyCode::Enter));
@@ -6539,6 +6540,7 @@ fn the_appearance_reset_row_restores_every_default_in_one_save() {
     );
     assert_eq!(h.app.options.icons, crate::icons::Flavor::default());
     assert!(h.app.options.scrollbar);
+    assert_eq!(h.app.config.title_mode, rhema_config::TitleMode::default());
     assert_eq!(
         h.app.theme,
         h.app.options.resolved_theme(),
@@ -6552,7 +6554,9 @@ fn the_appearance_reset_row_restores_every_default_in_one_save() {
         panic!("expected the settings screen");
     };
     assert!(
-        settings.theme_dark && settings.scrollbar,
+        settings.theme_dark
+            && settings.scrollbar
+            && settings.title_mode == rhema_config::TitleMode::default(),
         "the page follows"
     );
 }

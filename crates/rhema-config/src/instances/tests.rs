@@ -137,6 +137,7 @@ fn a_custom_endpoint_api_choice_round_trips_and_parses_both_spellings() {
         disabled_mcp_servers: BTreeSet::new(),
         ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
+        title_mode: crate::settings::TitleMode::default(),
     };
     Settings::save_to(&path, &settings).unwrap();
     let loaded = Settings::load_from(&path).unwrap();

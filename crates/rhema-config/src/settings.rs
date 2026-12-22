@@ -12,6 +12,18 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// How session titles are generated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleMode {
+    /// No title generation — sessions show their first prompt as today.
+    #[default]
+    None,
+    /// Generate titles locally using the embedded T5 model.
+    /// Downloads the model on first use (~38MB cache).
+    Local,
+}
+
 /// The framework's own section of the settings: what any frontend
 /// built on rhema must be able to store and read, whatever document
 /// it co-locates them in. Everything beyond this, themes, palettes,
@@ -60,6 +72,10 @@ pub struct Settings {
     /// on that row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_jobs: Option<usize>,
+    /// How session titles are generated: none (raw first prompt) or
+    /// local (embedded T5 model).
+    #[serde(default, skip_serializing_if = "is_default_title_mode")]
+    pub title_mode: TitleMode,
 }
 
 /// The profile the flags and stores fall back to: fresh setups seed it,
@@ -74,6 +90,10 @@ fn default_profiles() -> BTreeMap<String, Profile> {
     ])
 }
 
+fn is_default_title_mode(mode: &TitleMode) -> bool {
+    *mode == TitleMode::default()
+}
+
 impl Default for Settings {
     /// Fresh setups ship with the two everyday profiles. Loaded
     /// documents missing the key get the same treatment via the
@@ -85,6 +105,7 @@ impl Default for Settings {
             disabled_mcp_servers: BTreeSet::new(),
             ignored_disabled_subagents: serde_json::Value::Null,
             subagent_jobs: None,
+            title_mode: TitleMode::default(),
         }
     }
 }

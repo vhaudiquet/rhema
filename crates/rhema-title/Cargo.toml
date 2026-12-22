@@ -1,0 +1,33 @@
+[package]
+name = "rhema-title"
+description = "Local session title generation using a fine-tuned T5 model via candle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# Downloads the model from the release URL on first use.
+download = ["dep:reqwest", "dep:flate2", "dep:tar", "dep:sha2"]
+
+[dependencies]
+candle-core = "0.9"
+candle-nn = "0.9"
+candle-transformers = "0.9"
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+rhema-core = { path = "../rhema-core", version = "0.6.5" }
+rhema-config = { path = "../rhema-config", version = "0.6.5" }
+# Model download (optional, enabled by the `download` feature)
+reqwest = { version = "0.12", optional = true, features = ["blocking", "rustls-tls"] }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[lints]
+workspace = true

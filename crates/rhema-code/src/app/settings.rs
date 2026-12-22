@@ -153,6 +153,7 @@ impl App {
         settings.background_native = options.background == crate::palette::Background::Native;
         settings.cursor = options.cursor;
         settings.scrollbar = options.scrollbar;
+        settings.title_mode = config.title_mode;
         settings.profile = session_profile
             .unwrap_or(rhema_config::DEFAULT_PROFILE)
             .to_owned();
@@ -1242,6 +1243,7 @@ impl App {
         self.config.icons = Some(icons_name.to_owned());
         self.config.cursor = Some(cursor.stored_name().to_owned());
         self.config.scrollbar = Some(scrollbar);
+        self.config.title_mode = rhema_config::TitleMode::default();
         if let Screen::Settings(settings) = &mut self.screen {
             settings.colors = colors;
             settings.theme_dark = true;
@@ -1249,6 +1251,7 @@ impl App {
             settings.icons_nerd = icons == crate::icons::Flavor::Nerd;
             settings.cursor = cursor;
             settings.scrollbar = scrollbar;
+            settings.title_mode = rhema_config::TitleMode::default();
         }
         self.save_config();
         vec![Effect::SetCursorStyle(cursor)]
@@ -1266,6 +1269,27 @@ impl App {
             settings.scrollbar = scrollbar;
         }
         self.save_config();
+    }
+
+    /// Cycles the session title generation mode: none, local.
+    /// Persists the choice; the open settings page follows.
+    pub(crate) fn cycle_title_mode(&mut self) {
+        use rhema_config::TitleMode;
+        let next = match self.config.title_mode {
+            TitleMode::None => TitleMode::Local,
+            TitleMode::Local => TitleMode::None,
+        };
+        self.config.title_mode = next;
+        if let Screen::Settings(settings) = &mut self.screen {
+            settings.title_mode = next;
+        }
+        self.save_config();
+        let label = match next {
+            TitleMode::None => "off (first prompt as title)",
+            TitleMode::Local => "local model",
+        };
+        self.transcript
+            .push_notice(&format!("session titles: {label}"));
     }
 
     /// Flips a skill's on/off state: the disabled set in the config

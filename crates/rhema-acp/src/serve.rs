@@ -1017,6 +1017,17 @@ async fn run_one_turn(
         }
         // The record did not become durable: do not spend a token on
         // work nothing records.
+        rhema_title::generate_and_store_title(agent.session_mut(), app.title_mode);
+        // Sync the generated title back to the slot so slot_facts stamps
+        // it into driver_state instead of overwriting with the raw prompt.
+        if let Some(title) = agent
+            .session()
+            .driver_state
+            .get("title")
+            .and_then(|v| v.as_str())
+        {
+            app.set_slot_title(&session_id.0, title);
+        }
         if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
             let _ = rhema_submissions::settle(
                 agent.session_mut(),

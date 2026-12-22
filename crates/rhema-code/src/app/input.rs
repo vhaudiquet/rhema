@@ -563,6 +563,10 @@ impl App {
                 self.toggle_scrollbar();
                 Vec::new()
             }
+            SettingsAction::CycleTitleMode => {
+                self.cycle_title_mode();
+                Vec::new()
+            }
             SettingsAction::ResetAppearance => self.reset_appearance(),
             SettingsAction::SelectSandbox(choice) => self.choose_sandbox(choice),
             SettingsAction::OpenSandboxDialog => {
