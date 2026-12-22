@@ -36,8 +36,7 @@ use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, Error, on_receive_notification, on_receive_request};
 use anyhow::Context;
 use rhema_core::{Content, Role, Session};
-use rhema_session_store::{SessionId as StoreSessionId, SessionStore};
-use rhema_session_store_file::FileStore;
+use rhema_session_store::SessionId as StoreSessionId;
 use tokio::sync::watch;
 
 use super::approval2::AcpApproval2;
@@ -447,7 +446,7 @@ async fn new_session(
     cx: &ConnectionTo<Client>,
 ) -> Result<NewSessionResponse, Error> {
     let workspace = request.cwd.0.clone();
-    let id = app.fresh_id();
+    let id = app.allocate_session_id(&workspace);
     let (slot, backend) = make_slot(app, &id, workspace).await?;
     let selects = app.config_selects(
         &backend.namespace,
@@ -479,14 +478,11 @@ async fn resume_session(
              or store an API key",
         ));
     };
-    let base = app.base.as_ref().ok_or_else(|| {
-        Error::internal_error().data("no cache directory: cannot restore sessions")
-    })?;
     let id = StoreSessionId::new(&*request.session_id.0).map_err(|err| {
         Error::invalid_params().data(format!("session {}: {err}", request.session_id.0))
     })?;
-    let mut session = FileStore::new(base)
-        .load(&id)
+    let mut session = app
+        .load_stored(&id, Some(&request.cwd.0))
         .map_err(|err| {
             Error::invalid_params().data(format!("session {}: {err}", request.session_id.0))
         })?
@@ -509,9 +505,10 @@ async fn resume_session(
         Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
     })?;
     if !changes.is_empty() {
-        FileStore::new(base).save(&id, &session).map_err(|err| {
-            Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
-        })?;
+        app.save_stored_keeping_mtime(&id, &request.cwd.0, &session)
+            .map_err(|err| {
+                Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
+            })?;
     }
     for change in &changes {
         if let rhema_submissions::Change::Unclaimed { id, kind } = change {
@@ -635,19 +632,12 @@ async fn session_status(
     let status = if in_memory {
         SessionStatus::Open
     } else {
-        let Some(base) = &app.base else {
-            return Err(Error::invalid_params().data(format!(
-                "session {}: no saved session",
-                request.session_id.0
-            )));
-        };
         let Ok(id) = rhema_session_store::SessionId::new(&*request.session_id.0) else {
             return Err(
                 Error::invalid_params().data(format!("session {}: bad id", request.session_id.0))
             );
         };
-        FileStore::new(base)
-            .load(&id)
+        app.load_stored(&id, None)
             .map_err(|err| {
                 Error::internal_error().data(format!("session {}: {err}", request.session_id.0))
             })?

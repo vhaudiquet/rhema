@@ -53,8 +53,7 @@ use anyhow::Context;
 use rhema_core::request::ThinkingEffort;
 use rhema_core::{Content, ModelProvider, Role, Session, StopReason as EngineStop};
 use rhema_host_agent::{HostAgent, HostAgentConfig, HostAgentError};
-use rhema_session_store::{SessionId as StoreSessionId, SessionStore};
-use rhema_session_store_file::FileStore;
+use rhema_session_store::SessionId as StoreSessionId;
 use tokio::sync::watch;
 
 use crate::approval::{AcpApproval, AlwaysMemory};
@@ -93,8 +92,10 @@ pub struct AcpOptions {
     /// Reasoning effort override; `None` falls back to the profile,
     /// then the provider default.
     pub thinking: Option<ThinkingEffort>,
-    /// Where sessions persist; `None` is the XDG cache default. A
-    /// deployment (or a test) can redirect the whole directory.
+    /// The native saved-session root; `None` is the TUI's
+    /// `$XDG_CACHE_HOME/rhema/sessions`. A deployment (or a test) can
+    /// redirect the whole directory. ACP stores workspace-scoped
+    /// buckets there like the TUI and still reads old flat ACP files.
     pub session_dir: Option<std::path::PathBuf>,
     /// A scripted provider standing in for the backend, so tests drive
     /// the full protocol offline. Present, it replaces credential
@@ -240,7 +241,7 @@ async fn serve_connection(
                         ));
                     };
                     let provider = backend.provider.clone();
-                    let id = app.fresh_id();
+                    let id = app.allocate_session_id(&request.cwd);
                     // The catalog lands before the agent builds: its
                     // card for the running model is what clamps the
                     // effort onto the levels the model advertises.
@@ -310,15 +311,12 @@ async fn serve_connection(
                              or store an API key",
                         ));
                     };
-                    let base = app.base.as_ref().ok_or_else(|| {
-                        Error::internal_error().data("no cache directory: cannot restore sessions")
-                    })?;
                     let id = StoreSessionId::new(&*request.session_id.0).map_err(|err| {
                         Error::invalid_params()
                             .data(format!("session {}: {err}", request.session_id.0))
                     })?;
-                    let mut session = FileStore::new(base)
-                        .load(&id)
+                    let mut session = app
+                        .load_stored(&id, Some(&request.cwd))
                         .map_err(|err| {
                             Error::invalid_params()
                                 .data(format!("session {}: {err}", request.session_id.0))
@@ -343,10 +341,11 @@ async fn serve_connection(
                             .data(format!("session {}: {err}", request.session_id.0))
                     })?;
                     if !changes.is_empty() {
-                        FileStore::new(base).save(&id, &session).map_err(|err| {
-                            Error::internal_error()
-                                .data(format!("session {}: {err}", request.session_id.0))
-                        })?;
+                        app.save_stored_keeping_mtime(&id, &request.cwd, &session)
+                            .map_err(|err| {
+                                Error::internal_error()
+                                    .data(format!("session {}: {err}", request.session_id.0))
+                            })?;
                     }
                     for change in &changes {
                         if let rhema_submissions::Change::Unclaimed { id, kind } = change {
@@ -475,19 +474,12 @@ async fn serve_connection(
                     let status = if in_memory {
                         SessionStatus::Open
                     } else {
-                        let Some(base) = &app.base else {
-                            return Err(Error::invalid_params().data(format!(
-                                "session {}: no saved session",
-                                request.session_id.0
-                            )));
-                        };
                         let Ok(id) = rhema_session_store::SessionId::new(&*request.session_id.0)
                         else {
                             return Err(Error::invalid_params()
                                 .data(format!("session {}: bad id", request.session_id.0)));
                         };
-                        rhema_session_store_file::FileStore::new(base)
-                            .load(&id)
+                        app.load_stored(&id, None)
                             .map_err(|err| {
                                 Error::internal_error().data(format!(
                                     "session {}: {err}",

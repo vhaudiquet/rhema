@@ -19,8 +19,8 @@ pub const MAX_ID_LEN: usize = 128;
 /// no `..`, no whitespace, and no percent-encoded separator fits the
 /// allowed alphabet.
 ///
-/// The TUI allocates `<millis:016>-<n:02>`; ACP uses the client's session
-/// id; a path store has no id at all.
+/// The TUI and ACP allocate `<millis:016>-<n:02>`; an older ACP record
+/// may carry a client-supplied id; a path store has no id at all.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(String);
 

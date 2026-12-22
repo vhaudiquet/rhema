@@ -269,8 +269,10 @@ Requested work has a durable record too. `rhema-submissions` keeps one ledger un
   family name, the reference frontend at
   `<config-base>/rhema`, the claw below it (`rhema/claw.yaml`,
   `state/rhema/claw`), the ACP adapter's session cache below that
-  (`cache/rhema/acp-sessions`). `rhema-config`'s `Home` resolves all
-  four roots once (`discover`) and hands them down; nothing downstream
+  (`cache/rhema/sessions`, shared by the TUI and ACP; the old
+  `cache/rhema/acp-sessions` is read as legacy). `rhema-config`'s
+  `Home` resolves all four roots once (`discover`) and hands them down;
+  nothing downstream
   reads an XDG variable. A frontend from outside the family relocates
   the whole set instead (`Home::relocated`): its config base as given,
   and its own name, the base's final component, dot stripped, under

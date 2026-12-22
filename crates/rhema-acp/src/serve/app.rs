@@ -612,10 +612,16 @@ pub(crate) struct App {
     /// Whether this connection's client accepts v1 notice updates. V2
     /// notices need no capability negotiation.
     notices: AtomicBool,
-    /// Where sessions persist; `None` when no cache dir exists (turns
-    /// still run; only `session/load` across restarts is lost). The
-    /// load handler reads it directly.
+    /// The native saved-session root (`~/.cache/rhema/sessions`), where
+    /// TUI and ACP sessions share workspace-scoped buckets. `None` when
+    /// no cache dir exists (turns still run; only `session/load` across
+    /// restarts is lost).
     pub(crate) base: Option<std::path::PathBuf>,
+    /// The old flat ACP store (`~/.cache/rhema/acp-sessions`), read as
+    /// legacy when the native root has no matching session. An explicit
+    /// [`AcpOptions::session_dir`] keeps its own flat files readable
+    /// too, so an old isolated store still opens.
+    legacy: Option<std::path::PathBuf>,
     sessions: Mutex<HashMap<String, SessionSlot>>,
     /// The monitor and local shell state for each live session.
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
@@ -693,7 +699,18 @@ impl App {
             .as_ref()
             .map(|home| home.system_prompt())
             .and_then(|path| std::fs::read_to_string(path).ok());
-        let base = options.session_dir.clone().or_else(|| base_dir().ok());
+        let base = options
+            .session_dir
+            .clone()
+            .or_else(|| home.as_ref().map(|home| home.cache.join("sessions")))
+            .or_else(|| native_base_dir().ok());
+        let legacy = if options.session_dir.is_some() {
+            base.clone()
+        } else {
+            home.as_ref()
+                .map(|home| home.cache.join("acp-sessions"))
+                .or_else(|| legacy_base_dir().ok())
+        };
         let mcp = McpState::local(home.as_ref(), document);
         Self {
             options,
@@ -706,6 +723,7 @@ impl App {
             notices: AtomicBool::new(false),
             base_system,
             base,
+            legacy,
             sessions: Mutex::new(HashMap::new()),
             runtimes: Mutex::new(HashMap::new()),
             kits: rhema_bash::placement::Registry::new(),
@@ -1334,6 +1352,7 @@ impl App {
                         slot.catalog_rows.clone(),
                     );
                     let facts = slot_facts(slot);
+                    let workspace = slot.workspace.clone();
                     let agent = slot.agent.as_mut().expect("eviction requires a home agent");
                     self.write_session(
                         &oldest,
@@ -1341,6 +1360,7 @@ impl App {
                         Some(runtime),
                         Some(accounting),
                         Some(facts),
+                        Some(workspace),
                     )
                 };
                 if let Err(err) = result {
@@ -2340,13 +2360,15 @@ impl App {
     }
 
     /// The saved sessions a `session/list` reports, newest first, one
-    /// page of [`LIST_PAGE`] rows. `cwd` filters to one workspace root
-    /// (paths compare as written: the same writer filled both sides);
-    /// `cursor` resumes after a previous page, the key being the last
-    /// row's `saved_at:id`. Rows a driver never stamped with a
-    /// workspace cannot answer a cwd filter and drop out of one.
-    /// The saved sessions as store rows, paged: each protocol version
-    /// maps these into its own `SessionInfo`.
+    /// page of [`LIST_PAGE`] rows: every workspace bucket of the native
+    /// store plus the legacy flat ACP store, deduplicated by id and
+    /// without subagent child sessions. `cwd` filters to one workspace
+    /// root (paths compare as written); a row from a workspace bucket
+    /// inherits that bucket's path when its body carries none, while a
+    /// legacy flat row that never stamped a workspace drops out of a
+    /// filter. `cursor` resumes after a previous page, the key being
+    /// the last row's `saved_at:id`. Each protocol version maps these
+    /// into its own `SessionInfo`.
     pub(crate) fn list_rows(
         &self,
         cwd: Option<&std::path::Path>,
@@ -2355,10 +2377,193 @@ impl App {
         let Some(base) = &self.base else {
             return Ok((Vec::new(), None));
         };
-        let rows = rhema_session_store_file::FileStore::new(base)
-            .list()
-            .map_err(|err| Error::internal_error().data(err.to_string()))?;
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (workspace, store) in
+            scoped_stores(base).map_err(|err| Error::internal_error().data(err.to_string()))?
+        {
+            let listed = store
+                .list()
+                .map_err(|err| Error::internal_error().data(err.to_string()))?;
+            for mut row in listed {
+                // A subagent's session is a real file beside its parent;
+                // the conversation picker must not offer it.
+                if rhema_subagents::is_child(&row.id) {
+                    continue;
+                }
+                // Native TUI records live under their workspace bucket
+                // and do not stamp driver_state themselves. The directory
+                // is the workspace when the body names none, and the
+                // opening prompt stands in for a title the TUI never set.
+                if !seen.insert(row.id.as_str().to_owned()) {
+                    continue;
+                }
+                if row.cwd.is_none() {
+                    row.cwd = Some(workspace.clone());
+                }
+                if row.title.is_none() {
+                    row.title = row.opening_prompt.clone();
+                }
+                rows.push(row);
+            }
+        }
+        if let Some(legacy) = &self.legacy {
+            let listed = rhema_session_store_file::FileStore::new(legacy)
+                .list()
+                .map_err(|err| Error::internal_error().data(err.to_string()))?;
+            for mut row in listed {
+                if rhema_subagents::is_child(&row.id) {
+                    continue;
+                }
+                // The native scoped copy shadows a legacy row with the
+                // same id once a resumed conversation saves again.
+                if !seen.insert(row.id.as_str().to_owned()) {
+                    continue;
+                }
+                if row.title.is_none() {
+                    row.title = row.opening_prompt.clone();
+                }
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| {
+            b.saved_at
+                .cmp(&a.saved_at)
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
         Ok(paginate_rows(rows, cwd, cursor))
+    }
+
+    /// Allocates a new session id in the native workspace layout. The
+    /// store's timestamp ids keep the TUI and ACP histories one shape;
+    /// without a store the old per-connection id keeps turns working.
+    pub(crate) fn allocate_session_id(&self, workspace: &std::path::Path) -> String {
+        if let Some(base) = &self.base
+            && let Ok(id) = rhema_session_store_file::FileStore::scoped(base, workspace).next_id()
+        {
+            return id.as_str().to_owned();
+        }
+        self.fresh_id()
+    }
+
+    /// Reads one saved session by id: the requested workspace bucket
+    /// first, then every workspace bucket, then the legacy flat store.
+    pub(crate) fn load_stored(
+        &self,
+        id: &rhema_session_store::SessionId,
+        workspace: Option<&std::path::Path>,
+    ) -> Result<Option<Session>, rhema_session_store::StoreError> {
+        let Some(base) = &self.base else {
+            return Ok(None);
+        };
+        if let Some(workspace) = workspace
+            && let Some(session) =
+                rhema_session_store_file::FileStore::scoped(base, workspace).load(id)?
+        {
+            return Ok(Some(session));
+        }
+        for (_, store) in scoped_stores(base)? {
+            if let Some(session) = store.load(id)? {
+                return Ok(Some(session));
+            }
+        }
+        if let Some(legacy) = &self.legacy
+            && let Some(session) = rhema_session_store_file::FileStore::new(legacy).load(id)?
+        {
+            return Ok(Some(session));
+        }
+        Ok(None)
+    }
+
+    /// Writes a session into its workspace's native bucket. A record
+    /// read from the legacy flat store lands here on its next save,
+    /// where the native copy shadows it in every listing.
+    pub(crate) fn save_stored(
+        &self,
+        id: &rhema_session_store::SessionId,
+        workspace: &std::path::Path,
+        session: &Session,
+    ) -> Result<(), rhema_session_store::StoreError> {
+        let Some(base) = &self.base else {
+            return Ok(());
+        };
+        rhema_session_store_file::FileStore::scoped(base, workspace).save(id, session)
+    }
+
+    /// Writes a resumed session after recovery bookkeeping while keeping
+    /// the file's previous modification time. Opening a session is not a
+    /// message write, so its sidebar date must not move.
+    pub(crate) fn save_stored_keeping_mtime(
+        &self,
+        id: &rhema_session_store::SessionId,
+        workspace: &std::path::Path,
+        session: &Session,
+    ) -> Result<(), rhema_session_store::StoreError> {
+        let previous = self.stored_mtime(id, Some(workspace));
+        self.save_stored(id, workspace, session)?;
+        if let Some(modified) = previous
+            && let Some(base) = &self.base
+        {
+            let path = rhema_session_store_file::FileStore::scoped(base, workspace).path_for(id);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(modified))
+                .map_err(|source| rhema_session_store::StoreError::Io { path, source })?;
+        }
+        Ok(())
+    }
+
+    /// The modification time of the file `load_stored` reads for `id`.
+    fn stored_mtime(
+        &self,
+        id: &rhema_session_store::SessionId,
+        workspace: Option<&std::path::Path>,
+    ) -> Option<std::time::SystemTime> {
+        let base = self.base.as_ref()?;
+        if let Some(workspace) = workspace {
+            let path = rhema_session_store_file::FileStore::scoped(base, workspace).path_for(id);
+            if let Ok(meta) = std::fs::metadata(&path) {
+                return meta.modified().ok();
+            }
+        }
+        for (_, store) in scoped_stores(base).ok()? {
+            let path = store.path_for(id);
+            if let Ok(meta) = std::fs::metadata(&path) {
+                return meta.modified().ok();
+            }
+        }
+        if let Some(legacy) = &self.legacy {
+            let path = rhema_session_store_file::FileStore::new(legacy).path_for(id);
+            if let Ok(meta) = std::fs::metadata(&path) {
+                return meta.modified().ok();
+            }
+        }
+        None
+    }
+
+    /// Deletes a session wherever it lives: every workspace bucket and
+    /// the legacy flat store. Returns whether any file was removed.
+    pub(crate) fn delete_stored(
+        &self,
+        id: &rhema_session_store::SessionId,
+    ) -> Result<bool, rhema_session_store::StoreError> {
+        let Some(base) = &self.base else {
+            return Ok(false);
+        };
+        let mut deleted = false;
+        for (_, store) in scoped_stores(base)? {
+            if store.path_for(id).exists() {
+                deleted |= store.delete(id)?;
+            }
+        }
+        if let Some(legacy) = &self.legacy {
+            let store = rhema_session_store_file::FileStore::new(legacy);
+            if store.path_for(id).exists() {
+                deleted |= store.delete(id)?;
+            }
+        }
+        Ok(deleted)
     }
 
     pub(crate) fn list_sessions(
@@ -2400,14 +2605,10 @@ impl App {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
-        let Some(base) = &self.base else {
-            return Ok(false);
-        };
         let Ok(store_id) = rhema_session_store::SessionId::new(id) else {
             return Err(Error::invalid_params().data(format!("session {id}: bad id")));
         };
-        rhema_session_store_file::FileStore::new(base)
-            .delete(&store_id)
+        self.delete_stored(&store_id)
             .map_err(|err| Error::internal_error().data(err.to_string()))
     }
 
@@ -2422,9 +2623,9 @@ impl App {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned();
-        let (accounting, facts) = {
+        let (accounting, facts, workspace) = {
             let sessions = self.lock();
-            sessions.get(id).map_or((None, None), |slot| {
+            sessions.get(id).map_or((None, None, None), |slot| {
                 (
                     Some((
                         slot.meter.clone(),
@@ -2432,10 +2633,11 @@ impl App {
                         slot.catalog_rows.clone(),
                     )),
                     Some(slot_facts(slot)),
+                    Some(slot.workspace.clone()),
                 )
             })
         };
-        self.write_session(id, session, runtime, accounting, facts)
+        self.write_session(id, session, runtime, accounting, facts, workspace)
     }
 
     /// The save common to turn checkpoints and the idle card flush.
@@ -2448,6 +2650,7 @@ impl App {
         runtime: Option<Arc<SessionRuntime>>,
         accounting: Option<AccountingMirror>,
         facts: Option<serde_json::Value>,
+        workspace: Option<std::path::PathBuf>,
     ) -> Result<(), String> {
         // A commit hook saves a clone while the final save writes the live
         // session. Serializing them keeps an older clone from landing last.
@@ -2494,6 +2697,7 @@ impl App {
         if let Some(facts) = facts {
             session.driver_state = merge_driver_state(&session.driver_state, facts);
         }
+        let workspace = workspace.or_else(|| rhema_session_store::driver_facts(session).0);
         if let Some((meter, transcript, rows)) = accounting {
             stamp_accounting(
                 session,
@@ -2506,6 +2710,8 @@ impl App {
         let Some(base) = &self.base else {
             return Ok(());
         };
+        let workspace =
+            workspace.ok_or_else(|| format!("session {id}: no workspace to save under"))?;
         let store_id = rhema_session_store::SessionId::new(id).map_err(|err| err.to_string())?;
         if let Some(runtime) = &runtime {
             *runtime
@@ -2514,7 +2720,7 @@ impl App {
                 .unwrap_or_else(PoisonError::into_inner) = session.driver_state.clone();
             runtime.checkpoint_dirty.store(true, Ordering::Release);
         }
-        let result = rhema_session_store_file::FileStore::new(base)
+        let result = rhema_session_store_file::FileStore::scoped(base, &workspace)
             .save(&store_id, session)
             .map_err(|err| err.to_string());
         if result.is_ok()
@@ -2562,6 +2768,7 @@ impl App {
             slot.catalog_rows.clone(),
         );
         let facts = slot_facts(slot);
+        let workspace = slot.workspace.clone();
         let agent = slot.agent.as_mut().expect("the idle agent is home");
         if let Err(err) = self.write_session(
             id,
@@ -2569,6 +2776,7 @@ impl App {
             Some(runtime),
             Some(accounting),
             Some(facts),
+            Some(workspace),
         ) {
             eprintln!("rhema-acp: warning: session {id} cards were not saved: {err}");
         }
@@ -2593,10 +2801,23 @@ pub(crate) struct CommandAnswer {
     pub(crate) selects: Vec<SessionConfigOption>,
 }
 
-/// The saved-session base for ACP sessions: the family's cache root plus
-/// `acp-sessions`. A cache, like the TUI's saved sessions: losing it
-/// loses history, never settings. `AcpOptions::session_dir` overrides it.
-fn base_dir() -> std::io::Result<std::path::PathBuf> {
+/// The native saved-session root, the same `$XDG_CACHE_HOME/rhema/sessions`
+/// the TUI and embedded desktop backend use. A cache, like the TUI's
+/// saved sessions: losing it loses history, never settings.
+/// `AcpOptions::session_dir` overrides it.
+fn native_base_dir() -> std::io::Result<std::path::PathBuf> {
+    match rhema_config::Home::discover() {
+        Ok(home) => Ok(home.cache.join("sessions")),
+        Err(err) => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            err.to_string(),
+        )),
+    }
+}
+
+/// The old ACP-only session cache, read as legacy. Nothing new is
+/// written there: a resumed conversation saves into the native store.
+fn legacy_base_dir() -> std::io::Result<std::path::PathBuf> {
     match rhema_config::Home::discover() {
         Ok(home) => Ok(home.cache.join("acp-sessions")),
         Err(err) => Err(std::io::Error::new(
@@ -2604,6 +2825,47 @@ fn base_dir() -> std::io::Result<std::path::PathBuf> {
             err.to_string(),
         )),
     }
+}
+
+/// Every workspace bucket under a native session root, with the
+/// workspace path its directory encodes.
+fn scoped_stores(
+    base: &std::path::Path,
+) -> Result<
+    Vec<(std::path::PathBuf, rhema_session_store_file::FileStore)>,
+    rhema_session_store::StoreError,
+> {
+    let entries = match std::fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(rhema_session_store::StoreError::Io {
+                path: base.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut stores = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let workspace = rhema_session_store_file::decode_workspace(&name)
+            .unwrap_or_else(|| std::path::PathBuf::from(name.as_ref()));
+        stores.push((
+            workspace,
+            rhema_session_store_file::FileStore::new(entry.path()),
+        ));
+    }
+    Ok(stores)
 }
 
 /// The subagent wire's namespace resolver: the same instance answers
@@ -3336,7 +3598,7 @@ mod wiring_tests {
             ..rhema_core::Session::default()
         };
         app.save(id, &mut session).expect("the session saves");
-        let saved = rhema_session_store_file::FileStore::new(dir.path())
+        let saved = rhema_session_store_file::FileStore::scoped(dir.path(), dir.path())
             .load(&store_id)
             .unwrap()
             .expect("the saved session");
@@ -3433,10 +3695,11 @@ mod wiring_tests {
 
         app.flush_automatic(id);
 
-        let saved = rhema_session_store_file::FileStore::new(&session_dir)
-            .load(&rhema_session_store::SessionId::new(id).unwrap())
-            .unwrap()
-            .expect("the idle flush saved the session");
+        let saved =
+            rhema_session_store_file::FileStore::scoped(&session_dir, &dir.path().join("ws"))
+                .load(&rhema_session_store::SessionId::new(id).unwrap())
+                .unwrap()
+                .expect("the idle flush saved the session");
         assert_eq!(saved.driver_state["environment"], "keep me");
         assert_eq!(saved.driver_state["automatic_cards"][0]["text"], line);
         let sessions = app.lock();
@@ -4135,7 +4398,7 @@ mod wiring_tests {
 
         app.flush_automatic(id);
 
-        let saved = rhema_session_store_file::FileStore::new(&session_dir)
+        let saved = rhema_session_store_file::FileStore::scoped(&session_dir, dir.path())
             .load(&rhema_session_store::SessionId::new(id).unwrap())
             .unwrap()
             .expect("the saved session");
@@ -4186,7 +4449,7 @@ mod wiring_tests {
 
         app.save(id, agent.session_mut()).unwrap();
 
-        let saved = rhema_session_store_file::FileStore::new(&session_dir)
+        let saved = rhema_session_store_file::FileStore::scoped(&session_dir, dir.path())
             .load(&rhema_session_store::SessionId::new(id).unwrap())
             .unwrap()
             .expect("the saved session");

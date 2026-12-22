@@ -28,7 +28,9 @@ pub struct FileStore {
 }
 
 impl FileStore {
-    /// A store at `base`, ACP's shape: `<base>/<id>.json`.
+    /// A flat store at `base`: `<base>/<id>.json`. ACP's old layout
+    /// and the contract tests' simple shape; new conversations use
+    /// [`Self::scoped`].
     pub fn new(base: impl Into<PathBuf>) -> Self {
         let base = base.into();
         Self {

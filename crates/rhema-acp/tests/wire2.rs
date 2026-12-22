@@ -222,14 +222,32 @@ fn state_flips(updates: &[SessionUpdate]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The store holding `id`: a workspace bucket first, then the flat
+/// legacy layout.
+fn store_for_id(session_dir: &Path, id: &rhema_session_store::SessionId) -> FileStore {
+    if let Ok(entries) = std::fs::read_dir(session_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let store = FileStore::new(path);
+                if store.path_for(id).exists() {
+                    return store;
+                }
+            }
+        }
+    }
+    FileStore::new(session_dir)
+}
+
 /// The session a save landed under `id`, read back through the store
 /// the agent writes.
 fn saved_session(
     session_dir: &Path,
     id: &agent_client_protocol::v2::schema::SessionId,
 ) -> rhema_core::Session {
-    FileStore::new(session_dir)
-        .load(&rhema_session_store::SessionId::new(&*id.0).unwrap_or_else(|err| panic!("{err}")))
+    let id = rhema_session_store::SessionId::new(&*id.0).unwrap_or_else(|err| panic!("{err}"));
+    store_for_id(session_dir, &id)
+        .load(&id)
         .expect("the store reads")
         .expect("the session exists")
 }

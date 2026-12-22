@@ -16,7 +16,7 @@ use agent_client_protocol::v1::schema::{
     NewSessionRequest, NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory, SessionId,
-    SessionNotification, SessionStatus, SessionStatusRequest, SessionUpdate,
+    SessionNotification, SessionStatus, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
     SetSessionConfigOptionRequest, StopReason,
 };
 use agent_client_protocol::{Channel, Client, on_receive_notification, on_receive_request};
@@ -625,11 +625,28 @@ async fn cancel_drops_a_hung_turn() {
     let _ = outcome;
 }
 
+/// The store holding `id`: a workspace bucket first, then the flat
+/// legacy layout. Native saves are scoped; old ACP saves are flat.
+fn store_for_id(session_dir: &Path, id: &StoreSessionId) -> FileStore {
+    if let Ok(entries) = std::fs::read_dir(session_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let store = FileStore::new(path);
+                if store.path_for(id).exists() {
+                    return store;
+                }
+            }
+        }
+    }
+    FileStore::new(session_dir)
+}
+
 /// The session a save landed under `id`, read back through the store the
 /// agent writes.
 fn saved_session(session_dir: &Path, id: &SessionId) -> rhema_core::Session {
     let id = StoreSessionId::new(id.0.to_string()).expect("the agent allocates valid ids");
-    FileStore::new(session_dir)
+    store_for_id(session_dir, &id)
         .load(&id)
         .expect("the checkpoint reads back")
         .expect("the checkpoint was committed")
@@ -1597,7 +1614,7 @@ async fn the_slot_map_stays_capped_and_a_dropped_session_reloads() {
 /// settle cleared, and the history cut at `len`.
 fn kill_in_place(session_dir: &Path, session: &SessionId, len: usize) -> std::time::SystemTime {
     let id = StoreSessionId::new(session.0.to_string()).expect("the agent allocates valid ids");
-    let store = FileStore::new(session_dir);
+    let store = store_for_id(session_dir, &id);
     let mut saved = store.load(&id).expect("the checkpoint reads back").unwrap();
     saved.history.truncate(len);
     let ledger = snapshot(&saved).expect("the ledger parses");
@@ -1719,12 +1736,13 @@ async fn a_turn_killed_after_a_boundary_reconciles_to_interrupted_on_load() {
             );
             assert_eq!(saved.history.len(), 3, "the load appended nothing");
 
-            // The first load reconciled and wrote; the second has
-            // nothing to change and leaves the file alone.
+            // The first load reconciled without moving the file's
+            // date; the second has nothing to change and leaves the
+            // file alone.
             let id = StoreSessionId::new(session.0.to_string()).unwrap();
-            let path = FileStore::new(&session_dir).path_for(&id);
+            let path = store_for_id(&session_dir, &id).path_for(&id);
             let reconciled = std::fs::metadata(&path).unwrap().modified().unwrap();
-            assert_ne!(reconciled, before, "the reconcile landed once");
+            assert_eq!(reconciled, before, "the reconcile keeps the saved date");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
             cx.send_request(LoadSessionRequest::new(
@@ -1902,6 +1920,309 @@ async fn session_list_reports_saved_sessions_with_their_facts() {
     )
     .await;
     let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_sessions_use_native_timestamp_ids_in_workspace_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+
+    let outcome = with_agent(
+        options(vec![reply("hello")], &session_dir),
+        updates(),
+        Arc::new(Mutex::new(Vec::new())),
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let raw = session.0.to_string();
+            let (millis, suffix) = raw.split_once('-').expect("native timestamp id");
+            assert_eq!(millis.len(), 16);
+            assert!(millis.bytes().all(|byte| byte.is_ascii_digit()));
+            assert_eq!(suffix.len(), 2);
+            assert!(suffix.bytes().all(|byte| byte.is_ascii_digit()));
+
+            cx.send_request(PromptRequest::new(
+                session.clone(),
+                vec![ContentBlock::from("hello")],
+            ))
+            .block_task()
+            .await
+            .expect("prompt");
+            let id = StoreSessionId::new(raw).unwrap();
+            assert!(
+                FileStore::scoped(&session_dir, &workspace)
+                    .path_for(&id)
+                    .exists(),
+                "the session lands in its workspace bucket"
+            );
+            assert!(
+                !FileStore::new(&session_dir).path_for(&id).exists(),
+                "nothing new lands in the old flat layout"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    outcome.expect("native layout scenario");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_list_shares_native_tui_sessions_and_skips_subagent_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let native = StoreSessionId::new("0001759000000000-00").unwrap();
+    let store = FileStore::scoped(&session_dir, &workspace);
+    store
+        .save(
+            &native,
+            &rhema_core::Session {
+                history: vec![Message::text(Role::User, "native prompt")],
+                ..rhema_core::Session::default()
+            },
+        )
+        .unwrap();
+    let child = StoreSessionId::new("0001759000000000-00.sub-0001759000000000-0001").unwrap();
+    store
+        .save(
+            &child,
+            &rhema_core::Session {
+                history: vec![Message::text(Role::User, "child work")],
+                ..rhema_core::Session::default()
+            },
+        )
+        .unwrap();
+
+    let check_workspace = workspace.clone();
+    let check_native = native.clone();
+    let outcome = with_agent(
+        options(vec![reply("continued")], &session_dir),
+        updates(),
+        Arc::new(Mutex::new(Vec::new())),
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let listed = list_sessions(&cx).await;
+            assert_eq!(
+                listed.sessions.len(),
+                1,
+                "only the parent conversation lists"
+            );
+            let row = &listed.sessions[0];
+            assert_eq!(row.session_id.0.as_ref(), native.as_str());
+            assert_eq!(
+                row.cwd, workspace,
+                "a TUI record with no stamped cwd lists under its bucket"
+            );
+            assert_eq!(
+                row.title.as_deref(),
+                Some("native prompt"),
+                "the opening prompt stands in for a missing title"
+            );
+            let filtered = cx
+                .send_request(ListSessionsRequest::new().cwd(workspace.clone()))
+                .block_task()
+                .await
+                .expect("session/list with cwd");
+            assert_eq!(filtered.sessions.len(), 1);
+
+            let session_id = SessionId::new(native.as_str().to_owned());
+            let status: SessionStatusResponse = cx
+                .send_request(SessionStatusRequest::new(session_id.clone()))
+                .block_task()
+                .await
+                .expect("session/status");
+            assert_eq!(status.status, SessionStatus::Saved);
+
+            cx.send_request(LoadSessionRequest::new(
+                session_id.clone(),
+                workspace.clone(),
+            ))
+            .block_task()
+            .await
+            .expect("session/load");
+            let answer = cx
+                .send_request(PromptRequest::new(
+                    session_id,
+                    vec![ContentBlock::from("continued")],
+                ))
+                .block_task()
+                .await
+                .expect("prompt on the native session");
+            assert_eq!(answer.stop_reason, StopReason::EndTurn);
+            Ok(())
+        },
+    )
+    .await;
+    outcome.expect("native session scenario");
+
+    let saved = FileStore::scoped(&session_dir, &check_workspace)
+        .load(&check_native)
+        .unwrap()
+        .expect("the session still lives in its native bucket");
+    assert_eq!(
+        saved.history.len(),
+        3,
+        "the native conversation kept its prompt and gained the reply"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn default_store_is_the_native_root_and_old_acp_sessions_stay_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let home = rhema_config::Home::under_home(&dir.path().join("home"));
+    let legacy_base = home.cache.join("acp-sessions");
+    let legacy_id = StoreSessionId::new("legacy-default-acp").unwrap();
+    FileStore::new(&legacy_base)
+        .save(
+            &legacy_id,
+            &rhema_core::Session {
+                history: vec![Message::text(Role::User, "old acp question")],
+                driver_state: json!({
+                    "cwd": workspace.to_string_lossy(),
+                    "title": "old acp title"
+                }),
+                ..rhema_core::Session::default()
+            },
+        )
+        .unwrap();
+    let options = AcpOptions {
+        mock_replies: Some(vec![reply("native answer")]),
+        config: Some(rhema_config::Settings::default()),
+        home: Some(home.clone()),
+        ..AcpOptions::default()
+    };
+    let native_workspace = workspace.clone();
+    let outcome = with_agent(
+        options,
+        updates(),
+        Arc::new(Mutex::new(Vec::new())),
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let before = list_sessions(&cx).await;
+            assert_eq!(before.sessions.len(), 1, "the old ACP session is legible");
+            assert_eq!(
+                before.sessions[0].session_id.0.as_ref(),
+                "legacy-default-acp"
+            );
+            assert_eq!(before.sessions[0].title.as_deref(), Some("old acp title"));
+
+            let session = new_session(&cx, &native_workspace).await.session_id;
+            cx.send_request(PromptRequest::new(
+                session.clone(),
+                vec![ContentBlock::from("new native prompt")],
+            ))
+            .block_task()
+            .await
+            .expect("prompt");
+            let native_id = StoreSessionId::new(session.0.to_string()).unwrap();
+            assert!(
+                FileStore::scoped(home.cache.join("sessions"), &native_workspace)
+                    .path_for(&native_id)
+                    .exists(),
+                "new sessions land in the TUI's native store"
+            );
+            let after = list_sessions(&cx).await;
+            assert_eq!(after.sessions.len(), 2, "both histories list: {after:?}");
+            Ok(())
+        },
+    )
+    .await;
+    outcome.expect("default store scenario");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_flat_sessions_list_load_and_migrate_to_the_native_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let id = StoreSessionId::new("legacy-acp-session").unwrap();
+    let legacy_store = FileStore::new(&session_dir);
+    legacy_store
+        .save(
+            &id,
+            &rhema_core::Session {
+                history: vec![Message::text(Role::User, "old question")],
+                driver_state: json!({
+                    "cwd": workspace.to_string_lossy(),
+                    "title": "old title"
+                }),
+                ..rhema_core::Session::default()
+            },
+        )
+        .unwrap();
+    let flat_path = legacy_store.path_for(&id);
+    assert!(flat_path.exists());
+
+    let outcome = with_agent(
+        options(vec![reply("new answer")], &session_dir),
+        updates(),
+        Arc::new(Mutex::new(Vec::new())),
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            initialize(&cx).await;
+            let listed = list_sessions(&cx).await;
+            assert_eq!(listed.sessions.len(), 1);
+            let row = &listed.sessions[0];
+            assert_eq!(row.session_id.0.as_ref(), id.as_str());
+            assert_eq!(row.cwd, workspace);
+            assert_eq!(row.title.as_deref(), Some("old title"));
+
+            let session_id = SessionId::new(id.as_str().to_owned());
+            let status: SessionStatusResponse = cx
+                .send_request(SessionStatusRequest::new(session_id.clone()))
+                .block_task()
+                .await
+                .expect("session/status");
+            assert_eq!(status.status, SessionStatus::Saved);
+
+            cx.send_request(LoadSessionRequest::new(
+                session_id.clone(),
+                workspace.clone(),
+            ))
+            .block_task()
+            .await
+            .expect("session/load");
+            let answer = cx
+                .send_request(PromptRequest::new(
+                    session_id.clone(),
+                    vec![ContentBlock::from("continue")],
+                ))
+                .block_task()
+                .await
+                .expect("prompt on the legacy session");
+            assert_eq!(answer.stop_reason, StopReason::EndTurn);
+
+            let scoped_path = FileStore::scoped(&session_dir, &workspace).path_for(&id);
+            assert!(
+                scoped_path.exists(),
+                "the resumed conversation saves into the native store"
+            );
+            assert!(
+                list_sessions(&cx).await.sessions.len() == 1,
+                "the native copy shadows the legacy row"
+            );
+
+            cx.send_request(DeleteSessionRequest::new(session_id))
+                .block_task()
+                .await
+                .expect("session/delete");
+            assert!(!scoped_path.exists());
+            assert!(!flat_path.exists(), "delete removes the legacy file too");
+            assert!(list_sessions(&cx).await.sessions.is_empty());
+            Ok(())
+        },
+    )
+    .await;
+    outcome.expect("legacy scenario");
 }
 
 #[tokio::test(flavor = "multi_thread")]
