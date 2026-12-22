@@ -314,13 +314,23 @@ fn parse_for_listing(path: &Path, fallback_saved_at: u64) -> crate::index::Entry
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_else(|| "session".to_owned());
         let _ = write_atomic(path, &tag, &session);
+        // Compacting a legacy file while listing it is not a message
+        // write: keep the date the sidebar already showed.
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+            let _ =
+                file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(fallback_saved_at));
+        }
     }
     let metadata = fs::metadata(path).ok();
     let bytes = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
-    let saved_at = metadata
-        .and_then(|meta| meta.modified().ok())
-        .and_then(millis)
-        .unwrap_or(fallback_saved_at);
+    let saved_at = if moved {
+        fallback_saved_at
+    } else {
+        metadata
+            .and_then(|meta| meta.modified().ok())
+            .and_then(millis)
+            .unwrap_or(fallback_saved_at)
+    };
     crate::index::Entry {
         bytes,
         saved_at,
