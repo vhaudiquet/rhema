@@ -35,16 +35,26 @@ fn reply(text: &str) -> ModelOutput {
 
 /// A reply that requests one `bash` call with `command`.
 fn reply_call(id: &str, command: &str) -> ModelOutput {
+    reply_calls(&[(id, command)])
+}
+
+/// A reply whose calls all stream before the engine runs any of them.
+fn reply_calls(calls: &[(&str, &str)]) -> ModelOutput {
     ModelOutput {
         message: Message {
             annotations: Default::default(),
             role: Role::Assistant,
-            content: vec![Content::ToolCall(ToolCall {
-                id: id.to_owned(),
-                name: "bash".to_owned(),
-                args: serde_json::json!({ "command": command }),
-                provider_data: serde_json::Value::Null,
-            })],
+            content: calls
+                .iter()
+                .map(|&(id, command)| {
+                    Content::ToolCall(ToolCall {
+                        id: id.to_owned(),
+                        name: "bash".to_owned(),
+                        args: serde_json::json!({ "command": command }),
+                        provider_data: serde_json::Value::Null,
+                    })
+                })
+                .collect(),
         },
         stop_reason: EngineStop::ToolUse,
         usage: Usage::default(),
@@ -167,6 +177,20 @@ fn text_chunks(updates: &[SessionUpdate]) -> Vec<String> {
                 ContentBlock::Text(text) => Some(text.text.clone()),
                 _ => None,
             },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The titles carried by tool-call updates, in arrival order.
+fn tool_titles(updates: &[SessionUpdate]) -> Vec<(String, String)> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCallUpdate(call) => call
+                .title
+                .value()
+                .map(|title| (call.tool_call_id.0.to_string(), title.clone())),
             _ => None,
         })
         .collect()
@@ -318,6 +342,58 @@ async fn a_prompt_answers_on_acceptance_and_streams() {
                 "the second turn's close",
             )
             .await;
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_tool_calls_keep_their_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let updates = updates();
+    let collected = updates.clone();
+
+    let outcome = with_agent(
+        options(
+            vec![
+                reply_calls(&[("call-1", "echo one"), ("call-2", "echo two")]),
+                reply("done"),
+            ],
+            &session_dir,
+        ),
+        updates,
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            initialize(&cx).await;
+            let session = new_session(&cx, &workspace).await.session_id;
+            let _: PromptResponse = cx
+                .send_request(prompt_of(&session, "run both"))
+                .block_task()
+                .await
+                .expect("prompt");
+            wait_until(
+                &collected,
+                |updates| {
+                    tool_titles(updates).len() == 2
+                        && text_chunks(updates) == vec!["done".to_owned()]
+                },
+                "both tool results and the final answer",
+            )
+            .await;
+            assert_eq!(
+                tool_titles(&collected.lock().unwrap()),
+                vec![
+                    ("call-1".to_owned(), "echo one".to_owned()),
+                    ("call-2".to_owned(), "echo two".to_owned()),
+                ]
+            );
             Ok(())
         },
     )

@@ -17,6 +17,7 @@
 //! card knows the window. `serve` reads the same meter to attach the
 //! session's cumulative totals to the `session/prompt` response.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::Client;
@@ -134,8 +135,8 @@ impl SessionMeter {
 pub(crate) struct AcpSink {
     cx: ConnectionTo<Client>,
     session_id: agent_client_protocol::v1::schema::SessionId,
-    /// The in-flight call: id, name, and its assembled JSON arguments.
-    pending: Option<(String, String, String)>,
+    /// In-flight calls by id, each with its name and assembled JSON arguments.
+    pending: HashMap<String, (String, String)>,
     /// The session's shared meter; every step lands here.
     meter: Arc<Mutex<SessionMeter>>,
     /// The current model's context window, when its card knows one; a
@@ -155,7 +156,7 @@ impl AcpSink {
         Self {
             cx,
             session_id,
-            pending: None,
+            pending: HashMap::new(),
             meter: Arc::new(Mutex::new(SessionMeter::default())),
             context_size: None,
             pricing: None,
@@ -196,7 +197,8 @@ impl EventSink for AcpSink {
                 ContentChunk::new(text_block(delta)),
             )),
             Event::ToolCallStart { id, name } => {
-                self.pending = Some((id.to_owned(), name.to_owned(), String::new()));
+                self.pending
+                    .insert(id.to_owned(), (name.to_owned(), String::new()));
                 self.send(SessionUpdate::ToolCall(
                     ToolCall::new(ToolCallId::new(id), name)
                         .name(name)
@@ -204,13 +206,8 @@ impl EventSink for AcpSink {
                 ));
             }
             Event::ToolCallArgsDelta { id, delta } => {
-                // The args accumulate for the announced call; a fragment
-                // naming a different call has no slot in the single
-                // pending update, the same discipline the result path's
-                // id check applies.
-                if let Some((pending_id, _, args)) = &mut self.pending
-                    && *pending_id == id
-                {
+                // Providers may interleave argument deltas from parallel calls.
+                if let Some((_, args)) = self.pending.get_mut(id) {
                     args.push_str(delta);
                 }
             }
@@ -236,9 +233,10 @@ impl EventSink for AcpSink {
                 code,
             } => {
                 // The title is the command when the arguments carry one.
-                let pending = self.pending.take_if(|(pending_id, _, _)| pending_id == id);
-                let (name, args) = pending
-                    .map(|(_, name, args)| (Some(name), Some(args)))
+                let (name, args) = self
+                    .pending
+                    .remove(id)
+                    .map(|(name, args)| (Some(name), Some(args)))
                     .unwrap_or((None, None));
                 let title = args
                     .as_deref()
