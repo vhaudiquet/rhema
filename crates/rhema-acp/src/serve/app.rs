@@ -1120,12 +1120,17 @@ impl App {
             .find(|row| row.namespace == namespace && row.card.id == model);
         let current_card = current_row.map(|row| &row.card);
         options.push(
-            SessionConfigSelectOption::new(current.clone(), model.to_owned())
-                .description(match current_row {
-                    Some(row) => card_description(row.provider, &row.card),
-                    None => namespace.to_owned(),
-                })
-                .meta(current_card.and_then(card_meta)),
+            SessionConfigSelectOption::new(
+                current.clone(),
+                current_card
+                    .map(option_name)
+                    .unwrap_or_else(|| model.to_owned()),
+            )
+            .description(match current_row {
+                Some(row) => card_description(row.provider, &row.card),
+                None => namespace.to_owned(),
+            })
+            .meta(current_card.and_then(card_meta)),
         );
         for row in rows {
             let value = row.qualified();
@@ -2979,6 +2984,11 @@ mod wiring_tests {
             .collect();
         values.sort_unstable();
         assert_eq!(values, ["glm-coding-plan/shared", "zai-backup/shared"]);
+        let current = choices
+            .iter()
+            .find(|choice| choice.value.0.as_ref() == "zai-backup/shared")
+            .expect("the selected model stays listed");
+        assert_eq!(current.name, "Shared");
 
         let sessions = app.lock();
         let slot = sessions.get(id).expect("the switched slot");
