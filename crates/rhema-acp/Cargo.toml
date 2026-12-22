@@ -30,6 +30,7 @@ rhema-runtime-kit = { path = "../rhema-runtime-kit", version = "0.6.5" }
 # frontends resolve it
 rhema-provider = { path = "../rhema-provider", version = "0.6.5" }
 rhema-provider-registry = { path = "../rhema-provider-registry", version = "0.6.5" }
+rhema-provider-chatgpt = { path = "../rhema-provider-chatgpt", version = "0.6.5" }
 rhema-subagents = { path = "../rhema-subagents", version = "0.6.5" }
 rhema-transcript = { path = "../rhema-transcript", version = "0.6.5" }
 # The ACP schema and agent-side connection; `stdio` is the transport a
@@ -40,6 +41,7 @@ agent-client-protocol = { workspace = true, features = [
     "unstable_session_cursors",
 ] }
 anyhow = "1"
+async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # serve() builds the multi-thread runtime the approval bridge parks

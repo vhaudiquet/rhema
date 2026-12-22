@@ -739,7 +739,7 @@ impl App {
             self.options.provider.as_deref(),
             self.options.model.as_deref(),
             self.options.llama_url.as_deref(),
-            self.secrets.as_deref(),
+            self.secrets.as_ref(),
         ) {
             Ok(resolved) => resolved,
             Err(err) => {
@@ -799,7 +799,7 @@ impl App {
         backend::catalog(
             &self.effective,
             self.options.llama_url.as_deref(),
-            self.secrets.as_deref(),
+            self.secrets.as_ref(),
         )
         .await
     }
@@ -1674,7 +1674,7 @@ impl App {
                     model,
                     &self.effective,
                     self.options.llama_url.as_deref(),
-                    self.secrets.as_deref(),
+                    self.secrets.as_ref(),
                 )
                 .map_err(|message| Error::invalid_params().data(message))?
                 .ok_or_else(|| {
@@ -2615,7 +2615,7 @@ pub(crate) fn subagent_providers(
     let llama_url = llama_url.map(str::to_owned);
     let mut namespaces = Vec::new();
     for (name, _) in profile.instance_entries() {
-        if backend::provider_for_instance(name, profile, llama_url.as_deref(), secrets.as_deref())
+        if backend::provider_for_instance(name, profile, llama_url.as_deref(), secrets.as_ref())
             .is_some()
         {
             let namespace = backend::normalize_instance_name(name);
@@ -2631,7 +2631,7 @@ pub(crate) fn subagent_providers(
             .any(|(_, instance)| instance.provider == *kind);
         if !has_instance
             && !namespaces.iter().any(|name| name == kind)
-            && backend::provider_for(kind, profile, llama_url.as_deref(), secrets.as_deref())
+            && backend::provider_for(kind, profile, llama_url.as_deref(), secrets.as_ref())
                 .ok()
                 .flatten()
                 .is_some()
@@ -2652,7 +2652,7 @@ pub(crate) fn subagent_providers(
                     name,
                     &owned,
                     llama_url.as_deref(),
-                    secrets.as_deref(),
+                    secrets.as_ref(),
                 );
             }
             if backend::PROVIDERS.contains(&namespace) {
@@ -2660,7 +2660,7 @@ pub(crate) fn subagent_providers(
                     namespace,
                     &owned,
                     llama_url.as_deref(),
-                    secrets.as_deref(),
+                    secrets.as_ref(),
                 )
                 .ok()
                 .flatten();

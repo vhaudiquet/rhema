@@ -16,6 +16,7 @@ use rhema_config::ProviderInstance;
 use rhema_config::secrets::SecretStore;
 use rhema_core::{ModelProvider, ProviderError};
 use rhema_provider::ModelCard;
+use rhema_provider_chatgpt::ChatGptCredentialStore;
 use rhema_provider_registry::{Built, build};
 
 /// The provider kinds rhema serves, by their config names. Model choice
@@ -137,7 +138,7 @@ fn catalog_targets(profile: &Profile) -> Vec<CatalogTarget> {
 pub async fn catalog(
     profile: &Profile,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Vec<CatalogRow> {
     let mut tasks = Vec::new();
     for target in catalog_targets(profile) {
@@ -191,7 +192,7 @@ fn catalog_fetch(
     target: &CatalogTarget,
     profile: &Profile,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<Option<CatalogTask>, String> {
     let instance = target
         .instance
@@ -218,7 +219,7 @@ pub fn resolve(
     provider: Option<&str>,
     model: Option<&str>,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<Option<Resolved>, String> {
     let stored = profile.provider_name();
     let chosen = provider
@@ -255,6 +256,47 @@ fn retrying(built: Built) -> Arc<dyn ModelProvider> {
     Arc::new(rhema_provider::Retrying::new(built.provider))
 }
 
+/// The protected local entry a refreshed ChatGPT credential writes back to:
+/// the instance's `secret_ref`, beside the rest of its key. Without it a
+/// rotating refresh token is consumed but never saved, so the next refresh
+/// fails with `invalid_grant`.
+struct StoredChatGptCredential {
+    store: Arc<dyn SecretStore>,
+    secret_ref: String,
+}
+
+#[async_trait::async_trait]
+impl ChatGptCredentialStore for StoredChatGptCredential {
+    async fn load(&self) -> Result<Option<String>, String> {
+        self.store
+            .get(&self.secret_ref)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn save(&self, credential: String) -> Result<(), String> {
+        self.store
+            .set(&self.secret_ref, &credential)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn lock_refresh(&self) -> Result<Box<dyn Send>, String> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.lock_credentials())
+            .await
+            .map_err(|err| format!("the credential lock task failed: {err}"))?
+            .map_err(|err| err.to_string())
+    }
+}
+
+fn chatgpt_store(
+    instance: Option<&ProviderInstance>,
+    secrets: Option<&Arc<dyn SecretStore>>,
+) -> Option<Arc<dyn ChatGptCredentialStore>> {
+    let store = Arc::clone(secrets?);
+    let secret_ref = instance?.secret_ref.clone()?;
+    Some(Arc::new(StoredChatGptCredential { store, secret_ref }))
+}
+
 /// Builds one kind from a specific stored instance, or from the environment
 /// when `instance` is `None`. Endpoint, request shape, upstream routing, and
 /// credentials all come from that same instance, so selecting a non-active
@@ -264,12 +306,12 @@ fn built_for(
     instance: Option<&ProviderInstance>,
     profile: &Profile,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<Option<Built>, String> {
     let kind = known_kind(kind)?;
     let key = match instance {
-        Some(instance) => profile.instance_api_key(instance, secrets),
-        None => profile.api_key(kind, secrets),
+        Some(instance) => profile.instance_api_key(instance, secrets.map(|s| &**s)),
+        None => profile.api_key(kind, secrets.map(|s| &**s)),
     };
     let base_url = instance.and_then(|instance| profile.instance_url(instance));
     let api = instance.and_then(|instance| instance.api.map(rhema_config::ProviderApi::as_str));
@@ -288,14 +330,21 @@ fn built_for(
             let Some(key) = key.as_deref() else {
                 return Ok(None);
             };
-            build(
-                kind,
-                Some(key),
-                None,
-                base_url.as_deref(),
-                api,
-                upstream.as_ref(),
-            )
+            if kind == "chatgpt" {
+                Ok(rhema_provider_registry::build_chatgpt(
+                    key,
+                    chatgpt_store(instance, secrets),
+                ))
+            } else {
+                build(
+                    kind,
+                    Some(key),
+                    None,
+                    base_url.as_deref(),
+                    api,
+                    upstream.as_ref(),
+                )
+            }
         }
     }
     .map_err(|err| err.to_string())?;
@@ -309,7 +358,7 @@ pub fn provider_for(
     kind: &str,
     profile: &Profile,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<Option<Arc<dyn ModelProvider>>, String> {
     let kind = known_kind(kind)?;
     let instance = profile
@@ -324,7 +373,7 @@ pub fn provider_for_instance(
     name: &str,
     profile: &Profile,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Option<Arc<dyn ModelProvider>> {
     let instance = profile.instances.get(name)?;
     built_for(
@@ -347,7 +396,7 @@ pub fn resolve_qualified(
     model: String,
     profile: &Profile,
     llama_url: Option<&str>,
-    secrets: Option<&dyn SecretStore>,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<Option<Resolved>, String> {
     let mut matches = profile
         .instance_entries()

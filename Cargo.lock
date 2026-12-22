@@ -4385,6 +4385,7 @@ version = "0.6.5"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "async-trait",
  "datealgo",
  "rhema-bash",
  "rhema-config",
@@ -4392,6 +4393,7 @@ dependencies = [
  "rhema-host-agent",
  "rhema-host-calls",
  "rhema-provider",
+ "rhema-provider-chatgpt",
  "rhema-provider-registry",
  "rhema-runtime-kit",
  "rhema-session-store",
