@@ -1,9 +1,12 @@
 //! Session title generation from the first user prompt.
 //!
-//! Extracts the first user message from a session, generates a title
-//! according to the configured [`TitleMode`], and stores it in the
-//! session's `driver_state["title"]` so every frontend (TUI, desktop,
-//! ACP) reads the same value.
+//! Generates a title from the opening prompt according to the
+//! configured [`TitleMode`], and stores it in the session's
+//! `driver_state["title"]` so every frontend (TUI, desktop, ACP) reads
+//! the same value.
+//!
+//! The caller passes the prompt text directly — the message may not
+//! have been added to `session.history` yet at the call site.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -17,27 +20,13 @@ fn local_generator() -> &'static Mutex<Option<crate::TitleGenerator>> {
     LOCAL_GENERATOR.get_or_init(|| Mutex::new(None))
 }
 
-/// Extracts the first user message's text from a session.
-fn first_user_prompt(session: &Session) -> Option<String> {
-    session.history.iter().find_map(|msg| {
-        if msg.role != rhema_core::message::Role::User {
-            return None;
-        }
-        msg.content.iter().find_map(|content| match content {
-            rhema_core::message::Content::Text(text) => Some(text.clone()),
-            _ => None,
-        })
-    })
-}
-
 /// Generates and stores a title for a session based on the configured mode.
 ///
-/// Call this after the first user message is added to the session.
-/// The title is stored in `session.driver_state["title"]`.
+/// Call this with the first user prompt, before or after the message is
+/// added to history. The title is stored in `session.driver_state["title"]`.
 ///
-/// No-op if the session already has a title, has no user messages, or
-/// the mode is [`TitleMode::None`].
-pub fn generate_and_store_title(session: &mut Session, mode: TitleMode) {
+/// No-op if the session already has a title or the mode is [`TitleMode::None`].
+pub fn generate_and_store_title(session: &mut Session, mode: TitleMode, prompt: &str) {
     // Already has a title?
     if session
         .driver_state
@@ -48,13 +37,9 @@ pub fn generate_and_store_title(session: &mut Session, mode: TitleMode) {
         return;
     }
 
-    let Some(prompt) = first_user_prompt(session) else {
-        return;
-    };
-
     let title = match mode {
         TitleMode::None => return,
-        TitleMode::Local => generate_local(&prompt),
+        TitleMode::Local => generate_local(prompt),
     };
 
     if let Some(title) = title {

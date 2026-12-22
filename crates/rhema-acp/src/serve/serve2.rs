@@ -1197,7 +1197,7 @@ async fn run_one_turn(
                 stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
                 return;
             }
-            rhema_title::generate_and_store_title(agent.session_mut(), app.title_mode);
+            rhema_title::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
             // Sync the generated title back to the slot so slot_facts stamps
             // it into driver_state instead of overwriting with the raw prompt.
             if let Some(title) = agent

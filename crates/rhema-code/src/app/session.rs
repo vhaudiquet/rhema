@@ -580,7 +580,7 @@ impl App {
         }
         // Generate a title from the first user prompt, if the mode calls
         // for one and the session does not already carry a title.
-        crate::title::generate_and_store_title(agent.session_mut(), self.config.title_mode);
+        crate::title::generate_and_store_title(agent.session_mut(), self.config.title_mode, input);
         self.ensure_checkpoint_target();
         let stamped = self.stamped_checkpoint(agent.session(), Some(agent));
         if let Some(path) = self.checkpoint_target()
