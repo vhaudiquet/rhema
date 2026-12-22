@@ -170,6 +170,8 @@ const POLICIES: &[(&str, &str, Option<&str>, bool)] = &[
     // Vibe's included usage draws at the API's published rates.
     ("mistral", "mistral", None, true),
     ("mistral-vibe", "mistral", None, true),
+    // SubQ plans add credit to the same balance and draw at API rates.
+    ("subq", "subq", None, true),
 ];
 
 /// The row for a config spelling.
@@ -205,6 +207,8 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("deepseek", "deepseek-chat", "deepseek-v4-flash"),
     // Rhema stores the four-part spelling, models.dev the trimmed one.
     ("mistral", "mistral-large-4-0", "mistral-large-4"),
+    // SubQ's moving alias points at the newest Savant models.dev lists.
+    ("subq", "subq-savant-latest", "subq-savant-1.5"),
 ];
 
 /// The explicit alias for a provider key and id, when the table has

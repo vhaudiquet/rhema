@@ -34,6 +34,7 @@ pub const PROVIDERS: &[&str] = &[
     "chatgpt",
     "mistral",
     "mistral-vibe",
+    "subq",
     "google",
 ];
 

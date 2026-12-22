@@ -33,6 +33,7 @@ use rhema_provider_mistral::MistralProvider;
 use rhema_provider_openai_compatible::{Api, DEEPSEEK_BASE_URL, OpenAiCompatibleProvider};
 use rhema_provider_opencode::OpenCodeProvider;
 use rhema_provider_openrouter::OpenRouterProvider;
+use rhema_provider_subq::SubQProvider;
 
 /// Why a construction failed: a spelling no adapter answers to, or a
 /// kind whose credential the caller never resolved.
@@ -183,6 +184,13 @@ pub fn build(
         }
         "zai" => {
             let mut provider = AnthropicProvider::zai(keyed()?);
+            if let Some(base_url) = non_blank(base_url) {
+                provider = provider.with_base_url(base_url);
+            }
+            assembled(provider)
+        }
+        "subq" => {
+            let mut provider = SubQProvider::new(keyed()?);
             if let Some(base_url) = non_blank(base_url) {
                 provider = provider.with_base_url(base_url);
             }
@@ -385,6 +393,7 @@ mod tests {
             "deepseek",
             "zai",
             "opencode",
+            "subq",
             "mistral",
             "mistral-vibe",
         ] {

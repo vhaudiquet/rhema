@@ -5604,8 +5604,23 @@ dependencies = [
  "rhema-provider-openai-compatible",
  "rhema-provider-opencode",
  "rhema-provider-openrouter",
+ "rhema-provider-subq",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
+name = "rhema-provider-subq"
+version = "0.6.5"
+dependencies = [
+ "async-trait",
+ "reqwest 0.13.5",
+ "rhema-core",
+ "rhema-provider",
+ "rhema-provider-openai-compatible",
+ "serde_json",
  "tokio",
  "wiremock",
 ]

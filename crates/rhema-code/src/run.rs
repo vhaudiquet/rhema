@@ -460,6 +460,16 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                             .instance_for_provider("mistral-vibe")
                             .and_then(|(_, instance)| effective.instance_url(instance)),
                     }),
+                ProviderChoice::SubQ => {
+                    effective
+                        .api_key("subq", Some(&*secrets))
+                        .map(|api_key| Backend::SubQ {
+                            api_key,
+                            base_url: effective
+                                .instance_for_provider("subq")
+                                .and_then(|(_, instance)| effective.instance_url(instance)),
+                        })
+                }
             })
             .map(|backend| backend.with_chatgpt_store(&effective, Some(&secrets)));
     // A resume named by `--resume` is a path the user typed: a missing

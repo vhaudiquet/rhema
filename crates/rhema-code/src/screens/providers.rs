@@ -30,6 +30,11 @@ pub enum LoginProvider {
     ChatGpt,
     /// Mistral's hosted API, by API key.
     Mistral,
+    /// SubQ Savant, by API key (pay-as-you-go API credits).
+    SubQ,
+    /// SubQ Savant through an Explorer or Adventurer plan, by the same
+    /// API key; plans add credit to the same organization balance.
+    SubQSubscription,
 }
 
 impl LoginProvider {
@@ -44,9 +49,11 @@ impl LoginProvider {
     /// the API and Local/Custom groups.
     pub fn category(self) -> ProviderCategory {
         match self {
-            Self::ChatGpt | Self::Copilot | Self::OpenCodeGo | Self::Zai => {
-                ProviderCategory::Subscription
-            }
+            Self::ChatGpt
+            | Self::Copilot
+            | Self::OpenCodeGo
+            | Self::Zai
+            | Self::SubQSubscription => ProviderCategory::Subscription,
             Self::Google
             | Self::OpenRouter
             | Self::Anthropic
@@ -54,7 +61,8 @@ impl LoginProvider {
             | Self::OpenAiCompatible
             | Self::DeepSeek
             | Self::OpenCode
-            | Self::Mistral => ProviderCategory::Api,
+            | Self::Mistral
+            | Self::SubQ => ProviderCategory::Api,
             Self::LlamaCpp => ProviderCategory::Local,
         }
     }
@@ -75,6 +83,8 @@ impl LoginProvider {
             Self::Copilot => "GitHub Copilot",
             Self::ChatGpt => "ChatGPT",
             Self::Mistral => "Mistral API",
+            Self::SubQ => "SubQ API",
+            Self::SubQSubscription => "SubQ Subscription",
         }
     }
 
@@ -284,6 +294,11 @@ pub const PROVIDERS: &[ProviderEntry] = &[
         kind: LoginProvider::Zai,
         category: ProviderCategory::Subscription,
     },
+    ProviderEntry {
+        name: "SubQ Subscription",
+        kind: LoginProvider::SubQSubscription,
+        category: ProviderCategory::Subscription,
+    },
     // API / Pay-as-you-go
     ProviderEntry {
         name: "Google Gemini",
@@ -323,6 +338,11 @@ pub const PROVIDERS: &[ProviderEntry] = &[
     ProviderEntry {
         name: "OpenCode",
         kind: LoginProvider::OpenCode,
+        category: ProviderCategory::Api,
+    },
+    ProviderEntry {
+        name: "SubQ API",
+        kind: LoginProvider::SubQ,
         category: ProviderCategory::Api,
     },
     // Local/Custom

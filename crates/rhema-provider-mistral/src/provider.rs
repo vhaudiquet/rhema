@@ -40,6 +40,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
 const MISTRAL: Dialect = Dialect {
     args_key: "_mistral_args_text",
     assistant_reasoning_key: None,
+    reasoning_is_opaque: false,
     replays_reasoning_as_thinking: true,
     effort_key: "reasoning_effort",
     sends_stream_options: false,

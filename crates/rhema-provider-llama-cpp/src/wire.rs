@@ -33,6 +33,7 @@ use serde::Deserialize;
 pub const LLAMA_CPP: Dialect = Dialect {
     args_key: "_llama_args_text",
     assistant_reasoning_key: None,
+    reasoning_is_opaque: false,
     replays_reasoning_as_thinking: false,
     effort_key: "reasoning_effort",
     sends_stream_options: true,

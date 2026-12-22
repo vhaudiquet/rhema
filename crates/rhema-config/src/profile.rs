@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub struct Profile {
     /// Which provider serves turns: `google`, `llama-cpp`, `openrouter`,
     /// `anthropic`, `openai`, `deepseek`, `zai`, `opencode`,
-    /// `copilot`, `chatgpt`, `mistral`, or `mistral-vibe`.
+    /// `copilot`, `chatgpt`, `mistral`, `mistral-vibe`, or `subq`.
     pub provider: Option<String>,
     /// The name of the active instance in [`Profile::instances`], the
     /// one whose backend serves turns. Must name an instance of
@@ -142,7 +142,7 @@ impl Profile {
     /// instance of it. The provider name is the adapter spelling,
     /// `google`, `llama-cpp`, `openrouter`, `anthropic`, `openai`,
     /// `deepseek`, `zai`, `opencode`, `copilot`, `chatgpt`, `mistral`,
-    /// `mistral-vibe`.
+    /// `mistral-vibe`, `subq`.
     pub fn api_key(&self, provider: &str, secrets: Option<&dyn SecretStore>) -> Option<String> {
         match self.instance_for_provider(provider) {
             Some((_, instance)) => self.instance_api_key(instance, secrets),
@@ -210,6 +210,7 @@ impl Profile {
             "chatgpt" => self.api_key("chatgpt", secrets).is_some(),
             "mistral" => self.api_key("mistral", secrets).is_some(),
             "mistral-vibe" => self.api_key("mistral-vibe", secrets).is_some(),
+            "subq" => self.api_key("subq", secrets).is_some(),
             "google" => self.api_key("google", secrets).is_some(),
             // An unknown spelling never reads as google.
             _ => false,

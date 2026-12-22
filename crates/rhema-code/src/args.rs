@@ -51,6 +51,9 @@ pub enum ProviderChoice {
     /// A Mistral Vibe subscription, by a stored API key.
     #[value(name = "mistral-vibe")]
     MistralVibe,
+    /// SubQ Savant, by API key (API credits or a subscription plan).
+    #[value(name = "subq")]
+    SubQ,
 }
 
 impl ProviderChoice {
@@ -71,6 +74,7 @@ impl ProviderChoice {
             Some("chatgpt") => Some(Self::ChatGpt),
             Some("mistral") => Some(Self::Mistral),
             Some("mistral-vibe") => Some(Self::MistralVibe),
+            Some("subq") => Some(Self::SubQ),
             _ => None,
         }
     }
@@ -91,6 +95,7 @@ impl ProviderChoice {
             Self::ChatGpt => "chatgpt",
             Self::Mistral => "mistral",
             Self::MistralVibe => "mistral-vibe",
+            Self::SubQ => "subq",
         }
     }
 }

@@ -87,6 +87,7 @@ through untouched.
 | `zai` | `zai` | per token |
 | `mistral` | `mistral` | per token |
 | `mistral-vibe` | `mistral` | per token |
+| `subq` | `subq` | per token |
 
 The fallback answers facts for an id the first key misses. OpenAI's own
 block lacks the Codex ids the gateway lists, so `gpt-5.1-codex-max` gets

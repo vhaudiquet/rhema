@@ -22,7 +22,7 @@ pub enum KeyLocation {
 pub struct ProviderInfo {
     /// The config spelling: `google`, `llama-cpp`, `openrouter`,
     /// `anthropic`, `openai`, `deepseek`, `zai`, `opencode`, `copilot`,
-    /// `chatgpt`, `mistral`, `mistral-vibe`.
+    /// `chatgpt`, `mistral`, `mistral-vibe`, `subq`.
     pub name: &'static str,
     /// The environment variables a credential resolves through, in
     /// priority order.
@@ -122,6 +122,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         login: true,
         missing_key_help: "missing API key: set OPENCODE_API_KEY (or log in once interactively)",
         default_model: "deepseek-v4.1-flash",
+    },
+    ProviderInfo {
+        name: "subq",
+        env_keys: &["SUBQ_API_KEY"],
+        login: true,
+        missing_key_help: "missing API key: set SUBQ_API_KEY (or log in once interactively)",
+        default_model: "subq-savant-latest",
     },
     ProviderInfo {
         name: "copilot",

@@ -56,12 +56,13 @@ pub struct Message {
     /// Ordered content blocks; a single turn may mix text and tool blocks.
     pub content: Vec<Content>,
     /// Consumer-owned notes about this message, keyed by consumer name
-    /// (a frontend's display notes, say). The engine, the
-    /// providers, and the tool loop never read them: they exist so a
-    /// frontend can record a display decision beside the text it made
-    /// and find it again after a checkpoint. Serde-defaulted and
-    /// skipped when empty, so files written before the field existed
-    /// load without it.
+    /// (a frontend's display notes, say). The engine and the tool loop
+    /// never read them: they exist so a frontend can record a display
+    /// decision beside the text it made and find it again after a
+    /// checkpoint. A provider reads only its own reserved wire-state
+    /// key (the OpenAI-compatible core's opaque reasoning replay).
+    /// Serde-defaulted and skipped when empty, so files written before
+    /// the field existed load without it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotations: BTreeMap<String, serde_json::Value>,
 }

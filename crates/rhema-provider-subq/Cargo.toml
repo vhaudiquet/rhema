@@ -1,0 +1,28 @@
+[package]
+name = "rhema-provider-subq"
+description = "SubQ Savant provider for rhema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rhema-core = { path = "../rhema-core", version = "0.6.5" }
+# The shared model card, pricing, and catalog seam
+rhema-provider = { path = "../rhema-provider", version = "0.6.5", features = ["http-client"] }
+# The OpenAI chat-completions dialect core SubQ speaks
+rhema-provider-openai-compatible = { path = "../rhema-provider-openai-compatible", version = "0.6.5" }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+# HTTP client for the model catalog
+reqwest = { version = "0.13", features = ["json", "stream"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# In-process HTTP mock for offline catalog and completion tests
+wiremock = "0.6"
+
+[lints]
+workspace = true

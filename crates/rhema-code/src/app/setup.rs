@@ -202,6 +202,15 @@ pub enum Backend {
         /// The instance's base URL, when it stored one.
         base_url: Option<String>,
     },
+    /// SubQ Savant, by API key: an instance may name a base URL;
+    /// `None` speaks to the public SubQ API. One key serves pay-as-you-go
+    /// API credits and SubQ's subscription plans alike.
+    SubQ {
+        /// The resolved key (`env` first, stored second).
+        api_key: String,
+        /// The instance's base URL, when it stored one.
+        base_url: Option<String>,
+    },
 }
 
 /// What a backend's credentials print as: the variant and endpoint
@@ -268,6 +277,11 @@ impl std::fmt::Debug for Backend {
                 .finish(),
             Self::MistralVibe { base_url, .. } => f
                 .debug_struct("MistralVibe")
+                .field("api_key", &REDACTED)
+                .field("base_url", base_url)
+                .finish(),
+            Self::SubQ { base_url, .. } => f
+                .debug_struct("SubQ")
                 .field("api_key", &REDACTED)
                 .field("base_url", base_url)
                 .finish(),
@@ -362,6 +376,16 @@ impl PartialEq for Backend {
                     base_url: ab,
                 },
                 Self::MistralVibe {
+                    api_key: bk,
+                    base_url: bb,
+                },
+            )
+            | (
+                Self::SubQ {
+                    api_key: ak,
+                    base_url: ab,
+                },
+                Self::SubQ {
                     api_key: bk,
                     base_url: bb,
                 },
@@ -491,6 +515,9 @@ impl Backend {
                 None,
                 None,
             ),
+            Backend::SubQ { api_key, base_url } => {
+                build("subq", Some(api_key), None, base_url.as_deref(), None, None)
+            }
         }
         .expect("a Backend's own credentials build")
     }
@@ -510,6 +537,7 @@ impl Backend {
             Backend::ChatGpt { .. } => "chatgpt",
             Backend::Mistral { .. } => "mistral",
             Backend::MistralVibe { .. } => "mistral-vibe",
+            Backend::SubQ { .. } => "subq",
         }
     }
 
@@ -808,6 +836,12 @@ impl Backend {
                         base_url: profile.instance_url(instance),
                     })
             }
+            "subq" => profile
+                .instance_api_key(instance, secrets)
+                .map(|api_key| Backend::SubQ {
+                    api_key,
+                    base_url: profile.instance_url(instance),
+                }),
             "google" => profile
                 .instance_api_key(instance, secrets)
                 .map(|api_key| Backend::Google { api_key }),
@@ -887,6 +921,12 @@ impl Backend {
                         base_url: None,
                     })
             }
+            "subq" => profile
+                .api_key("subq", secrets)
+                .map(|api_key| Backend::SubQ {
+                    api_key,
+                    base_url: None,
+                }),
             _ => None,
         }
     }
@@ -966,7 +1006,8 @@ impl Backend {
             | Backend::LlamaCpp { .. }
             | Backend::Anthropic { .. }
             | Backend::OpenAi { .. }
-            | Backend::ChatGpt { .. } => Ok(None),
+            | Backend::ChatGpt { .. }
+            | Backend::SubQ { .. } => Ok(None),
         }
     }
 

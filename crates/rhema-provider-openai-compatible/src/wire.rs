@@ -135,6 +135,11 @@ pub struct Dialect {
     /// when the server wants it back to continue across tool calls;
     /// `None` for servers that reject the field.
     pub assistant_reasoning_key: Option<&'static str>,
+    /// Whether the reasoning the server streams is opaque and meant only
+    /// for replay, never for display. Such a server sends encrypted
+    /// reasoning blobs (SubQ); the assembler keeps them for the next
+    /// request but emits no [`Event::ThinkingDelta`](rhema_core::Event::ThinkingDelta).
+    pub reasoning_is_opaque: bool,
     /// Whether assistant reasoning rides in `content` as Mistral's
     /// structured `thinking` chunks instead of a top-level message field.
     /// Such dialects keep `assistant_reasoning_key` at `None`: their
@@ -217,6 +222,13 @@ impl PromptCacheKeyRoute {
     }
 }
 
+/// The annotation an opaque-reasoning dialect stores a text-only
+/// assistant turn's encrypted reasoning under: the core [`Message`] has
+/// no wire field for it, and SubQ requires the string replayed
+/// unchanged on the next turn. Only dialects with
+/// [`Dialect::reasoning_is_opaque`] write or read it.
+pub const OPAQUE_REASONING_ANNOTATION: &str = "rhema.opaque_reasoning";
+
 /// Any server speaking the OpenAI chat-completions dialect, addressed by
 /// its own defaults: the shape an unknown OpenAI-compatible server
 /// speaks, nothing on it that the loosest server in the family would
@@ -224,6 +236,7 @@ impl PromptCacheKeyRoute {
 pub const OPENAI_COMPATIBLE: Dialect = Dialect {
     args_key: "_openai_args_text",
     assistant_reasoning_key: Some("reasoning_content"),
+    reasoning_is_opaque: false,
     replays_reasoning_as_thinking: false,
     effort_key: "reasoning_effort",
     sends_stream_options: true,
@@ -858,7 +871,15 @@ pub fn request_body_with(
                         .join("\n\n");
                     (!reasoning.is_empty()).then_some(reasoning)
                 };
-                let replayed = replay();
+                let replayed = replay().or_else(|| {
+                    dialect.reasoning_is_opaque.then(|| {
+                        message
+                            .annotations
+                            .get(OPAQUE_REASONING_ANNOTATION)
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })?
+                });
                 let (reasoning_content, reasoning) = match dialect.assistant_reasoning_key {
                     Some("reasoning_content") => (replayed.clone(), None),
                     Some(_) => (None, replayed.clone()),
@@ -1126,6 +1147,9 @@ pub struct ChunkAssembler {
     usage: Usage,
     /// The dialect's malformed-arguments wrapper key.
     args_key: &'static str,
+    /// Whether reasoning pieces stay out of the event stream and only
+    /// accumulate for replay (SubQ's encrypted reasoning).
+    reasoning_is_opaque: bool,
 }
 
 impl ChunkAssembler {
@@ -1134,6 +1158,7 @@ impl ChunkAssembler {
     pub fn new(dialect: &Dialect) -> Self {
         Self {
             args_key: dialect.args_key,
+            reasoning_is_opaque: dialect.reasoning_is_opaque,
             ..Self::with_defaults()
         }
     }
@@ -1147,6 +1172,7 @@ impl ChunkAssembler {
             finish_reason: None,
             usage: Usage::default(),
             args_key: OPENAI_COMPATIBLE.args_key,
+            reasoning_is_opaque: false,
         }
     }
 
@@ -1213,8 +1239,7 @@ impl ChunkAssembler {
                 .or(delta.reasoning)
                 .filter(|text| !text.is_empty());
             if let Some(text) = reasoning_piece {
-                sink.emit(Event::ThinkingDelta(&text));
-                self.reasoning.push_str(&text);
+                self.push_reasoning(&text, sink);
             }
             if let Some(content) = delta.content {
                 self.push_content(content, sink);
@@ -1285,7 +1310,9 @@ impl ChunkAssembler {
         if text.is_empty() {
             return;
         }
-        sink.emit(Event::ThinkingDelta(text));
+        if !self.reasoning_is_opaque {
+            sink.emit(Event::ThinkingDelta(text));
+        }
         self.reasoning.push_str(text);
     }
 
@@ -1390,6 +1417,16 @@ impl ChunkAssembler {
         if !self.text.is_empty() {
             content.push(Content::Text(self.text));
         }
+        // A text-only turn claims no tool call to carry its reasoning,
+        // so an opaque-reasoning dialect keeps the encrypted string on
+        // the message's annotations for the next request to replay.
+        let mut annotations = BTreeMap::new();
+        if self.reasoning_is_opaque && !self.reasoning.is_empty() {
+            annotations.insert(
+                OPAQUE_REASONING_ANNOTATION.to_owned(),
+                Value::String(self.reasoning.clone()),
+            );
+        }
         let mut has_calls = false;
         for (index, partial) in self.calls {
             // A name that never arrived leaves no callable tool: the
@@ -1414,7 +1451,7 @@ impl ChunkAssembler {
         }
         ModelOutput {
             message: Message {
-                annotations: Default::default(),
+                annotations,
                 role: Role::Assistant,
                 content,
             },

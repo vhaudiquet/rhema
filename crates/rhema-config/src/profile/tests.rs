@@ -80,6 +80,7 @@ fn anthropic_and_openai_profiles_need_their_own_key_to_serve() {
     assert!(keyed("chatgpt").has_credentials(None));
     assert!(keyed("mistral").has_credentials(None));
     assert!(keyed("mistral-vibe").has_credentials(None));
+    assert!(keyed("subq").has_credentials(None));
     // ...and each provider needs exactly its own key.
     assert!(
         keyed("anthropic")
@@ -105,6 +106,7 @@ fn anthropic_and_openai_profiles_need_their_own_key_to_serve() {
     assert!(!bare("chatgpt").has_credentials(None));
     assert!(!bare("mistral").has_credentials(None));
     assert!(!bare("mistral-vibe").has_credentials(None));
+    assert!(!bare("subq").has_credentials(None));
     assert!(
         !bare("mystery").has_credentials(None),
         "an unknown provider never reads as google"

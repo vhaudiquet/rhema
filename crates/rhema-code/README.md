@@ -151,6 +151,12 @@ The add dialog offers **Mistral API** for a pay-as-you-go or plan API key from `
 
 A stored `mistral-vibe` instance still resolves its own key, and `MISTRAL_VIBE_API_KEY` still serves it, but the app no longer offers the Vibe sign-in.
 
+### SubQ Savant
+
+The add dialog offers **SubQ API** for pay-as-you-go credit and **SubQ Subscription** for SubQ Explorer or Adventurer plans. Both store the same console API key and speak to `api.subq.ai/v1`: plans add credit to the same organization balance, so one adapter serves both. `SUBQ_API_KEY` serves the rows for scripted setups.
+
+The picker lists only Savant models (`subq-savant-*`); Snap is SubQ's decision model and is filtered out. Savant always samples at temperature 1, so any other requested temperature is clamped to 1. Its reasoning arrives as an opaque encrypted `reasoning` string, is replayed unchanged on later assistant messages, and is never shown in the transcript.
+
 ### OpenCode Go
 
 The add dialog offers **OpenCode Go** for a Go, Go Plus, or Go Teams subscription, and **OpenCode** for pay-as-you-go Console credit. Both store an OpenCode Console key and run on `opencode.ai/inference`: Go on `/go/openai/v1`, Console on `/openai/v1`. The instance keeps the key's route in `base_url`, and each conversation sends a stable `x-opencode-session` id so Go routing and prompt caching stay stable across a conversation.
