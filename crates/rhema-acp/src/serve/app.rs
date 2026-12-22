@@ -2016,11 +2016,14 @@ impl App {
 
     /// Overwrites the slot's title with a generated one, so the next
     /// `slot_facts` stamp writes it into `driver_state` instead of the
-    /// raw first prompt. Used after local title generation runs.
+    /// raw first prompt. Also resets the `titled` flag so the next
+    /// activity note re-sends the title to the client — the raw prompt
+    /// was already sent when the turn started.
     pub(crate) fn set_slot_title(&self, id: &str, title: &str) {
         let mut sessions = self.lock();
         if let Some(slot) = sessions.get_mut(id) {
             slot.title = Some(title.to_owned());
+            slot.titled = false;
         }
     }
 
