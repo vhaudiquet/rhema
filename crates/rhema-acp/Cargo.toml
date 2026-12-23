@@ -16,7 +16,7 @@ mock = ["rhema-core/mock", "rhema-host-agent/mock"]
 rhema-config = { path = "../rhema-config", version = "0.6.5" }
 rhema-core = { path = "../rhema-core", version = "0.6.5" }
 rhema-host-agent = { path = "../rhema-host-agent", version = "0.6.5" }
-rhema-title = { path = "../rhema-title", version = "0.6.5", features = ["download"] }
+rhema-title-generator = { git = "https://git.vhaudiquet.fr/vhaudiquet/rhema-title-generator", features = ["download"] }
 # The turn submission a prompt records, and the reconcile a load runs
 rhema-submissions = { path = "../rhema-submissions", version = "0.6.5" }
 # Session persistence: the seam's types and the shared file backend

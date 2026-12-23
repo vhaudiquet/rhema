@@ -1148,7 +1148,7 @@ async fn run_one_turn(
             // Generate the title before stamping driver state: stamp_driver_state
             // writes slot_facts (including slot.title) into driver_state, and
             // generate_and_store_title returns early if a title already exists.
-            rhema_title::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
+            rhema_title_generator::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
             if let Some(title) = agent
                 .session()
                 .driver_state

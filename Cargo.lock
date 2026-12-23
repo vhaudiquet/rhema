@@ -5086,7 +5086,7 @@ dependencies = [
  "rhema-session-store-file",
  "rhema-subagents",
  "rhema-submissions",
- "rhema-title",
+ "rhema-title-generator",
  "rhema-transcript",
  "serde",
  "serde_json",
@@ -5176,7 +5176,7 @@ dependencies = [
  "rhema-skills",
  "rhema-subagents",
  "rhema-submissions",
- "rhema-title",
+ "rhema-title-generator",
  "rhema-transcript",
  "rhema-websearch",
  "rhema-websearch-registry",
@@ -5856,8 +5856,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhema-title"
-version = "0.6.5"
+name = "rhema-title-generator"
+version = "0.1.0"
+source = "git+https://git.vhaudiquet.fr/vhaudiquet/rhema-title-generator#bb77e55da5593f34e67c173a5daab01020b0b4d4"
 dependencies = [
  "candle-core",
  "candle-nn",

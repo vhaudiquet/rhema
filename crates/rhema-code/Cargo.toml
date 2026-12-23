@@ -30,7 +30,7 @@ vendored-openssl = ["dep:openssl"]
 [dependencies]
 rhema-core = { path = "../rhema-core", version = "0.6.5" }
 # Local session title generation via the embedded T5 model
-rhema-title = { path = "../rhema-title", version = "0.6.5", features = ["download"] }
+rhema-title-generator = { git = "https://git.vhaudiquet.fr/vhaudiquet/rhema-title-generator", features = ["download"] }
 # The session store seam and its file backend: saved sessions, the
 # checkpoint write, the resume listing
 rhema-session-store = { path = "../rhema-session-store", version = "0.6.5" }
