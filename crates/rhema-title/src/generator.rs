@@ -22,6 +22,12 @@ const MAX_OUTPUT_TOKENS: usize = 32;
 /// Repetition penalty to discourage loop outputs.
 const REPETITION_PENALTY: f32 = 1.3;
 
+/// Beam search width (matches the training script's num_beams=4).
+const NUM_BEAMS: usize = 4;
+
+/// Prevent repeating n-grams of this size (matches training's no_repeat_ngram_size=3).
+const NO_REPEAT_NGRAM_SIZE: usize = 3;
+
 /// Maximum title length in characters.
 const MAX_TITLE_CHARS: usize = 80;
 
@@ -164,56 +170,131 @@ impl TitleGenerator {
         Ok(title)
     }
 
-    /// Greedy autoregressive decoding with repetition penalty.
+    /// Beam search autoregressive decoding with repetition penalty and
+    /// no-repeat-ngram, matching the training script's generation params.
     fn decode_greedy(&mut self, encoder_output: &Tensor) -> Result<String, Error> {
-        let mut decoder_ids: Vec<u32> = vec![self.decoder_start_token_id];
+        // Each hypothesis: (token_ids, log_probability, finished)
+        let mut beams: Vec<(Vec<u32>, f32, bool)> = vec![
+            (vec![self.decoder_start_token_id], 0.0, false);
+            NUM_BEAMS
+        ];
 
         for _ in 0..MAX_OUTPUT_TOKENS {
-            let decoder_tensor = Tensor::new(decoder_ids.as_slice(), &self.device)?.unsqueeze(0)?;
+            let mut candidates: Vec<(Vec<u32>, f32, bool)> = Vec::new();
 
-            // decode() returns logits for the last token only: [batch, vocab_size]
-            let logits = self
-                .model
-                .decode(&decoder_tensor, encoder_output)
-                .map_err(|e| Error::Inference(e.to_string()))?;
+            for (ids, log_prob, finished) in &beams {
+                if *finished {
+                    candidates.push((ids.clone(), *log_prob, true));
+                    continue;
+                }
 
-            // Squeeze batch dimension: [vocab_size]
-            let logits = logits.squeeze(0)?;
-            let logits_vec: Vec<f32> = logits.to_vec1()?;
+                let decoder_tensor =
+                    Tensor::new(ids.as_slice(), &self.device)?.unsqueeze(0)?;
+                let logits = self
+                    .model
+                    .decode(&decoder_tensor, encoder_output)
+                    .map_err(|e| Error::Inference(e.to_string()))?;
+                let logits = logits.squeeze(0)?;
+                let logits_vec: Vec<f32> = logits.to_vec1()?;
 
-            // Apply repetition penalty
-            let mut penalized = logits_vec.clone();
-            for &prev_id in decoder_ids.iter() {
-                let idx = prev_id as usize;
-                if idx < penalized.len() {
-                    if penalized[idx] > 0.0 {
-                        penalized[idx] /= REPETITION_PENALTY;
-                    } else {
-                        penalized[idx] *= REPETITION_PENALTY;
+                // Apply repetition penalty to raw logits (matches HuggingFace:
+                // positive logits are divided by penalty, negative multiplied)
+                let mut penalized_logits = logits_vec.clone();
+                for &prev_id in ids.iter() {
+                    let idx = prev_id as usize;
+                    if idx < penalized_logits.len() {
+                        if penalized_logits[idx] > 0.0 {
+                            penalized_logits[idx] /= REPETITION_PENALTY;
+                        } else {
+                            penalized_logits[idx] *= REPETITION_PENALTY;
+                        }
                     }
+                }
+
+                // Apply no-repeat-ngram on raw logits
+                if ids.len() >= NO_REPEAT_NGRAM_SIZE - 1 {
+                    let n = NO_REPEAT_NGRAM_SIZE - 1;
+                    let prefix: Vec<u32> = ids[ids.len() - n..].to_vec();
+                    for i in 0..ids.len().saturating_sub(n) {
+                        if ids[i..i + n] == prefix[..] {
+                            let blocked = ids[i + n];
+                            let idx = blocked as usize;
+                            if idx < penalized_logits.len() {
+                                penalized_logits[idx] = f32::NEG_INFINITY;
+                            }
+                        }
+                    }
+                }
+
+                // Convert penalized logits to log-probabilities
+                let max_logit = penalized_logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                let sum_exp: f32 = penalized_logits.iter().map(|v| (v - max_logit).exp()).sum();
+                let log_probs: Vec<f32> = penalized_logits
+                    .iter()
+                    .map(|v| v - max_logit - sum_exp.ln())
+                    .collect();
+
+                // Take top NUM_BEAMS tokens by log-prob
+                let mut indexed: Vec<(usize, f32)> =
+                    log_probs.iter().enumerate().map(|(i, &v)| (i, v)).collect();
+                indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+                for &(token_id, lp) in indexed.iter().take(NUM_BEAMS) {
+                    let mut new_ids = ids.clone();
+                    new_ids.push(token_id as u32);
+                    let new_log_prob = log_prob + lp;
+                    let is_finished = token_id as u32 == self.eos_token_id;
+                    candidates.push((new_ids, new_log_prob, is_finished));
                 }
             }
 
-            // Greedy: pick argmax
-            let next_id = penalized
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(i, _)| i as u32)
-                .unwrap_or(self.pad_token_id);
+            // Keep top NUM_BEAMS candidates by length-normalized log probability
+            candidates.sort_by(|a, b| {
+                let len_a = a.0.len() as f32;
+                let len_b = b.0.len() as f32;
+                let score_a = a.1 / len_a;
+                let score_b = b.1 / len_b;
+                score_b.partial_cmp(&score_a).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            candidates.truncate(NUM_BEAMS);
+            beams = candidates;
 
-            // Check for EOS
-            if next_id == self.eos_token_id {
+            // All beams finished?
+            if beams.iter().all(|(_, _, finished)| *finished) {
                 break;
             }
-
-            decoder_ids.push(next_id);
         }
 
-        // Decode tokens to string (skip the start token)
+        // Pick the best finished beam (or best overall if none finished)
+        let best = beams
+            .iter()
+            .filter(|(_, _, finished)| *finished)
+            .max_by(|a, b| {
+                let score_a = a.1 / a.0.len() as f32;
+                let score_b = b.1 / b.0.len() as f32;
+                score_a.partial_cmp(&score_b).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .or_else(|| {
+                beams.iter().max_by(|a, b| {
+                    let score_a = a.1 / a.0.len() as f32;
+                    let score_b = b.1 / b.0.len() as f32;
+                    score_a.partial_cmp(&score_b).unwrap_or(std::cmp::Ordering::Equal)
+                })
+            })
+            .map(|(ids, _, _)| ids.clone())
+            .unwrap_or_else(|| vec![self.decoder_start_token_id]);
+
+        // Decode tokens to string (skip the start token, stop at EOS)
+        let tokens: Vec<u32> = best
+            .iter()
+            .skip(1)
+            .take_while(|&&id| id != self.eos_token_id)
+            .cloned()
+            .collect();
+
         let title = self
             .tokenizer
-            .decode(&decoder_ids[1..], true)
+            .decode(&tokens, true)
             .map_err(|e| Error::Decode(e.to_string()))?;
 
         Ok(title)
