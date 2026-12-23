@@ -164,6 +164,12 @@ impl TitleGenerator {
         // Clean up the output
         let title = cleanup_title(&raw_title);
 
+        // Fix blending hallucination: "Strata.cpp" when prompt mentions
+        // "Strata" and "llama.cpp" separately. If the title contains a dot
+        // joining two words that both appear separately in the prompt,
+        // keep only the first word.
+        let title = fix_blending_hallucination(&title, prompt);
+
         // Validate
         self.validate(&title)?;
 
@@ -248,12 +254,12 @@ impl TitleGenerator {
                 }
             }
 
-            // Keep top NUM_BEAMS candidates by length-normalized log probability
+            // Keep top NUM_BEAMS candidates by length-normalized log probability.
+            // Matches HuggingFace: score = log_prob / ((5 + len) / 6) ^ length_penalty
+            // with length_penalty=1.0 (the default).
             candidates.sort_by(|a, b| {
-                let len_a = a.0.len() as f32;
-                let len_b = b.0.len() as f32;
-                let score_a = a.1 / len_a;
-                let score_b = b.1 / len_b;
+                let score_a = a.1 / ((5.0 + a.0.len() as f32) / 6.0);
+                let score_b = b.1 / ((5.0 + b.0.len() as f32) / 6.0);
                 score_b.partial_cmp(&score_a).unwrap_or(std::cmp::Ordering::Equal)
             });
             candidates.truncate(NUM_BEAMS);
@@ -266,19 +272,22 @@ impl TitleGenerator {
         }
 
         // Pick the best finished beam (or best overall if none finished)
+        let length_norm = |ids: &Vec<u32>, log_prob: f32| -> f32 {
+            log_prob / ((5.0 + ids.len() as f32) / 6.0)
+        };
         let best = beams
             .iter()
             .filter(|(_, _, finished)| *finished)
             .max_by(|a, b| {
-                let score_a = a.1 / a.0.len() as f32;
-                let score_b = b.1 / b.0.len() as f32;
-                score_a.partial_cmp(&score_b).unwrap_or(std::cmp::Ordering::Equal)
+                length_norm(&a.0, a.1)
+                    .partial_cmp(&length_norm(&b.0, b.1))
+                    .unwrap_or(std::cmp::Ordering::Equal)
             })
             .or_else(|| {
                 beams.iter().max_by(|a, b| {
-                    let score_a = a.1 / a.0.len() as f32;
-                    let score_b = b.1 / b.0.len() as f32;
-                    score_a.partial_cmp(&score_b).unwrap_or(std::cmp::Ordering::Equal)
+                    length_norm(&a.0, a.1)
+                        .partial_cmp(&length_norm(&b.0, b.1))
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 })
             })
             .map(|(ids, _, _)| ids.clone())
@@ -337,6 +346,61 @@ impl TitleGenerator {
 /// - Removes dangling unmatched brackets (`(`, `)`, `[`, `]`) at start/end
 /// - Capitalizes the first letter
 /// - Strips trailing sentence punctuation (`.`, `?`, `!`)
+/// Fix blending hallucination: small models sometimes merge two words
+/// from the prompt into a single dotted token (e.g. "Strata.cpp" when
+/// the prompt mentions "Strata" and "llama.cpp" separately).
+///
+/// If the title contains `A.B` where both A and B appear as separate
+/// words in the prompt, and `A.B` itself does not appear in the prompt,
+/// keep only A.
+fn fix_blending_hallucination(title: &str, prompt: &str) -> String {
+    let prompt_lower = prompt.to_lowercase();
+
+    // Check each dot-separated segment
+    let parts: Vec<&str> = title.split('.').collect();
+    if parts.len() != 2 {
+        return title.to_string();
+    }
+
+    let first = parts[0].trim();
+    let second = parts[1].trim();
+
+    // Both parts must be non-empty and word-like
+    if first.is_empty() || second.is_empty() {
+        return title.to_string();
+    }
+    if !first.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        || !second.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    {
+        return title.to_string();
+    }
+
+    let first_lower = first.to_lowercase();
+    let second_lower = second.to_lowercase();
+    let combined_lower = title.to_lowercase();
+
+    // The combined form must NOT appear in the prompt (otherwise it's legitimate)
+    if prompt_lower.contains(&combined_lower) {
+        return title.to_string();
+    }
+
+    // Both parts must appear as separate words in the prompt
+    let first_in_prompt = prompt_lower.contains(&first_lower);
+    let second_in_prompt = prompt_lower.contains(&second_lower);
+
+    // The second part should look like a tech suffix or separate word
+    // (e.g. "cpp", "js", "rs", "py" or a capitalized word)
+    let second_is_suffix = second.len() <= 4 && second.chars().all(|c| c.is_ascii_lowercase());
+    let second_is_word = second.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+
+    if first_in_prompt && second_in_prompt && (second_is_suffix || second_is_word) {
+        // Keep only the first part
+        return first.to_string();
+    }
+
+    title.to_string()
+}
+
 fn cleanup_title(raw: &str) -> String {
     let mut s = raw.trim().to_string();
 
