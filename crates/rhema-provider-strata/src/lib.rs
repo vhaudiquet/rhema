@@ -12,7 +12,7 @@
 //! - thinking levels ride in `reasoning_effort` (`minimal`, `low`,
 //!   `medium`, `high`, `max`), which Strata accepts and maps to its
 //!   model families' levels;
-//! - `reasoning_content` streams as [`Event::ThinkingDelta`] and is
+//! - `reasoning_content` streams as [`Event::ThinkingDelta`](rhema_core::Event::ThinkingDelta) and is
 //!   replayed on assistant tool-call messages when the model wants its
 //!   chain of thought back;
 //! - a malformed streamed arguments payload wraps as
