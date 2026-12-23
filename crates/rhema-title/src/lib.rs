@@ -19,12 +19,12 @@
 //! # Ok::<(), rhema_title::Error>(())
 //! ```
 
+mod download;
 mod error;
 mod generator;
-mod download;
 mod title;
 
+pub use download::{DIST_BASE, MANIFEST_PATH, ensure_model, model_cache_dir};
 pub use error::Error;
-pub use generator::{default_model_dir, TitleGenerator, MODEL_DIR_NAME};
-pub use download::{ensure_model, model_cache_dir, DIST_BASE, MANIFEST_PATH};
+pub use generator::{MODEL_DIR_NAME, TitleGenerator, default_model_dir};
 pub use title::generate_and_store_title;

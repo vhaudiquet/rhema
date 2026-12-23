@@ -87,8 +87,8 @@ impl TitleGenerator {
         let device = Device::Cpu;
 
         // Parse config
-        let config_bytes = std::fs::read(&config_path)
-            .map_err(|e| Error::ModelLoad(format!("config: {e}")))?;
+        let config_bytes =
+            std::fs::read(&config_path).map_err(|e| Error::ModelLoad(format!("config: {e}")))?;
         let config: Config = serde_json::from_slice(&config_bytes)
             .map_err(|e| Error::ModelLoad(format!("config parse: {e}")))?;
 
@@ -105,12 +105,8 @@ impl TitleGenerator {
 
         // Load model weights — mmap for fast loading, upcast F16→F32
         let vb = unsafe {
-            VarBuilder::from_mmaped_safetensors(
-                &[model_path],
-                DType::F32,
-                &device,
-            )
-            .map_err(|e| Error::ModelLoad(format!("safetensors: {e}")))?
+            VarBuilder::from_mmaped_safetensors(&[model_path], DType::F32, &device)
+                .map_err(|e| Error::ModelLoad(format!("safetensors: {e}")))?
         };
 
         let model = T5ForConditionalGeneration::load(vb, &config)
@@ -173,8 +169,7 @@ impl TitleGenerator {
         let mut decoder_ids: Vec<u32> = vec![self.decoder_start_token_id];
 
         for _ in 0..MAX_OUTPUT_TOKENS {
-            let decoder_tensor =
-                Tensor::new(decoder_ids.as_slice(), &self.device)?.unsqueeze(0)?;
+            let decoder_tensor = Tensor::new(decoder_ids.as_slice(), &self.device)?.unsqueeze(0)?;
 
             // decode() returns logits for the last token only: [batch, vocab_size]
             let logits = self
@@ -309,7 +304,7 @@ fn cleanup_title(raw: &str) -> String {
 
             if s.ends_with('.') && n >= 2 && chars[n - 2].is_ascii_digit() {
                 // Dot after a digit — check if it's a version number pattern
-                let has_earlier_dot = chars[..n - 1].iter().any(|&c| c == '.');
+                let has_earlier_dot = chars[..n - 1].contains(&'.');
                 if !has_earlier_dot {
                     // Single digit followed by dot at end — keep (could be version)
                     break;
@@ -326,11 +321,11 @@ fn cleanup_title(raw: &str) -> String {
     }
 
     // Capitalize first letter
-    if let Some(first) = s.chars().next() {
-        if first.is_ascii_lowercase() {
-            let upper = first.to_ascii_uppercase();
-            s = format!("{}{}", upper, &s[first.len_utf8()..]);
-        }
+    if let Some(first) = s.chars().next()
+        && first.is_ascii_lowercase()
+    {
+        let upper = first.to_ascii_uppercase();
+        s = format!("{}{}", upper, &s[first.len_utf8()..]);
     }
 
     s

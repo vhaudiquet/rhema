@@ -55,8 +55,7 @@ pub fn ensure_model() -> Result<PathBuf, Error> {
 fn download_model(dir: &std::path::Path) -> Result<(), Error> {
     use sha2::Digest;
 
-    std::fs::create_dir_all(dir)
-        .map_err(|e| Error::Download(format!("create dir: {e}")))?;
+    std::fs::create_dir_all(dir).map_err(|e| Error::Download(format!("create dir: {e}")))?;
 
     let base = dist_base();
     let manifest_url = format!("{base}/{MANIFEST_PATH}");
@@ -91,8 +90,8 @@ fn download_model(dir: &std::path::Path) -> Result<(), Error> {
 
     eprintln!("rhema: downloading title model from {url}");
 
-    let response = reqwest::blocking::get(&url)
-        .map_err(|e| Error::Download(format!("fetch: {e}")))?;
+    let response =
+        reqwest::blocking::get(&url).map_err(|e| Error::Download(format!("fetch: {e}")))?;
 
     if !response.status().is_success() {
         return Err(Error::Download(format!("HTTP {}", response.status())));
@@ -110,7 +109,10 @@ fn download_model(dir: &std::path::Path) -> Result<(), Error> {
         )));
     }
 
-    eprintln!("rhema: downloaded {} bytes, checksum ok, extracting...", bytes.len());
+    eprintln!(
+        "rhema: downloaded {} bytes, checksum ok, extracting...",
+        bytes.len()
+    );
 
     // Extract tar.gz
     let tar = flate2::read::GzDecoder::new(&bytes[..]);
