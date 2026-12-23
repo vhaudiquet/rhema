@@ -1141,108 +1141,107 @@ async fn run_one_turn(
     };
     let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
     let approval = Arc::new(AcpApproval2::new(cx.clone(), session_id.clone(), memory));
-    let turn_submission = {
-        let agent = restore.agent.as_mut().expect("the guard was just filled");
-        agent.set_approval(approval);
-        app.stamp_driver_state(&session_id.0, agent.session_mut());
-        if app.base.is_some() {
-            let app = Arc::clone(app);
-            let slot_id = session_id.0.to_string();
-            agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                app.note_history_len(&slot_id, session.history.len());
-                let mut session = session.clone();
-                let app = Arc::clone(&app);
-                let slot_id = slot_id.clone();
-                Box::pin(async move {
-                    let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-                    // Publish before spawning: the blocking task can start
-                    // on another thread immediately, and a cancel must
-                    // already see the write it needs to wait for.
-                    app.set_inflight_save(&slot_id, Some(done_rx));
-                    let save_app = Arc::clone(&app);
-                    let save_id = slot_id.clone();
-                    let handle = tokio::task::spawn_blocking(move || {
-                        let saved = save_app.save(&save_id, &mut session);
-                        done_tx.send_replace(true);
-                        saved
-                    });
-                    handle
-                        .await
-                        .map_err(|err| rhema_core::CommitError(err.to_string()))?
-                        .map_err(rhema_core::CommitError)
-                })
-            })));
-        } else {
-            let app = Arc::clone(app);
-            let slot_id = session_id.0.to_string();
-            agent.set_commit_hook(Some(Box::new(move |session: &Session| {
-                app.note_history_len(&slot_id, session.history.len());
-                Box::pin(async { Ok(()) })
-            })));
-        }
-        let at = rhema_submissions::now();
-        let submission =
-            match rhema_submissions::turn::submit(agent.session_mut(), prompt.clone(), at) {
-                Ok(record) => record,
-                Err(err) => {
-                    stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
-                    return;
-                }
-            };
-        if let Err(err) =
-            rhema_submissions::turn::start(agent.session_mut(), &submission.id, &prompt, at)
+    let turn_submission =
         {
-            let _ = rhema_submissions::cancel(agent.session_mut(), &submission.id, at);
-            stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
-            return;
-        }
-        if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
-            let _ = rhema_submissions::settle(
-                agent.session_mut(),
-                &submission.id,
-                rhema_submissions::Outcome::Cancelled,
-                at,
-            );
-            stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
-            return;
-        }
-        // A steered text prompt drops this future at its current await
-        // and runs as the next generation on the same agent. The next
-        // turn revives any committed calls, as the TUI does. An
-        // interrupted generation keeps the current submission and
-        // Running/Idle bracket; only the final generation settles it.
-        let outcome = loop {
-            let answer_id = MessageId::new(app.fresh_id());
-            let mut sink = AcpSink2::new(cx.clone(), session_id.clone(), answer_id).measuring(
-                meter.clone(),
-                context_size,
-                pricing,
-            );
-            let mut message = rhema_core::Message::text_with_images(
-                rhema_core::Role::User,
-                std::mem::take(&mut prompt),
-                std::mem::take(&mut images),
-            );
-            if let Some(automatic) = automatic.take() {
-                rhema_runtime_kit::monitor::annotate_automatic(&mut message, &automatic);
+            let agent = restore.agent.as_mut().expect("the guard was just filled");
+            agent.set_approval(approval);
+            app.stamp_driver_state(&session_id.0, agent.session_mut());
+            if app.base.is_some() {
+                let app = Arc::clone(app);
+                let slot_id = session_id.0.to_string();
+                agent.set_commit_hook(Some(Box::new(move |session: &Session| {
+                    app.note_history_len(&slot_id, session.history.len());
+                    let mut session = session.clone();
+                    let app = Arc::clone(&app);
+                    let slot_id = slot_id.clone();
+                    Box::pin(async move {
+                        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+                        // Publish before spawning: the blocking task can start
+                        // on another thread immediately, and a cancel must
+                        // already see the write it needs to wait for.
+                        app.set_inflight_save(&slot_id, Some(done_rx));
+                        let save_app = Arc::clone(&app);
+                        let save_id = slot_id.clone();
+                        let handle = tokio::task::spawn_blocking(move || {
+                            let saved = save_app.save(&save_id, &mut session);
+                            done_tx.send_replace(true);
+                            saved
+                        });
+                        handle
+                            .await
+                            .map_err(|err| rhema_core::CommitError(err.to_string()))?
+                            .map_err(rhema_core::CommitError)
+                    })
+                })));
+            } else {
+                let app = Arc::clone(app);
+                let slot_id = session_id.0.to_string();
+                agent.set_commit_hook(Some(Box::new(move |session: &Session| {
+                    app.note_history_len(&slot_id, session.history.len());
+                    Box::pin(async { Ok(()) })
+                })));
             }
-            let turn = agent.turn_message(message, &mut sink);
-            tokio::pin!(turn);
-            tokio::select! {
-                biased;
-                _ = cancelled_turn(cancelled.clone()) => break None,
-                result = &mut turn => break Some(result),
-                Some(next) = steered.recv() => {
-                    debug_assert!(next.responder.is_none(), "v2 answered on acceptance");
-                    send(cx, session_id, steering_state());
-                    prompt = next.prompt;
-                    images = next.images;
-                    automatic = next.automatic;
-                }
+            let at = rhema_submissions::now();
+            let submission =
+                match rhema_submissions::turn::submit(agent.session_mut(), prompt.clone(), at) {
+                    Ok(record) => record,
+                    Err(err) => {
+                        stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
+                        return;
+                    }
+                };
+            if let Err(err) =
+                rhema_submissions::turn::start(agent.session_mut(), &submission.id, &prompt, at)
+            {
+                let _ = rhema_submissions::cancel(agent.session_mut(), &submission.id, at);
+                stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
+                return;
             }
+            if let Err(err) = app.save(&session_id.0, agent.session_mut()) {
+                let _ = rhema_submissions::settle(
+                    agent.session_mut(),
+                    &submission.id,
+                    rhema_submissions::Outcome::Cancelled,
+                    at,
+                );
+                stop_with_error(cx, session_id, format!("cannot record the turn: {err}"));
+                return;
+            }
+            // A steered text prompt drops this future at its current await
+            // and runs as the next generation on the same agent. The next
+            // turn revives any committed calls, as the TUI does. An
+            // interrupted generation keeps the current submission and
+            // Running/Idle bracket; only the final generation settles it.
+            let outcome =
+                loop {
+                    let answer_id = MessageId::new(app.fresh_id());
+                    let mut sink = AcpSink2::new(cx.clone(), session_id.clone(), answer_id)
+                        .measuring(meter.clone(), context_size, pricing);
+                    let mut message = rhema_core::Message::text_with_images(
+                        rhema_core::Role::User,
+                        std::mem::take(&mut prompt),
+                        std::mem::take(&mut images),
+                    );
+                    if let Some(automatic) = automatic.take() {
+                        rhema_runtime_kit::monitor::annotate_automatic(&mut message, &automatic);
+                    }
+                    let turn = agent.turn_message(message, &mut sink);
+                    tokio::pin!(turn);
+                    tokio::select! {
+                        biased;
+                        _ = cancelled_turn(cancelled.clone()) => break None,
+                        result = &mut turn => break Some(result),
+                        Some(next) = steered.recv() => {
+                            debug_assert!(next.responder.is_none(), "v2 answered on acceptance");
+                            send(cx, session_id, steering_state());
+                            prompt = next.prompt;
+                            images = next.images;
+                            automatic = next.automatic;
+                        }
+                    }
+                };
+            (outcome, submission.id)
         };
-        (outcome, submission.id)
-    };
     let (outcome, turn_id) = turn_submission;
     if let Some(agent) = restore.agent.as_mut() {
         agent.set_commit_hook(None);

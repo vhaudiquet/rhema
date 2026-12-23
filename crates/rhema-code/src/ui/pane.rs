@@ -1451,9 +1451,7 @@ fn layout_tool_row(
         // here keeps the exit mark on the same right edge as every
         // other row, and the row within its wrap width.
         let gap = usable
-            .saturating_sub(
-                icon_prefix_width + content_width + elevated_width + suffix_width,
-            )
+            .saturating_sub(icon_prefix_width + content_width + elevated_width + suffix_width)
             .max(1);
         spans.push(Span::raw(" ".repeat(gap)));
         spans.push(Span::styled(tail, Style::default().fg(color)));
