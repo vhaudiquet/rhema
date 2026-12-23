@@ -138,7 +138,7 @@ pub struct Dialect {
     /// Whether the reasoning the server streams is opaque and meant only
     /// for replay, never for display. Such a server sends encrypted
     /// reasoning blobs (SubQ); the assembler keeps them for the next
-    /// request but emits no [`Event::ThinkingDelta`](rhema_core::Event::ThinkingDelta).
+    /// request but emits no [`Event::ThinkingDelta`].
     pub reasoning_is_opaque: bool,
     /// Whether assistant reasoning rides in `content` as Mistral's
     /// structured `thinking` chunks instead of a top-level message field.
