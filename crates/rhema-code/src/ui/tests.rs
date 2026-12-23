@@ -5123,6 +5123,50 @@ mod scroll_tests {
         assert!(!drawn.contains("[0]"), "success hides the code: {drawn}");
     }
 
+    /// An elevated row carries its trailing word inside the same
+    /// left and right insets as every other work-log row. A nonzero
+    /// exit code keeps its right edge, so the row fits the wrap width
+    /// and is never re-wrapped without its left inset.
+    #[test]
+    fn an_elevated_failed_row_keeps_its_insets_and_the_exit_mark() {
+        let args = r#"{"command":"sudo rm -rf /tmp/x"}"#;
+        for width in [40usize, 60, 80] {
+            let rows = crate::ui::pane::tool_rows(
+                args,
+                Some(false),
+                Some(1),
+                width,
+                &DARK,
+                &crate::icons::UNICODE,
+            );
+            assert_eq!(rows.len(), 1);
+            let drawn: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(
+                drawn.starts_with("        "),
+                "one tab left inset at {width}: {drawn:?}"
+            );
+            assert!(
+                drawn.contains("Removed") && drawn.contains(" · elevated"),
+                "the elevated row keeps its label and word: {drawn:?}"
+            );
+            assert!(
+                drawn.ends_with("[1]"),
+                "the exit mark stays on the row: {drawn:?}"
+            );
+            let drawn_width: usize = rows[0]
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref().width())
+                .sum();
+            let inset = 8;
+            assert_eq!(
+                drawn_width,
+                width - inset,
+                "one tab both sides at {width}: {drawn:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_multi_action_bash_call_puts_the_code_on_its_last_row() {
         let args = r#"{"command":"cat a.rs && rm old.rs"}"#;
