@@ -7,6 +7,7 @@ fn default_model_answers_the_registry_and_reads_unknowns_as_google() {
     assert_eq!(default_model("anthropic"), "claude-sonnet-4-5");
     assert_eq!(default_model("openrouter"), "openrouter/auto");
     assert_eq!(default_model("llama-cpp"), "local");
+    assert_eq!(default_model("strata"), "strata");
     assert_eq!(default_model("mistral"), "mistral-large-4-0");
     assert_eq!(default_model("mistral-vibe"), "mistral-large-4-0");
     assert_eq!(default_model("subq"), "subq-savant-latest");

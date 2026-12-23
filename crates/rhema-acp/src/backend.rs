@@ -24,6 +24,7 @@ use rhema_provider_registry::{Built, build};
 /// fallback for environment-only backends and older clients.
 pub const PROVIDERS: &[&str] = &[
     "llama-cpp",
+    "strata",
     "openrouter",
     "anthropic",
     "openai",
@@ -121,7 +122,17 @@ fn catalog_targets(profile: &Profile) -> Vec<CatalogTarget> {
             Err(err) => eprintln!("rhema-acp: warning: instance {name:?} was not listed: {err}"),
         }
     }
+    let active = profile.provider_name();
     for kind in PROVIDERS {
+        // A local server is an address to point at, not a login: with no
+        // stored instance it is listed only when the profile runs it, or
+        // both local kinds would probe the same default port and double
+        // every model.
+        if matches!(*kind, "llama-cpp" | "strata")
+            && active.as_deref().is_none_or(|active| active != *kind)
+        {
+            continue;
+        }
         if profile.instance_for_provider(kind).is_none() {
             targets.push(CatalogTarget {
                 kind,
@@ -209,7 +220,7 @@ fn catalog_fetch(
 
 /// Resolves the backend the profile's settings call for. `provider`
 /// overrides the stored choice; `model` the stored model; `llama_url`
-/// the stored server URL. The stored choice reads through
+/// the stored local server URL (llama.cpp or Strata). The stored choice reads through
 /// [`Profile::provider_name`], so `RHEMA_PROVIDER` wins over the stored
 /// `provider`, the same env-wins convention the keys follow. `Ok(None)`
 /// when the chosen kind has no usable credentials, `auth_required` to
@@ -321,12 +332,18 @@ fn built_for(
         .flatten()
         .and_then(|instance| instance.upstream.as_ref())
         .and_then(rhema_config::UpstreamRouting::provider_object);
-    let llama_url = llama_url
+    let local_url = llama_url
         .map(str::to_owned)
         .or_else(|| instance.and_then(|instance| profile.instance_url(instance)))
-        .unwrap_or_else(|| profile.llama_cpp_url());
+        .unwrap_or_else(|| {
+            if kind == "strata" {
+                profile.strata_url()
+            } else {
+                profile.llama_cpp_url()
+            }
+        });
     let built = match kind {
-        "llama-cpp" => build(kind, key.as_deref(), Some(&llama_url), None, None, None),
+        "llama-cpp" | "strata" => build(kind, key.as_deref(), Some(&local_url), None, None, None),
         _ => {
             let Some(key) = key.as_deref() else {
                 return Ok(None);
@@ -478,6 +495,38 @@ mod tests {
             .expect("llama-cpp is keyless and always resolves")
             .expect("llama-cpp is keyless and always resolves");
         assert_eq!(resolved.model, "local");
+        let strata = resolve(&profile(Some("strata"), None), None, None, None, None)
+            .expect("strata is keyless and always resolves")
+            .expect("strata is keyless and always resolves");
+        assert_eq!(strata.kind, "strata");
+        assert_eq!(strata.model, "strata");
+    }
+
+    #[test]
+    fn inactive_local_servers_have_no_environment_only_catalog_target() {
+        let mut profile = profile(Some("anthropic"), None);
+        profile.upsert_instance(
+            "anthropic",
+            ProviderInstance {
+                provider: "anthropic".into(),
+                api_key: Some("k".into()),
+                ..ProviderInstance::default()
+            },
+        );
+        let kinds: Vec<&str> = catalog_targets(&profile)
+            .iter()
+            .map(|target| target.kind)
+            .collect();
+        assert!(!kinds.contains(&"llama-cpp"), "{kinds:?}");
+        assert!(!kinds.contains(&"strata"), "{kinds:?}");
+
+        profile.provider = Some("strata".into());
+        let kinds: Vec<&str> = catalog_targets(&profile)
+            .iter()
+            .map(|target| target.kind)
+            .collect();
+        assert!(kinds.contains(&"strata"), "{kinds:?}");
+        assert!(!kinds.contains(&"llama-cpp"), "{kinds:?}");
     }
 
     #[test]

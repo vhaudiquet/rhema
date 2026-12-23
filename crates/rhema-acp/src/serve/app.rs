@@ -2910,7 +2910,16 @@ pub(crate) fn subagent_providers(
             }
         }
     }
+    let active = profile.provider_name();
     for kind in backend::PROVIDERS {
+        // A local server is an address to point at, not a login: list it
+        // only when the profile runs it, or llama.cpp and Strata would
+        // both appear against the same default port.
+        if matches!(*kind, "llama-cpp" | "strata")
+            && active.as_deref().is_none_or(|active| active != *kind)
+        {
+            continue;
+        }
         let has_instance = profile
             .instance_entries()
             .iter()

@@ -21,6 +21,7 @@ rhema-provider-openai-compatible = { path = "../rhema-provider-openai-compatible
 rhema-provider-openrouter = { path = "../rhema-provider-openrouter", version = "0.6.5" }
 rhema-provider-opencode = { path = "../rhema-provider-opencode", version = "0.6.5" }
 rhema-provider-subq = { path = "../rhema-provider-subq", version = "0.6.5" }
+rhema-provider-strata = { path = "../rhema-provider-strata", version = "0.6.5" }
 # The facts decorator over every listing this crate assembles
 rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.6.5" }
 # The upstream routing the openrouter row forwards, already serialized

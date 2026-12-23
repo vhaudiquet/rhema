@@ -129,7 +129,7 @@ The initialize metadata advertises Rhema extensions under `rs.rhema/capabilities
 
 Rhema Code ships with two default profiles `work` and `personal` that let you manage your different subscription contexts. Each profile can store any amount of subscription instances. The profile you choose in a folder is remembered there, and its subfolders inherit it until one of them chooses its own.
 
-The add dialog opens on three groups: Subscriptions, API / Pay-as-you-go, and Local/Custom. Each group lists only its providers, so the subscriptions stay apart from metered keys and a local server. The API and Local/Custom groups both offer a Custom OpenAI-compatible API row, which asks for the endpoint's base URL and a key; hosted providers use their own fixed routes and ask only for the key.
+The add dialog opens on three groups: Subscriptions, API / Pay-as-you-go, and Local/Custom. Each group lists only its providers, so the subscriptions stay apart from metered keys and a local server. Local/Custom offers **llama.cpp**, **Strata**, and a Custom OpenAI-compatible API row. llama.cpp and Strata ask for the server URL (blank keeps their default) and an optional bearer key; the custom row asks for the endpoint's base URL and a key. Hosted providers use their own fixed routes and ask only for the key.
 
 Login keys are stored in an encrypted file under the config directory (`secrets.age`), with its generated key under the state directory (`secrets.key`), and the config file holds only an opaque reference to the entry. The split means a config directory copied without the state root carries no readable credential. The write path has no OS keyring and no passphrase prompt, so this works the same on a desktop, over SSH, and in a container; it protects against another user and an accidental read, not against a process running as you. On the first start after upgrading from the old keyring backend, a local session reads the old OS keyring once and copies every config `secret_ref` the encrypted store is missing, leaving the old entries in place; an SSH session skips that read, because the keyring is what does not answer there. Run Rhema locally once, or set `RHEMA_IMPORT_KEYRING=1` when the keyring is reachable over SSH; `RHEMA_IMPORT_KEYRING=0` skips the read everywhere. If the store refuses, the key stays in the file itself, the historical fallback. If `secrets.key` is lost, the ciphertext cannot be opened; delete `secrets.age` and log in again. Logging in again replaces the entry; forgetting the instance deletes it. Environment variables still outrank everything stored.
 
@@ -150,6 +150,12 @@ The add dialog offers **Mistral API** for a pay-as-you-go or plan API key from `
 `MISTRAL_API_KEY` serves the API row for scripted setups and outranks the stored key. A stored instance may name a base URL for a dedicated Mistral deployment; the picker lists the account's chat models with their context windows, vision capability, and published per-MTok prices.
 
 A stored `mistral-vibe` instance still resolves its own key, and `MISTRAL_VIBE_API_KEY` still serves it, but the app no longer offers the Vibe sign-in.
+
+### Strata
+
+The Local/Custom group offers **Strata** beside **llama.cpp** for a local Strata server ([Niko1221/Strata](https://github.com/Niko1221/Strata/)). The add dialog asks for the server URL and then a bearer key, which may stay blank on an open server; blank URL keeps Strata's default `http://127.0.0.1:8080`. `STRATA_URL` and `STRATA_API_KEY` serve scripted setups and outrank the stored values.
+
+The picker reads `/v1/models`, including Strata's configured aliases, context window (`max_model_len`/`context_length`/`meta.n_ctx`), answer cap (`limit.output`), and image-input capability; image-generation entries are left out. Turns stream through `/v1/chat/completions` with tool calls, `reasoning_content` streams as thinking and is replayed on assistant tool-call turns, and named thinking levels ride in `reasoning_effort` (`minimal`, `low`, `medium`, `high`, `max`). A listing without a context falls back to `/props`, like the llama.cpp adapter.
 
 ### SubQ Savant
 

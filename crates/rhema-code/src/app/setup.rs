@@ -117,6 +117,13 @@ pub enum Backend {
         /// Bearer key, when the server asks for one.
         api_key: Option<String>,
     },
+    /// A Strata server by URL, with an optional bearer key.
+    Strata {
+        /// Server base URL.
+        url: String,
+        /// Bearer key, when the server asks for one.
+        api_key: Option<String>,
+    },
     /// OpenRouter, by API key.
     OpenRouter {
         /// The resolved key (`env` first, stored second).
@@ -229,6 +236,11 @@ impl std::fmt::Debug for Backend {
                 .field("url", url)
                 .field("api_key", &api_key.as_ref().map(|_| REDACTED))
                 .finish(),
+            Self::Strata { url, api_key } => f
+                .debug_struct("Strata")
+                .field("url", url)
+                .field("api_key", &api_key.as_ref().map(|_| REDACTED))
+                .finish(),
             Self::OpenRouter { .. } => f
                 .debug_struct("OpenRouter")
                 .field("api_key", &REDACTED)
@@ -299,6 +311,16 @@ impl PartialEq for Backend {
                     api_key: ak,
                 },
                 Self::LlamaCpp {
+                    url: bu,
+                    api_key: bk,
+                },
+            )
+            | (
+                Self::Strata {
+                    url: au,
+                    api_key: ak,
+                },
+                Self::Strata {
                     url: bu,
                     api_key: bk,
                 },
@@ -448,6 +470,9 @@ impl Backend {
             Backend::LlamaCpp { url, api_key } => {
                 build("llama-cpp", api_key.as_deref(), Some(url), None, None, None)
             }
+            Backend::Strata { url, api_key } => {
+                build("strata", api_key.as_deref(), Some(url), None, None, None)
+            }
             Backend::OpenRouter { api_key, upstream } => {
                 let upstream = upstream
                     .as_ref()
@@ -527,6 +552,7 @@ impl Backend {
         match self {
             Backend::Google { .. } => "google",
             Backend::LlamaCpp { .. } => "llama-cpp",
+            Backend::Strata { .. } => "strata",
             Backend::OpenRouter { .. } => "openrouter",
             Backend::Anthropic { .. } => "anthropic",
             Backend::OpenAi { .. } => "openai",
@@ -686,10 +712,10 @@ impl Backend {
 
     /// Builds one backend per logged-in instance of the profile, the
     /// active one first, then the rest in name order, so the picker
-    /// spans every llama.cpp server, OpenAI-compatible endpoint, and
-    /// Copilot sub the profile holds. A profile without instances falls
-    /// back to the environment alone (llama.cpp only when active: a
-    /// URL is a server address, not a login).
+    /// spans every llama.cpp or Strata server, OpenAI-compatible
+    /// endpoint, and Copilot sub the profile holds. A profile without
+    /// instances falls back to the environment alone (llama.cpp and
+    /// Strata only when active: a URL is a server address, not a login).
     pub fn candidates_from_profile(
         profile: &rhema_config::Profile,
         secrets: Option<&dyn rhema_config::secrets::SecretStore>,
@@ -744,9 +770,9 @@ impl Backend {
                 });
             }
         }
-        // The login rows only: a llama.cpp server is an address to
-        // point at, not a subscription, so the environment alone never
-        // nominates one.
+        // The login rows only: a llama.cpp or Strata server is an
+        // address to point at, not a subscription, so the environment
+        // alone never nominates one.
         for info in rhema_config::PROVIDERS.iter().filter(|info| info.login) {
             let name = info.name;
             if Some(name) == active.as_deref() || profile.instance_for_provider(name).is_some() {
@@ -777,6 +803,12 @@ impl Backend {
                 url: profile
                     .instance_url(instance)
                     .unwrap_or_else(|| profile.llama_cpp_url()),
+                api_key: profile.instance_api_key(instance, secrets),
+            }),
+            "strata" => Some(Backend::Strata {
+                url: profile
+                    .instance_url(instance)
+                    .unwrap_or_else(|| profile.strata_url()),
                 api_key: profile.instance_api_key(instance, secrets),
             }),
             "openrouter" => {
@@ -867,6 +899,10 @@ impl Backend {
             "llama-cpp" => Some(Backend::LlamaCpp {
                 url: profile.llama_cpp_url(),
                 api_key: profile.api_key("llama-cpp", secrets),
+            }),
+            "strata" => Some(Backend::Strata {
+                url: profile.strata_url(),
+                api_key: profile.api_key("strata", secrets),
             }),
             "openrouter" => {
                 profile
@@ -1004,6 +1040,7 @@ impl Backend {
             // Anthropic, the generic OpenAI-compatible family.
             Backend::Google { .. }
             | Backend::LlamaCpp { .. }
+            | Backend::Strata { .. }
             | Backend::Anthropic { .. }
             | Backend::OpenAi { .. }
             | Backend::ChatGpt { .. }
@@ -1302,8 +1339,15 @@ pub(crate) fn subagent_providers(
             }
         }
     }
+    let active = profile.provider_name();
     for info in rhema_config::PROVIDERS {
         let kind = info.name;
+        // A local server is an address to point at, not a login: list it
+        // only when the profile runs it, or llama.cpp and Strata would
+        // both appear against the same default port.
+        if !info.login && active.as_deref() != Some(kind) {
+            continue;
+        }
         let has_instance = profile
             .instance_entries()
             .iter()

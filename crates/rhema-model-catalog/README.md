@@ -89,6 +89,8 @@ through untouched.
 | `mistral-vibe` | `mistral` | per token |
 | `subq` | `subq` | per token |
 
+Local servers (`llama-cpp`, `strata`) have no row: whatever the server holds is not in a public catalog, so their cards keep the adapter's own context, limits, and vision facts, and stay unpriced.
+
 The fallback answers facts for an id the first key misses. OpenAI's own
 block lacks the Codex ids the gateway lists, so `gpt-5.1-codex-max` gets
 its context window from the gateway row and no price.

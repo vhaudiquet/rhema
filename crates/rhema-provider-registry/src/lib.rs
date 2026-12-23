@@ -7,7 +7,7 @@
 //! three edits that had already drifted apart. This crate is the one
 //! spelling: [`build`] takes the kind as rhema-config's `PROVIDERS`
 //! table spells it, plus whatever the caller resolved (a key, a
-//! llama.cpp server address, a stored route override), and returns
+//! llama.cpp or Strata server address, a stored route override), and returns
 //! the turn provider and the catalog listing as trait objects. What
 //! stays with the caller is policy: the retry wrapper, the default
 //! model, the credential resolution itself, a registry row here is
@@ -33,6 +33,7 @@ use rhema_provider_mistral::MistralProvider;
 use rhema_provider_openai_compatible::{Api, DEEPSEEK_BASE_URL, OpenAiCompatibleProvider};
 use rhema_provider_opencode::OpenCodeProvider;
 use rhema_provider_openrouter::OpenRouterProvider;
+use rhema_provider_strata::StrataProvider;
 use rhema_provider_subq::SubQProvider;
 
 /// Why a construction failed: a spelling no adapter answers to, or a
@@ -48,6 +49,9 @@ pub enum BuildError {
     /// The llama.cpp kind needs a server address and none came.
     #[error("llama-cpp needs a server url")]
     MissingLlamaUrl,
+    /// The Strata kind needs a server address and none came.
+    #[error("strata needs a server url")]
+    MissingStrataUrl,
     /// The kind has no route override: its endpoint is minted by its
     /// own login (the GitHub device flow, the Codex backend), so a
     /// stored `base_url` could only be ignored. Silently ignoring it
@@ -80,9 +84,9 @@ where
 }
 
 /// Builds the kind's adapters. `api_key` is required for every keyed
-/// kind and ignored for `llama-cpp` (an optional guard, wired when
-/// present). `llama_url` is required for `llama-cpp` and ignored
-/// otherwise. `base_url` is a stored route override: `None` keeps the
+/// kind and ignored for `llama-cpp` and `strata` (an optional guard,
+/// wired when present). `llama_url` is the local server address: required
+/// for `llama-cpp` and `strata`, ignored otherwise. `base_url` is a stored route override: `None` keeps the
 /// kind's default route (none for openai, deepseek's endpoint for
 /// deepseek, Z.ai's plan route for zai), `Some` replaces it. A kind
 /// whose endpoint its own login mints, copilot and chatgpt, has no
@@ -104,10 +108,11 @@ where
 /// kinds that honor it, `openai` and the mistral pair, because a
 /// user who knows their endpoint speaks Responses should not be told
 /// otherwise; any other
-/// spelling falls back to the rule. llama.cpp stays on chat completions too: its
-/// server's `/responses` route is newer than its tool handling and its
-/// default dialect is the one every build serves. ChatGPT needs no
-/// choice, the Codex backend it drives is Responses-only.
+/// spelling falls back to the rule. llama.cpp and Strata stay on chat
+/// completions too: their servers' `/responses` routes are newer than
+/// their tool handling and their default dialect is the one every build
+/// serves. ChatGPT needs no choice, the Codex backend it drives is
+/// Responses-only.
 ///
 /// `upstream` is the request-root `provider` object OpenRouter's
 /// routing reads, the stored `UpstreamRouting` already serialized.
@@ -218,6 +223,17 @@ pub fn build(
                 llama_url
                     .map(str::to_owned)
                     .ok_or(BuildError::MissingLlamaUrl)?,
+            );
+            if let Some(api_key) = api_key {
+                provider = provider.with_api_key(api_key.to_owned());
+            }
+            assembled(provider)
+        }
+        "strata" => {
+            let mut provider = StrataProvider::new(
+                llama_url
+                    .map(str::to_owned)
+                    .ok_or(BuildError::MissingStrataUrl)?,
             );
             if let Some(api_key) = api_key {
                 provider = provider.with_api_key(api_key.to_owned());
@@ -447,6 +463,36 @@ mod tests {
             "llama-cpp",
             Some("k"),
             Some("http://localhost:8080"),
+            None,
+            None,
+            None,
+        )
+        .expect("the guarded server builds");
+        let _ = built.provider;
+    }
+
+    #[test]
+    fn strata_needs_a_url_and_takes_an_optional_key() {
+        assert_eq!(
+            build("strata", None, None, None, None, None)
+                .err()
+                .expect("strata needs a url"),
+            BuildError::MissingStrataUrl
+        );
+        let built = build(
+            "strata",
+            None,
+            Some("http://127.0.0.1:8080"),
+            None,
+            None,
+            None,
+        )
+        .expect("the url builds");
+        let _ = built.provider;
+        let built = build(
+            "strata",
+            Some("k"),
+            Some("http://127.0.0.1:8080"),
             None,
             None,
             None,

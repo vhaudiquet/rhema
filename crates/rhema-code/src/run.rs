@@ -382,6 +382,10 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                     url: effective.llama_cpp_url(),
                     api_key: effective.api_key("llama-cpp", Some(&*secrets)),
                 }),
+                ProviderChoice::Strata => Some(Backend::Strata {
+                    url: effective.strata_url(),
+                    api_key: effective.api_key("strata", Some(&*secrets)),
+                }),
                 ProviderChoice::OpenRouter => {
                     effective
                         .api_key("openrouter", Some(&*secrets))

@@ -20,7 +20,7 @@ pub enum KeyLocation {
 /// none does. Adding a provider means adding a row here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderInfo {
-    /// The config spelling: `google`, `llama-cpp`, `openrouter`,
+    /// The config spelling: `google`, `llama-cpp`, `strata`, `openrouter`,
     /// `anthropic`, `openai`, `deepseek`, `zai`, `opencode`, `copilot`,
     /// `chatgpt`, `mistral`, `mistral-vibe`, `subq`.
     pub name: &'static str,
@@ -28,8 +28,8 @@ pub struct ProviderInfo {
     /// priority order.
     pub env_keys: &'static [&'static str],
     /// Whether the provider has a login flow: a credential the user
-    /// enters or a device grant answers for. `false` for llama.cpp,
-    /// a server is an address to point at, not a subscription.
+    /// enters or a device grant answers for. `false` for llama.cpp and
+    /// Strata: a server is an address to point at, not a subscription.
     pub login: bool,
     /// The fix a frontend without a login screen names when no
     /// credential resolves for this provider.
@@ -59,6 +59,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         login: false,
         missing_key_help: "missing API key: set LLAMA_CPP_API_KEY",
         default_model: "local",
+    },
+    ProviderInfo {
+        name: "strata",
+        env_keys: &["STRATA_API_KEY"],
+        login: false,
+        missing_key_help: "missing API key: set STRATA_API_KEY",
+        default_model: "strata",
     },
     ProviderInfo {
         name: "openrouter",

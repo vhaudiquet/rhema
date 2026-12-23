@@ -140,9 +140,9 @@ impl Profile {
     /// The API key `provider` serves: the matching instance's key,
     /// environment tier included; env-only when the profile holds no
     /// instance of it. The provider name is the adapter spelling,
-    /// `google`, `llama-cpp`, `openrouter`, `anthropic`, `openai`,
-    /// `deepseek`, `zai`, `opencode`, `copilot`, `chatgpt`, `mistral`,
-    /// `mistral-vibe`, `subq`.
+    /// `google`, `llama-cpp`, `strata`, `openrouter`, `anthropic`,
+    /// `openai`, `deepseek`, `zai`, `opencode`, `copilot`, `chatgpt`,
+    /// `mistral`, `mistral-vibe`, `subq`.
     pub fn api_key(&self, provider: &str, secrets: Option<&dyn SecretStore>) -> Option<String> {
         match self.instance_for_provider(provider) {
             Some((_, instance)) => self.instance_api_key(instance, secrets),
@@ -163,6 +163,17 @@ impl Profile {
             self.llama_url(),
         )
         .unwrap_or_else(|| "http://localhost:8080".to_owned())
+    }
+
+    /// The Strata server URL to use: `STRATA_URL`, then the Strata
+    /// instance's URL, then `http://127.0.0.1:8080`.
+    pub fn strata_url(&self) -> String {
+        resolve_key(
+            |name| std::env::var(name).ok(),
+            &["STRATA_URL"],
+            self.strata_instance_url(),
+        )
+        .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned())
     }
 
     /// The OpenAI-compatible base URL of the profile's OpenAI instance:
@@ -188,8 +199,8 @@ impl Profile {
     }
 
     /// Whether this profile can build a backend: it names a provider and
-    /// carries the credential that provider needs (a llama.cpp server
-    /// works keyless; the rest need a key, env included).
+    /// carries the credential that provider needs (a llama.cpp or Strata
+    /// server works keyless; the rest need a key, env included).
     pub fn has_credentials(&self, secrets: Option<&dyn SecretStore>) -> bool {
         // The effective provider, `RHEMA_PROVIDER` included: the stored
         // spelling alone would call a profile unusable when an
@@ -199,7 +210,7 @@ impl Profile {
             return false;
         };
         match provider.as_str() {
-            "llama-cpp" => true,
+            "llama-cpp" | "strata" => true,
             "openrouter" => self.api_key("openrouter", secrets).is_some(),
             "anthropic" => self.api_key("anthropic", secrets).is_some(),
             "openai" => self.api_key("openai", secrets).is_some(),
@@ -535,9 +546,10 @@ impl Profile {
     }
 
     /// The base URL an instance serves: `LLAMA_CPP_URL` over the stored
-    /// URL for llama.cpp; the stored base for OpenAI-compatible, Z.ai,
-    /// and OpenCode instances (the caller defaults each kind, so its own
-    /// default stays in one place); `None` for key-only providers.
+    /// URL for llama.cpp and `STRATA_URL` over the stored URL for Strata;
+    /// the stored base for OpenAI-compatible, Z.ai, and OpenCode
+    /// instances (the caller defaults each kind, so its own default
+    /// stays in one place); `None` for key-only providers.
     pub fn instance_url(&self, instance: &ProviderInstance) -> Option<String> {
         match instance.provider.as_str() {
             "llama-cpp" => Some(
@@ -547,6 +559,14 @@ impl Profile {
                     instance.base_url.clone(),
                 )
                 .unwrap_or_else(|| "http://localhost:8080".to_owned()),
+            ),
+            "strata" => Some(
+                resolve_key(
+                    |name| std::env::var(name).ok(),
+                    &["STRATA_URL"],
+                    instance.base_url.clone(),
+                )
+                .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned()),
             ),
             "openai" | "zai" | "opencode" => instance
                 .base_url
@@ -565,6 +585,11 @@ impl Profile {
     /// The llama instance's URL, without the default fallback.
     fn llama_url(&self) -> Option<String> {
         self.instance_url_for("llama-cpp")
+    }
+
+    /// The Strata instance's URL, without the default fallback.
+    fn strata_instance_url(&self) -> Option<String> {
+        self.instance_url_for("strata")
     }
 
     /// The sandbox kind this profile runs `bash` on: `RHEMA_SANDBOX`,

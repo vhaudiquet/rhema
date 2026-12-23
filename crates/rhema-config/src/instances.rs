@@ -97,9 +97,9 @@ impl UpstreamRouting {
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct ProviderInstance {
     /// Which adapter serves this instance: `google`, `llama-cpp`,
-    /// `openrouter`, `anthropic`, `openai`, `deepseek`, `zai`,
-    /// `opencode`, `copilot`, `chatgpt`, `mistral`, `mistral-vibe`, or
-    /// `subq`.
+    /// `strata`, `openrouter`, `anthropic`, `openai`, `deepseek`,
+    /// `zai`, `opencode`, `copilot`, `chatgpt`, `mistral`,
+    /// `mistral-vibe`, or `subq`.
     pub provider: String,
     /// The API key (the bearer key for a llama.cpp server), when the
     /// instance needs one and the secret store does not hold it.

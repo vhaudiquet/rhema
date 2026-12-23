@@ -108,8 +108,16 @@ impl App {
         let backend = match pending.provider {
             crate::screens::LoginProvider::LlamaCpp => Backend::LlamaCpp {
                 // The URL prompt was captured earlier; the current line
-                // is the bearer key, optional on an open server.
-                url: base_url.unwrap_or_default(),
+                // is the bearer key, optional on an open server. A blank
+                // URL keeps the local default (or `LLAMA_CPP_URL`).
+                url: base_url.unwrap_or_else(|| self.effective().llama_cpp_url()),
+                api_key: (!input.is_empty()).then_some(input),
+            },
+            crate::screens::LoginProvider::Strata => Backend::Strata {
+                // The URL prompt was captured earlier; the current line
+                // is the bearer key, optional on an open server. A blank
+                // URL keeps the local default (or `STRATA_URL`).
+                url: base_url.unwrap_or_else(|| self.effective().strata_url()),
                 api_key: (!input.is_empty()).then_some(input),
             },
             crate::screens::LoginProvider::OpenAi
@@ -294,7 +302,9 @@ impl App {
     ) -> Result<bool, String> {
         let provider = backend.config_name();
         let (api_key, base_url, api, upstream) = match backend {
-            Backend::LlamaCpp { url, api_key } => (api_key.clone(), Some(url.clone()), None, None),
+            Backend::LlamaCpp { url, api_key } | Backend::Strata { url, api_key } => {
+                (api_key.clone(), Some(url.clone()), None, None)
+            }
             Backend::OpenAi {
                 api_key,
                 base_url,

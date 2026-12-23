@@ -82,11 +82,11 @@ pub struct AcpOptions {
     pub profile: Option<String>,
     /// Model backend override (a provider name like `google`,
     /// `anthropic`, `openai`, `deepseek`, `zai`, `openrouter`,
-    /// `llama-cpp`).
+    /// `llama-cpp`, `strata`).
     pub provider: Option<String>,
     /// Model name override.
     pub model: Option<String>,
-    /// llama.cpp server base URL override.
+    /// Local server base URL override (llama.cpp or Strata).
     pub llama_url: Option<String>,
     /// Cap on steps per turn; `None` is the host agent's default.
     pub max_steps: Option<NonZeroU32>,
