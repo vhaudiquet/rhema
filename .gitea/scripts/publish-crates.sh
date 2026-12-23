@@ -26,7 +26,7 @@ CRATES=(
   rhema-core
   rhema-skills
   rhema-config
-  rhema-title
+  rhema-title-glue
   rhema-session-store
   rhema-session-store-file
   rhema-session-store-sqlite
@@ -55,6 +55,7 @@ CRATES=(
   rhema-provider-anthropic
   rhema-provider-chatgpt
   rhema-provider-openai-compatible
+  rhema-provider-strata
   rhema-provider-subq
   rhema-provider-opencode
   rhema-provider-copilot
