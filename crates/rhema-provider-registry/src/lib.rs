@@ -27,6 +27,7 @@ use rhema_provider::ModelListing;
 use rhema_provider_anthropic::AnthropicProvider;
 use rhema_provider_chatgpt::{ChatGptCredentialStore, ChatGptProvider};
 use rhema_provider_copilot::CopilotProvider;
+use rhema_provider_fireworks::FireworksProvider;
 use rhema_provider_google::GoogleProvider;
 use rhema_provider_llama_cpp::LlamaCppProvider;
 use rhema_provider_mistral::MistralProvider;
@@ -99,13 +100,16 @@ where
 /// openrouter's flip lives in its adapter, the other two here), the
 /// mistral kinds always too (Mistral's reference publishes the route
 /// beside chat completions, and a stored base URL still names a
-/// dedicated Mistral deployment, not an alien server), and openai
+/// dedicated Mistral deployment, not an alien server), fireworks too
+/// (Fireworks publishes both routes and recommends the Responses API
+/// for tool-using clients, with `store: false` keeping turns
+/// stateless), and openai
 /// when speaking to OpenAI itself, a stored route override
 /// points at an arbitrary OpenAI-compatible server, and that one gets
 /// the conservative chat completions dialect, the one every such
 /// server answers. An explicit `api` (`"chat"` or `"responses"`,
 /// straight from the stored instance) overrides the route rule for the
-/// kinds that honor it, `openai` and the mistral pair, because a
+/// kinds that honor it, `openai`, the mistral pair, and fireworks, because a
 /// user who knows their endpoint speaks Responses should not be told
 /// otherwise; any other
 /// spelling falls back to the rule. llama.cpp and Strata stay on chat
@@ -200,6 +204,13 @@ pub fn build(
                 provider = provider.with_base_url(base_url);
             }
             assembled(provider)
+        }
+        "fireworks" => {
+            let mut provider = FireworksProvider::new(keyed()?);
+            if let Some(base_url) = non_blank(base_url) {
+                provider = provider.with_base_url(base_url);
+            }
+            assembled(provider.with_api(fireworks_api(api)))
         }
         "mistral" | "mistral-vibe" => {
             // One wire for the API key and the Vibe subscription; the
@@ -325,6 +336,19 @@ fn mistral_api(api: Option<&str>) -> Api {
     }
 }
 
+/// Which dialect the fireworks kind speaks. An explicit stored choice
+/// (`"chat"` / `"responses"`) wins; otherwise the Responses API, home
+/// route and stored base override alike, since Fireworks publishes
+/// `POST {base}/responses` and `store: false` keeps every turn
+/// stateless. The stored `api` field pins the chat-completions route
+/// when a deployment or proxy answers only that shape.
+fn fireworks_api(api: Option<&str>) -> Api {
+    match api.map(str::trim) {
+        Some("chat") => Api::Chat,
+        _ => Api::Responses,
+    }
+}
+
 /// Which dialect the `openai` kind speaks. An explicit stored choice
 /// (`"chat"` / `"responses"`) wins; otherwise the Responses API at
 /// OpenAI itself, the home route serves `POST /v1/responses`, and
@@ -381,6 +405,15 @@ mod tests {
     }
 
     #[test]
+    fn the_fireworks_kind_defaults_to_the_responses_route() {
+        for api in [None, Some(""), Some("graphql"), Some("responses")] {
+            assert_eq!(fireworks_api(api), Api::Responses, "{api:?}");
+        }
+        assert_eq!(fireworks_api(Some("chat")), Api::Chat);
+        assert_eq!(fireworks_api(Some("  chat  ")), Api::Chat);
+    }
+
+    #[test]
     fn an_explicit_api_choice_beats_the_route_rule() {
         // A custom endpoint the user knows serves Responses.
         assert_eq!(
@@ -412,6 +445,7 @@ mod tests {
             "subq",
             "mistral",
             "mistral-vibe",
+            "fireworks",
         ] {
             let built = build(kind, Some("k"), None, None, None, None).expect("the kind builds");
             // One instance behind both seams: dropping either half

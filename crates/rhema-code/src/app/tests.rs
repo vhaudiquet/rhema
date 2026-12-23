@@ -1343,6 +1343,34 @@ fn openai_login_persists_the_key_with_the_default_base() {
 }
 
 #[test]
+fn fireworks_login_persists_the_key_without_a_base_url() {
+    let mut h = harness(None, None, Session::default());
+    let name = descend_to_credential(&mut h, LoginProvider::Fireworks);
+    assert_eq!(name, "Fireworks");
+    match &h.app.screen {
+        Screen::Settings(s) => {
+            let login = s.dialog.as_ref().unwrap();
+            assert_eq!(login.input_label(), "API key: ");
+        }
+        _ => panic!("expected the login screen"),
+    }
+    for c in "fw-key-01".chars() {
+        h.app.on_key(key(KeyCode::Char(c)));
+    }
+    let effects = h.app.on_key(key(KeyCode::Enter));
+    assert_eq!(effects, vec![]);
+    assert!(matches!(h.app.screen, Screen::Chat));
+    let stored = h.store.load().unwrap();
+    let effective = stored.effective(None);
+    let instance = &effective.instances["Fireworks"];
+    assert_eq!(instance.provider, "fireworks");
+    assert_eq!(instance.api_key.as_deref(), Some("fw-key-01"));
+    assert!(instance.base_url.is_none());
+    assert!(instance.api.is_none());
+    assert!(effective.model.is_none());
+}
+
+#[test]
 fn zai_login_persists_the_key_with_the_default_route() {
     let mut h = harness(None, None, Session::default());
     // GLM Coding Plan's row, the suggested name, and the key. The
@@ -1439,6 +1467,38 @@ fn a_cross_provider_backend_keeps_the_stored_route() {
                     && base_url.as_deref() == Some("http://localhost:8000/v1")
         ),
         "a subagent's cross-provider backend keeps the instance route"
+    );
+}
+
+#[test]
+fn a_fireworks_instance_keeps_its_stored_route_and_api() {
+    let mut profile = keyed_profile("anthropic", "k-a");
+    profile.upsert_instance(
+        "fireworks-chat",
+        rhema_config::ProviderInstance {
+            provider: "fireworks".into(),
+            api_key: Some("fw-key".into()),
+            secret_ref: None,
+            base_url: Some("https://us.api.fireworks.ai/inference/v1".into()),
+            api: Some(rhema_config::ProviderApi::Chat),
+            upstream: None,
+        },
+    );
+
+    let backend = Backend::from_kind("fireworks", &profile, None)
+        .expect("the stored Fireworks instance provides a key");
+    assert_eq!(backend.config_name(), "fireworks");
+    assert!(
+        matches!(
+            backend,
+            Backend::Fireworks {
+                ref api_key,
+                ref base_url,
+                api: Some(rhema_config::ProviderApi::Chat),
+            } if api_key == "fw-key"
+                && base_url.as_deref() == Some("https://us.api.fireworks.ai/inference/v1")
+        ),
+        "the stored route and chat pin reach the backend"
     );
 }
 
@@ -6634,8 +6694,7 @@ fn the_appearance_reset_row_restores_every_default_in_one_save() {
         panic!("expected the settings screen");
     };
     assert!(
-        settings.theme_dark
-            && settings.scrollbar,
+        settings.theme_dark && settings.scrollbar,
         "the page follows"
     );
 }

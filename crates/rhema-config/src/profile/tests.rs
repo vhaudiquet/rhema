@@ -122,6 +122,7 @@ fn anthropic_and_openai_profiles_need_their_own_key_to_serve() {
     assert!(keyed("mistral").has_credentials(None));
     assert!(keyed("mistral-vibe").has_credentials(None));
     assert!(keyed("subq").has_credentials(None));
+    assert!(keyed("fireworks").has_credentials(None));
     // ...and each provider needs exactly its own key.
     assert!(
         keyed("anthropic")
@@ -148,6 +149,7 @@ fn anthropic_and_openai_profiles_need_their_own_key_to_serve() {
     assert!(!bare("mistral").has_credentials(None));
     assert!(!bare("mistral-vibe").has_credentials(None));
     assert!(!bare("subq").has_credentials(None));
+    assert!(!bare("fireworks").has_credentials(None));
     assert!(
         !bare("mystery").has_credentials(None),
         "an unknown provider never reads as google"
@@ -458,6 +460,35 @@ fn an_opencode_instance_honors_its_stored_route() {
         profile.instance_url_for("opencode").as_deref(),
         Some("https://opencode.ai/inference/go/openai/v1"),
         "the Go route must survive every rebuild from the profile"
+    );
+}
+
+#[test]
+fn a_fireworks_instance_honors_its_stored_route() {
+    let mut profile = Profile {
+        provider: Some("fireworks".into()),
+        instance: Some("Fireworks US".into()),
+        ..Profile::default()
+    };
+    profile.upsert_instance(
+        "Fireworks US",
+        ProviderInstance {
+            provider: "fireworks".into(),
+            api_key: Some("fw-key".into()),
+            secret_ref: None,
+            base_url: Some("https://us.api.fireworks.ai/inference/v1".into()),
+            api: Some(crate::ProviderApi::Chat),
+            upstream: None,
+        },
+    );
+    assert_eq!(
+        profile.api_key("fireworks", None).as_deref(),
+        Some("fw-key")
+    );
+    assert_eq!(
+        profile.instance_url_for("fireworks").as_deref(),
+        Some("https://us.api.fireworks.ai/inference/v1"),
+        "the stored regional route must survive every rebuild from the profile"
     );
 }
 

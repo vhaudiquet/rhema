@@ -14,6 +14,7 @@ rhema-provider = { path = "../rhema-provider", version = "0.6.5" }
 rhema-provider-anthropic = { path = "../rhema-provider-anthropic", version = "0.6.5" }
 rhema-provider-chatgpt = { path = "../rhema-provider-chatgpt", version = "0.6.5" }
 rhema-provider-copilot = { path = "../rhema-provider-copilot", version = "0.6.5" }
+rhema-provider-fireworks = { path = "../rhema-provider-fireworks", version = "0.6.5" }
 rhema-provider-google = { path = "../rhema-provider-google", version = "0.6.5" }
 rhema-provider-llama-cpp = { path = "../rhema-provider-llama-cpp", version = "0.6.5" }
 rhema-provider-mistral = { path = "../rhema-provider-mistral", version = "0.6.5" }

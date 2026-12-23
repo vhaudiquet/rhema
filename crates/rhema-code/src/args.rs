@@ -54,6 +54,9 @@ pub enum ProviderChoice {
     /// A Mistral Vibe subscription, by a stored API key.
     #[value(name = "mistral-vibe")]
     MistralVibe,
+    /// Fireworks.ai, by API key (serverless or dedicated models).
+    #[value(name = "fireworks")]
+    Fireworks,
     /// SubQ Savant, by API key (API credits or a subscription plan).
     #[value(name = "subq")]
     SubQ,
@@ -78,6 +81,7 @@ impl ProviderChoice {
             Some("chatgpt") => Some(Self::ChatGpt),
             Some("mistral") => Some(Self::Mistral),
             Some("mistral-vibe") => Some(Self::MistralVibe),
+            Some("fireworks") => Some(Self::Fireworks),
             Some("subq") => Some(Self::SubQ),
             _ => None,
         }
@@ -100,6 +104,7 @@ impl ProviderChoice {
             Self::ChatGpt => "chatgpt",
             Self::Mistral => "mistral",
             Self::MistralVibe => "mistral-vibe",
+            Self::Fireworks => "fireworks",
             Self::SubQ => "subq",
         }
     }
@@ -550,6 +555,11 @@ mod tests {
             Some(ProviderChoice::MistralVibe)
         );
         assert_eq!(ProviderChoice::MistralVibe.stored_name(), "mistral-vibe");
+        assert_eq!(
+            ProviderChoice::from_stored(Some("fireworks")),
+            Some(ProviderChoice::Fireworks)
+        );
+        assert_eq!(ProviderChoice::Fireworks.stored_name(), "fireworks");
         assert_eq!(ProviderChoice::Zai.stored_name(), "zai");
     }
 

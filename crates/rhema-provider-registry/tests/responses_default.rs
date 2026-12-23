@@ -93,6 +93,39 @@ async fn deepseek_defaults_to_the_responses_route() {
 }
 
 #[tokio::test]
+async fn fireworks_defaults_to_the_responses_route() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(sse(&responses_sse()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let built = build(
+        "fireworks",
+        Some("key"),
+        None,
+        Some(&server.uri()),
+        None,
+        None,
+    )
+    .expect("builds");
+    let mut req = request();
+    req.params.session_id = Some("20261223210000-00".into());
+    let mut sink = Collector::new();
+    let out = built
+        .provider
+        .complete(req, &mut sink)
+        .await
+        .expect("the Responses route answered");
+    assert_eq!(out.message.content, vec![Content::Text("ok".into())]);
+    let received = server.received_requests().await.expect("requests");
+    let body: serde_json::Value = serde_json::from_slice(&received[0].body).unwrap();
+    assert_eq!(body["store"], serde_json::json!(false), "{body}");
+    assert_eq!(body["prompt_cache_key"], "20261223210000-00", "{body}");
+}
+
+#[tokio::test]
 async fn opencode_defaults_to_the_responses_route() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -235,6 +268,37 @@ async fn an_explicit_chat_choice_pins_a_mistral_instance_back() {
         .await;
     let built = build(
         "mistral-vibe",
+        Some("key"),
+        None,
+        Some(&server.uri()),
+        Some("chat"),
+        None,
+    )
+    .expect("builds");
+    let mut sink = Collector::new();
+    let out = built
+        .provider
+        .complete(request(), &mut sink)
+        .await
+        .expect("the chat completions route answered");
+    assert_eq!(
+        out.message.content,
+        vec![Content::Text("ok".into())],
+        "the stored choice beats the Responses default"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_chat_choice_pins_a_fireworks_instance_back() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(sse(&chat_sse()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let built = build(
+        "fireworks",
         Some("key"),
         None,
         Some(&server.uri()),

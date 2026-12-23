@@ -22,7 +22,7 @@ pub enum KeyLocation {
 pub struct ProviderInfo {
     /// The config spelling: `google`, `llama-cpp`, `strata`, `openrouter`,
     /// `anthropic`, `openai`, `deepseek`, `zai`, `opencode`, `copilot`,
-    /// `chatgpt`, `mistral`, `mistral-vibe`, `subq`.
+    /// `chatgpt`, `mistral`, `mistral-vibe`, `subq`, `fireworks`.
     pub name: &'static str,
     /// The environment variables a credential resolves through, in
     /// priority order.
@@ -108,6 +108,13 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         login: false,
         missing_key_help: "missing credential: set MISTRAL_VIBE_API_KEY",
         default_model: "mistral-large-4-0",
+    },
+    ProviderInfo {
+        name: "fireworks",
+        env_keys: &["FIREWORKS_API_KEY"],
+        login: true,
+        missing_key_help: "missing API key: set FIREWORKS_API_KEY (or log in once interactively)",
+        default_model: "accounts/fireworks/models/glm-5p3-flash",
     },
     ProviderInfo {
         name: "deepseek",

@@ -209,6 +209,18 @@ pub enum Backend {
         /// The instance's base URL, when it stored one.
         base_url: Option<String>,
     },
+    /// Fireworks.ai, by API key: an instance may name a base URL (a
+    /// regional endpoint or a proxy) and a request shape; `None` speaks to
+    /// the public Fireworks API on the Responses route.
+    Fireworks {
+        /// The resolved key (`env` first, stored second).
+        api_key: String,
+        /// The instance's base URL, when it stored one.
+        base_url: Option<String>,
+        /// The instance's stored request shape, when it chose one;
+        /// `None` lets the Fireworks default (Responses) stand.
+        api: Option<rhema_config::ProviderApi>,
+    },
     /// SubQ Savant, by API key: an instance may name a base URL;
     /// `None` speaks to the public SubQ API. One key serves pay-as-you-go
     /// API credits and SubQ's subscription plans alike.
@@ -292,6 +304,12 @@ impl std::fmt::Debug for Backend {
                 .field("api_key", &REDACTED)
                 .field("base_url", base_url)
                 .finish(),
+            Self::Fireworks { base_url, api, .. } => f
+                .debug_struct("Fireworks")
+                .field("api_key", &REDACTED)
+                .field("base_url", base_url)
+                .field("api", api)
+                .finish(),
             Self::SubQ { base_url, .. } => f
                 .debug_struct("SubQ")
                 .field("api_key", &REDACTED)
@@ -343,6 +361,18 @@ impl PartialEq for Backend {
                     api: aa,
                 },
                 Self::OpenAi {
+                    api_key: bk,
+                    base_url: bb,
+                    api: ba,
+                },
+            )
+            | (
+                Self::Fireworks {
+                    api_key: ak,
+                    base_url: ab,
+                    api: aa,
+                },
+                Self::Fireworks {
                     api_key: bk,
                     base_url: bb,
                     api: ba,
@@ -540,6 +570,18 @@ impl Backend {
                 None,
                 None,
             ),
+            Backend::Fireworks {
+                api_key,
+                base_url,
+                api,
+            } => build(
+                "fireworks",
+                Some(api_key),
+                None,
+                base_url.as_deref(),
+                api.map(rhema_config::ProviderApi::as_str),
+                None,
+            ),
             Backend::SubQ { api_key, base_url } => {
                 build("subq", Some(api_key), None, base_url.as_deref(), None, None)
             }
@@ -563,6 +605,7 @@ impl Backend {
             Backend::ChatGpt { .. } => "chatgpt",
             Backend::Mistral { .. } => "mistral",
             Backend::MistralVibe { .. } => "mistral-vibe",
+            Backend::Fireworks { .. } => "fireworks",
             Backend::SubQ { .. } => "subq",
         }
     }
@@ -868,6 +911,15 @@ impl Backend {
                         base_url: profile.instance_url(instance),
                     })
             }
+            "fireworks" => {
+                profile
+                    .instance_api_key(instance, secrets)
+                    .map(|api_key| Backend::Fireworks {
+                        api_key,
+                        base_url: profile.instance_url(instance),
+                        api: instance.api,
+                    })
+            }
             "subq" => profile
                 .instance_api_key(instance, secrets)
                 .map(|api_key| Backend::SubQ {
@@ -957,6 +1009,15 @@ impl Backend {
                         base_url: None,
                     })
             }
+            "fireworks" => {
+                profile
+                    .api_key("fireworks", secrets)
+                    .map(|api_key| Backend::Fireworks {
+                        api_key,
+                        base_url: None,
+                        api: None,
+                    })
+            }
             "subq" => profile
                 .api_key("subq", secrets)
                 .map(|api_key| Backend::SubQ {
@@ -1044,6 +1105,7 @@ impl Backend {
             | Backend::Anthropic { .. }
             | Backend::OpenAi { .. }
             | Backend::ChatGpt { .. }
+            | Backend::Fireworks { .. }
             | Backend::SubQ { .. } => Ok(None),
         }
     }

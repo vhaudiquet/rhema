@@ -156,6 +156,14 @@ impl App {
                 api_key: input,
                 base_url,
             },
+            crate::screens::LoginProvider::Fireworks => Backend::Fireworks {
+                api_key: input,
+                base_url,
+                // A stored instance may pin the chat-completions route; a
+                // fresh login leaves it unset, so the Responses default
+                // stands.
+                api: pending.api,
+            },
             crate::screens::LoginProvider::SubQ
             | crate::screens::LoginProvider::SubQSubscription => Backend::SubQ {
                 api_key: input,
@@ -309,6 +317,11 @@ impl App {
                 api_key,
                 base_url,
                 api,
+            }
+            | Backend::Fireworks {
+                api_key,
+                base_url,
+                api,
             } => (Some(api_key.clone()), base_url.clone(), *api, None),
             Backend::OpenRouter { api_key, upstream } => {
                 (Some(api_key.clone()), None, None, upstream.clone())
@@ -367,7 +380,10 @@ impl App {
                     api_key: None,
                     secret_ref: None,
                     base_url,
-                    api: api.filter(|_| provider == "openai"),
+                    // OpenAI and Fireworks instances may pin the
+                    // chat-completions route; every other provider has
+                    // one request shape.
+                    api: api.filter(|_| provider == "openai" || provider == "fireworks"),
                     upstream,
                 },
             );

@@ -63,6 +63,7 @@ CRATES=(
   rhema-provider-llama-cpp
   rhema-provider-mistral
   rhema-provider-openrouter
+  rhema-provider-fireworks
   rhema-provider-registry
   rhema-websearch
   rhema-websearch-opencode

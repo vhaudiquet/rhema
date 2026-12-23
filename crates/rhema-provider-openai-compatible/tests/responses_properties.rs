@@ -345,6 +345,7 @@ fn events(script: &Script) -> Vec<WireStreamEvent> {
                         input_tokens_details: usage.cached.map(|cached| WireInputTokensDetails {
                             cached_tokens: Some(cached),
                         }),
+                        ..WireResponsesUsage::default()
                     });
                 }
                 WireStreamEvent {

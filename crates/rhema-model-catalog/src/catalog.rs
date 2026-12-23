@@ -173,6 +173,8 @@ const POLICIES: &[(&str, &str, Option<&str>, bool)] = &[
     ("mistral-vibe", "mistral", None, true),
     // SubQ plans add credit to the same balance and draw at API rates.
     ("subq", "subq", None, true),
+    // Fireworks' public catalog prices its serverless models per token.
+    ("fireworks", "fireworks-ai", None, true),
 ];
 
 /// The row for a config spelling.
@@ -559,6 +561,13 @@ mod tests {
                 .facts("anthropic", "claude-sonnet-4.6-preview")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn fireworks_reads_the_fireworks_ai_block() {
+        // models.dev spells the provider `fireworks-ai`; the config
+        // spelling is `fireworks`.
+        assert_eq!(provider_key("fireworks"), Some("fireworks-ai"));
     }
 
     #[test]

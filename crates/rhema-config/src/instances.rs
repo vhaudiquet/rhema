@@ -16,11 +16,13 @@ fn redacted(value: &Option<String>) -> Option<&'static str> {
     value.as_ref().map(|_| "[…]")
 }
 /// Which request shape a provider instance speaks, when the choice is
-/// the user's to make. Today only the `openai` kind reads it, the one
-/// kind whose dialect its route alone cannot imply: OpenAI itself
-/// serves the Responses API, an arbitrary OpenAI-compatible server
-/// only promises chat completions, and the stored choice overrides the
-/// route rule.
+/// the user's to make. The `openai` and `fireworks` kinds read it: for
+/// OpenAI itself the route rule already picks the Responses API, an
+/// arbitrary OpenAI-compatible server only promises chat completions,
+/// and the stored choice overrides the rule; Fireworks publishes both
+/// routes and defaults to the Responses API, with `chat` pinning the
+/// chat-completions dialect when a deployment or proxy answers only
+/// that shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderApi {
@@ -99,7 +101,7 @@ pub struct ProviderInstance {
     /// Which adapter serves this instance: `google`, `llama-cpp`,
     /// `strata`, `openrouter`, `anthropic`, `openai`, `deepseek`,
     /// `zai`, `opencode`, `copilot`, `chatgpt`, `mistral`,
-    /// `mistral-vibe`, or `subq`.
+    /// `mistral-vibe`, `subq`, or `fireworks`.
     pub provider: String,
     /// The API key (the bearer key for a llama.cpp server), when the
     /// instance needs one and the secret store does not hold it.
@@ -113,14 +115,15 @@ pub struct ProviderInstance {
     /// key at rest.
     pub secret_ref: Option<String>,
     /// The server base URL: the llama.cpp address, an OpenAI-compatible
-    /// endpoint's base, or a Z.ai route override. Unset means the
+    /// endpoint's base, a Z.ai, Mistral, SubQ, or Fireworks route
+    /// override (a regional endpoint or proxy). Unset means the
     /// provider's own default.
     pub base_url: Option<String>,
     /// The request shape the instance speaks, when the user chose one:
     /// `chat` or `responses`. Unset lets the provider's route rule
     /// decide (OpenAI itself: responses; a custom endpoint: chat
-    /// completions; Mistral: responses, the pin a deployment
-    /// without the route sets back to chat completions).
+    /// completions; Mistral and Fireworks: responses, the pin a
+    /// deployment without the route sets back to chat completions).
     pub api: Option<ProviderApi>,
     /// The upstream routing the openrouter kind sends with every
     /// request: which of the aggregator's serving providers may answer,

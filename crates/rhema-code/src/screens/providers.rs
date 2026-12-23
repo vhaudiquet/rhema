@@ -32,6 +32,8 @@ pub enum LoginProvider {
     ChatGpt,
     /// Mistral's hosted API, by API key.
     Mistral,
+    /// Fireworks.ai, by API key.
+    Fireworks,
     /// SubQ Savant, by API key (pay-as-you-go API credits).
     SubQ,
     /// SubQ Savant through an Explorer or Adventurer plan, by the same
@@ -64,6 +66,7 @@ impl LoginProvider {
             | Self::DeepSeek
             | Self::OpenCode
             | Self::Mistral
+            | Self::Fireworks
             | Self::SubQ => ProviderCategory::Api,
             Self::LlamaCpp | Self::Strata => ProviderCategory::Local,
         }
@@ -86,6 +89,7 @@ impl LoginProvider {
             Self::Copilot => "GitHub Copilot",
             Self::ChatGpt => "ChatGPT",
             Self::Mistral => "Mistral API",
+            Self::Fireworks => "Fireworks",
             Self::SubQ => "SubQ API",
             Self::SubQSubscription => "SubQ Subscription",
         }
@@ -336,6 +340,11 @@ pub const PROVIDERS: &[ProviderEntry] = &[
     ProviderEntry {
         name: "Mistral API",
         kind: LoginProvider::Mistral,
+        category: ProviderCategory::Api,
+    },
+    ProviderEntry {
+        name: "Fireworks",
+        kind: LoginProvider::Fireworks,
         category: ProviderCategory::Api,
     },
     ProviderEntry {

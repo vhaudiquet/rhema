@@ -464,6 +464,21 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                             .instance_for_provider("mistral-vibe")
                             .and_then(|(_, instance)| effective.instance_url(instance)),
                     }),
+                ProviderChoice::Fireworks => {
+                    effective
+                        .api_key("fireworks", Some(&*secrets))
+                        .map(|api_key| {
+                            let instance = effective
+                                .instance_for_provider("fireworks")
+                                .map(|(_, instance)| instance);
+                            Backend::Fireworks {
+                                api_key,
+                                base_url: instance
+                                    .and_then(|instance| effective.instance_url(instance)),
+                                api: instance.and_then(|instance| instance.api),
+                            }
+                        })
+                }
                 ProviderChoice::SubQ => {
                     effective
                         .api_key("subq", Some(&*secrets))

@@ -11,6 +11,10 @@ fn default_model_answers_the_registry_and_reads_unknowns_as_google() {
     assert_eq!(default_model("mistral"), "mistral-large-4-0");
     assert_eq!(default_model("mistral-vibe"), "mistral-large-4-0");
     assert_eq!(default_model("subq"), "subq-savant-latest");
+    assert_eq!(
+        default_model("fireworks"),
+        "accounts/fireworks/models/glm-5p3-flash"
+    );
     // An unknown spelling is the unset-provider case: google's
     // default, the same fallback every caller used to hand-roll.
     assert_eq!(default_model("cohere"), "gemini-3.8-flash");

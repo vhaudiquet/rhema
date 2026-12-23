@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 pub struct Profile {
     /// Which provider serves turns: `google`, `llama-cpp`, `openrouter`,
     /// `anthropic`, `openai`, `deepseek`, `zai`, `opencode`,
-    /// `copilot`, `chatgpt`, `mistral`, `mistral-vibe`, or `subq`.
+    /// `copilot`, `chatgpt`, `mistral`, `mistral-vibe`, `subq`, or
+    /// `fireworks`.
     pub provider: Option<String>,
     /// The name of the active instance in [`Profile::instances`], the
     /// one whose backend serves turns. Must name an instance of
@@ -142,7 +143,7 @@ impl Profile {
     /// instance of it. The provider name is the adapter spelling,
     /// `google`, `llama-cpp`, `strata`, `openrouter`, `anthropic`,
     /// `openai`, `deepseek`, `zai`, `opencode`, `copilot`, `chatgpt`,
-    /// `mistral`, `mistral-vibe`, `subq`.
+    /// `mistral`, `mistral-vibe`, `subq`, `fireworks`.
     pub fn api_key(&self, provider: &str, secrets: Option<&dyn SecretStore>) -> Option<String> {
         match self.instance_for_provider(provider) {
             Some((_, instance)) => self.instance_api_key(instance, secrets),
@@ -222,6 +223,7 @@ impl Profile {
             "mistral" => self.api_key("mistral", secrets).is_some(),
             "mistral-vibe" => self.api_key("mistral-vibe", secrets).is_some(),
             "subq" => self.api_key("subq", secrets).is_some(),
+            "fireworks" => self.api_key("fireworks", secrets).is_some(),
             "google" => self.api_key("google", secrets).is_some(),
             // An unknown spelling never reads as google.
             _ => false,
@@ -547,9 +549,10 @@ impl Profile {
 
     /// The base URL an instance serves: `LLAMA_CPP_URL` over the stored
     /// URL for llama.cpp and `STRATA_URL` over the stored URL for Strata;
-    /// the stored base for OpenAI-compatible, Z.ai, and OpenCode
-    /// instances (the caller defaults each kind, so its own default
-    /// stays in one place); `None` for key-only providers.
+    /// the stored base for OpenAI-compatible, Z.ai, OpenCode, Mistral,
+    /// SubQ, and Fireworks instances (the caller defaults each kind, so
+    /// its own default stays in one place); `None` for key-only
+    /// providers.
     pub fn instance_url(&self, instance: &ProviderInstance) -> Option<String> {
         match instance.provider.as_str() {
             "llama-cpp" => Some(
@@ -568,10 +571,12 @@ impl Profile {
                 )
                 .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned()),
             ),
-            "openai" | "zai" | "opencode" => instance
-                .base_url
-                .clone()
-                .filter(|url| !url.trim().is_empty()),
+            "openai" | "zai" | "opencode" | "mistral" | "mistral-vibe" | "subq" | "fireworks" => {
+                instance
+                    .base_url
+                    .clone()
+                    .filter(|url| !url.trim().is_empty())
+            }
             _ => None,
         }
     }

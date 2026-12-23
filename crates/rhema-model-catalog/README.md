@@ -88,6 +88,7 @@ through untouched.
 | `mistral` | `mistral` | per token |
 | `mistral-vibe` | `mistral` | per token |
 | `subq` | `subq` | per token |
+| `fireworks` | `fireworks-ai` | per token |
 
 Local servers (`llama-cpp`, `strata`) have no row: whatever the server holds is not in a public catalog, so their cards keep the adapter's own context, limits, and vision facts, and stay unpriced.
 

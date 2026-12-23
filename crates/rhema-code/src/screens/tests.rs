@@ -1064,6 +1064,7 @@ fn the_dialog_groups_providers_under_their_categories() {
             LoginProvider::OpenRouter,
             LoginProvider::DeepSeek,
             LoginProvider::Mistral,
+            LoginProvider::Fireworks,
             LoginProvider::OpenCode,
             LoginProvider::SubQ
         ]
@@ -1089,6 +1090,7 @@ fn hosted_providers_go_straight_to_their_key() {
         LoginProvider::OpenAi,
         LoginProvider::Zai,
         LoginProvider::Mistral,
+        LoginProvider::Fireworks,
         LoginProvider::SubQ,
         LoginProvider::SubQSubscription,
     ] {

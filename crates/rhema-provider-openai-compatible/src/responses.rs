@@ -71,8 +71,8 @@ use rhema_core::request::{ModelRequest, ThinkingEffort};
 use rhema_core::tool::ToolCall;
 
 use crate::wire::{
-    Dialect, OPENAI_COMPATIBLE, WireCopilotUsage, arguments_text, joined_texts, parse_args,
-    reasoning_effort_value,
+    Dialect, OPENAI_COMPATIBLE, WireCopilotUsage, WirePromptTokensDetails, arguments_text,
+    joined_texts, parse_args, reasoning_effort_value,
 };
 
 // --- Request wire types (serialize) ---
@@ -542,6 +542,13 @@ pub struct WireResponsesUsage {
     pub output_tokens: Option<u32>,
     /// The prompt's cache details.
     pub input_tokens_details: Option<WireInputTokensDetails>,
+    /// Prompt tokens under the chat-completions spelling some servers
+    /// (Fireworks) use in the Responses response object.
+    pub prompt_tokens: Option<u32>,
+    /// Completion tokens under the chat-completions spelling.
+    pub completion_tokens: Option<u32>,
+    /// The prompt's cache details under the chat-completions spelling.
+    pub prompt_tokens_details: Option<WirePromptTokensDetails>,
 }
 
 /// The prompt's cache details.
@@ -701,12 +708,21 @@ impl ResponsesAssembler {
                     if let Some(usage) = &response.usage {
                         self.usage = Usage {
                             cost_usd: self.usage.cost_usd,
-                            input_tokens: usage.input_tokens.unwrap_or(0),
-                            output_tokens: usage.output_tokens.unwrap_or(0),
+                            input_tokens: usage.input_tokens.or(usage.prompt_tokens).unwrap_or(0),
+                            output_tokens: usage
+                                .output_tokens
+                                .or(usage.completion_tokens)
+                                .unwrap_or(0),
                             cached_input_tokens: usage
                                 .input_tokens_details
                                 .as_ref()
                                 .and_then(|details| details.cached_tokens)
+                                .or_else(|| {
+                                    usage
+                                        .prompt_tokens_details
+                                        .as_ref()
+                                        .and_then(|details| details.cached_tokens)
+                                })
                                 .unwrap_or(0),
                         };
                         // The terminal event is the only usage carrier on
@@ -1397,6 +1413,26 @@ mod tests {
         assert_eq!(out.usage.input_tokens, 10);
         assert_eq!(out.usage.cached_input_tokens, 4);
         assert_eq!(out.stop_reason, StopReason::ToolUse);
+    }
+
+    #[test]
+    fn chat_spelled_usage_on_the_terminal_event_reads_too() {
+        // Fireworks' Responses response object spells token accounting
+        // with the chat-completions names; the assembler reads both.
+        let mut assembler = ResponsesAssembler::new();
+        let mut sink = Collector::new();
+        assembler
+            .push(
+                event(
+                    r#"{"type":"response.completed","response":{"status":"completed","usage":{"prompt_tokens":12,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}}}"#,
+                ),
+                &mut sink,
+            )
+            .expect("event is not an error");
+        let out = assembler.finish();
+        assert_eq!(out.usage.input_tokens, 12);
+        assert_eq!(out.usage.output_tokens, 5);
+        assert_eq!(out.usage.cached_input_tokens, 3);
     }
 
     #[test]

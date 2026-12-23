@@ -151,6 +151,12 @@ The add dialog offers **Mistral API** for a pay-as-you-go or plan API key from `
 
 A stored `mistral-vibe` instance still resolves its own key, and `MISTRAL_VIBE_API_KEY` still serves it, but the app no longer offers the Vibe sign-in.
 
+### Fireworks.ai
+
+The add dialog offers **Fireworks** for a Fireworks API key from `app.fireworks.ai/settings/users/api-keys`. `FIREWORKS_API_KEY` serves the row for scripted setups and outranks the stored key. Turns run on `api.fireworks.ai/inference/v1`: the Responses API (`POST /v1/responses`, with `store: false` so no conversation data is persisted server-side) by default, or the chat-completions dialect the instance's `api: chat` pins back in. A stored instance may name a base URL, such as `https://us.api.fireworks.ai/inference/v1` for a regional endpoint.
+
+The picker reads the serverless catalog (`GET /v1/accounts/fireworks/models?filter=supports_serverless=true`) and keeps chat/tool-capable models, with their context windows and image-input capability; published per-MTok prices come from the shared model-facts catalog. Reasoning streams as thinking (`reasoning_content` on chat completions, reasoning summaries on Responses) and replays on assistant tool-call turns. Named thinking levels ride as `reasoning_effort` (`low`, `medium`, `high`, `max`; `minimal` maps to `low`). Prompt caching is automatic and the conversation id rides as `prompt_cache_key` on both request shapes.
+
 ### Strata
 
 The Local/Custom group offers **Strata** beside **llama.cpp** for a local Strata server ([Niko1221/Strata](https://github.com/Niko1221/Strata/)). The add dialog asks for the server URL and then a bearer key, which may stay blank on an open server; blank URL keeps Strata's default `http://127.0.0.1:8080`. `STRATA_URL` and `STRATA_API_KEY` serve scripted setups and outrank the stored values.

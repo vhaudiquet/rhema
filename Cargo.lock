@@ -4801,6 +4801,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhema-provider-fireworks"
+version = "0.6.5"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "rhema-core",
+ "rhema-provider",
+ "rhema-provider-openai-compatible",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "rhema-provider-google"
 version = "0.6.5"
 dependencies = [
@@ -4910,6 +4925,7 @@ dependencies = [
  "rhema-provider-anthropic",
  "rhema-provider-chatgpt",
  "rhema-provider-copilot",
+ "rhema-provider-fireworks",
  "rhema-provider-google",
  "rhema-provider-llama-cpp",
  "rhema-provider-mistral",
