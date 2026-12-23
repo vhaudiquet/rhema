@@ -99,11 +99,3 @@ opt-level = 2
 #   app's ctrl+d on terminals that encode arrows this way.
 [patch.crates-io]
 crossterm = { path = "vendor/crossterm" }
-
-# rhema-title-generator is an external crate that depends on rhema-core
-# and rhema-config from the git repo. Patch those git dependencies back
-# to the local workspace crates to avoid a diamond dependency (two
-# instances of the same types).
-[patch."https://git.vhaudiquet.fr/vhaudiquet/rhema"]
-rhema-core = { path = "crates/rhema-core" }
-rhema-config = { path = "crates/rhema-config" }
