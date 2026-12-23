@@ -1144,18 +1144,6 @@ async fn run_one_turn(
     let turn_submission = {
         let agent = restore.agent.as_mut().expect("the guard was just filled");
         agent.set_approval(approval);
-        // Generate the title before stamping driver state: stamp_driver_state
-        // writes slot_facts (including slot.title) into driver_state, and
-        // generate_and_store_title returns early if a title already exists.
-        rhema_title_glue::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
-        if let Some(title) = agent
-            .session()
-            .driver_state
-            .get("title")
-            .and_then(|v| v.as_str())
-        {
-            app.set_slot_title(&session_id.0, title);
-        }
         app.stamp_driver_state(&session_id.0, agent.session_mut());
         if app.base.is_some() {
             let app = Arc::clone(app);

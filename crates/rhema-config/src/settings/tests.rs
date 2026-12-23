@@ -201,7 +201,6 @@ fn config_round_trips_through_disk_as_yaml() {
         disabled_mcp_servers: BTreeSet::new(),
         ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
-        title_mode: TitleMode::default(),
     };
     Settings::save_to(&path, &config).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
@@ -326,7 +325,6 @@ fn profiles_are_isolated_from_each_other() {
         disabled_mcp_servers: BTreeSet::new(),
         ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
-        title_mode: TitleMode::default(),
     };
     let work = config.effective(Some("work"));
     assert_eq!(work.provider.as_deref(), Some("openrouter"));
@@ -409,7 +407,6 @@ fn migration_moves_literals_into_the_store_and_round_trips() {
         disabled_mcp_servers: BTreeSet::new(),
         ignored_disabled_subagents: serde_json::Value::Null,
         subagent_jobs: None,
-        title_mode: TitleMode::default(),
     };
     let store = VolatileSecretStore::new();
     assert_eq!(config.migrate_secrets(&store), 2);

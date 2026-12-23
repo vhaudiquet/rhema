@@ -943,18 +943,6 @@ async fn run_one_turn(
         // The hook belongs to this turn's editor connection: a fresh
         // round, a fresh approval bridge.
         agent.set_approval(approval);
-        // Generate the title before stamping driver state: stamp_driver_state
-        // writes slot_facts (including slot.title) into driver_state, and
-        // generate_and_store_title returns early if a title already exists.
-        rhema_title_glue::generate_and_store_title(agent.session_mut(), app.title_mode, &prompt);
-        if let Some(title) = agent
-            .session()
-            .driver_state
-            .get("title")
-            .and_then(|v| v.as_str())
-        {
-            app.set_slot_title(&session_id.0, title);
-        }
         // The listing facts ride every save this turn writes: stamped
         // before the first one, the record lists from its first byte
         // on disk.

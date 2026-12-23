@@ -1384,10 +1384,6 @@ pub(crate) fn settings_page(
         }
         SettingsSection::Appearance => {
             let mut row_hits = Vec::new();
-            let title_mode_label = match settings.title_mode {
-                rhema_config::TitleMode::None => "Off",
-                rhema_config::TitleMode::Local => "Local model",
-            };
             let toggles = [
                 ("Colors", settings.colors.label()),
                 (
@@ -1412,7 +1408,6 @@ pub(crate) fn settings_page(
                 ),
                 ("Cursor", settings.cursor.label()),
                 ("Scrollbar", if settings.scrollbar { "On" } else { "Off" }),
-                ("Session titles", title_mode_label),
             ];
             for (index, (label, value)) in toggles.iter().enumerate() {
                 // The rows split into what paints the screen and what
@@ -1421,8 +1416,6 @@ pub(crate) fn settings_page(
                     lines.push(Line::from(Span::raw("Theme").bold()));
                 } else if index == 3 {
                     lines.push(Line::from(Span::raw("Terminal").bold()));
-                } else if index == 6 {
-                    lines.push(Line::from(Span::raw("Sessions").bold()));
                 }
                 let selected = index == settings.row;
                 row_hits.push((lines.len(), SettingsHit::PageRow(index)));

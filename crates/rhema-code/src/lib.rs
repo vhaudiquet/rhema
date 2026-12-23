@@ -84,7 +84,6 @@ pub(crate) mod shared_kit;
 pub mod status;
 pub mod store;
 pub mod term_image;
-pub mod title;
 pub mod transcript;
 pub mod turn;
 pub mod ui;

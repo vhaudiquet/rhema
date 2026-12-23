@@ -184,8 +184,6 @@ pub enum SettingsAction {
     CycleCursor,
     /// Toggle the transcript's scrollbar.
     ToggleScrollbar,
-    /// Cycle the session title generation mode: none, local, remote.
-    CycleTitleMode,
     /// Put every Appearance choice back to its startup default.
     ResetAppearance,
     /// Enter on the Subagents page's default-model row: open the model
@@ -449,8 +447,6 @@ pub struct SettingsScreen {
     pub cursor: crate::cursor::CursorStyle,
     /// Appearance: whether the transcript draws its scrollbar.
     pub scrollbar: bool,
-    /// Appearance: how session titles are generated.
-    pub title_mode: rhema_config::TitleMode,
     // The Providers page, live.
     /// The profile this screen edits: the session's.
     pub profile: String,
@@ -602,7 +598,6 @@ impl SettingsScreen {
             background_native: true,
             cursor: crate::cursor::CursorStyle::Default,
             scrollbar: true,
-            title_mode: rhema_config::TitleMode::default(),
             profile: "personal".to_owned(),
             stored: rhema_config::Profile::default(),
             provider_usage: BTreeMap::new(),
@@ -1030,7 +1025,7 @@ impl SettingsScreen {
             SettingsSection::Providers => self.instance_rows().len(),
             SettingsSection::Profiles => self.profiles.len() + 1,
             SettingsSection::Sandbox => self.sandbox_rows().len(),
-            SettingsSection::Appearance => 8,
+            SettingsSection::Appearance => 7,
             SettingsSection::Skills => self.skills.len(),
             // The cap row leads, the default-model row follows.
             SettingsSection::Subagents => 2,
@@ -1081,7 +1076,6 @@ impl SettingsScreen {
                 3 => SettingsAction::ToggleIcons,
                 4 => SettingsAction::CycleCursor,
                 5 => SettingsAction::ToggleScrollbar,
-                6 => SettingsAction::CycleTitleMode,
                 _ => SettingsAction::ResetAppearance,
             },
             SettingsSection::Subagents if self.row == 1 => SettingsAction::OpenSubagentModelPicker,
@@ -1453,9 +1447,6 @@ impl SettingsScreen {
             }
             KeyCode::Char('r') if self.section == SettingsSection::Appearance => {
                 SettingsAction::ToggleScrollbar
-            }
-            KeyCode::Char('T') if self.section == SettingsSection::Appearance => {
-                SettingsAction::CycleTitleMode
             }
             _ => SettingsAction::None,
         }
