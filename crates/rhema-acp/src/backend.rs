@@ -19,34 +19,12 @@ use rhema_provider::ModelCard;
 use rhema_provider_chatgpt::ChatGptCredentialStore;
 use rhema_provider_registry::{Built, build};
 
-/// The provider kinds rhema serves, by their config names. Model choice
-/// values prefer the normalized instance name; these names remain the
-/// fallback for environment-only backends and older clients.
-pub const PROVIDERS: &[&str] = &[
-    "llama-cpp",
-    "strata",
-    "openrouter",
-    "anthropic",
-    "openai",
-    "deepseek",
-    "zai",
-    "opencode",
-    "copilot",
-    "chatgpt",
-    "mistral",
-    "mistral-vibe",
-    "subq",
-    "fireworks",
-    "google",
-];
-
-/// The [`PROVIDERS`] name a stored or flagged kind reads as; anything
-/// unknown is an error, not a default, see [`resolve`].
+/// The config spelling a stored or flagged kind reads as; anything
+/// unknown is an error, not a default, see [`resolve`]. The provider
+/// catalog owns the list, so a new adapter never needs an edit here.
 fn known_kind(kind: &str) -> Result<&'static str, String> {
-    PROVIDERS
-        .iter()
-        .find(|known| **known == kind)
-        .copied()
+    rhema_config::provider_info(kind)
+        .map(|info| info.name)
         .ok_or_else(|| format!("unknown provider kind \"{kind}\" in the stored config"))
 }
 
@@ -69,7 +47,7 @@ pub fn model_namespace(instance: Option<&str>, provider: &str) -> String {
 /// A backend that can serve turns: which provider instance it rides on,
 /// the provider implementation, and the model to run.
 pub struct Resolved {
-    /// The provider kind behind the agent, a [`PROVIDERS`] name, or
+    /// The provider kind behind the agent, a config catalog name, or
     /// `"mock"` under the mock feature.
     pub kind: &'static str,
     /// The normalized instance name, or the kind when no instance is stored.
@@ -124,20 +102,21 @@ fn catalog_targets(profile: &Profile) -> Vec<CatalogTarget> {
         }
     }
     let active = profile.provider_name();
-    for kind in PROVIDERS {
+    for info in rhema_config::PROVIDERS {
+        let kind = info.name;
         // A local server is an address to point at, not a login: with no
         // stored instance it is listed only when the profile runs it, or
         // both local kinds would probe the same default port and double
         // every model.
-        if matches!(*kind, "llama-cpp" | "strata")
-            && active.as_deref().is_none_or(|active| active != *kind)
+        if matches!(kind, "llama-cpp" | "strata")
+            && active.as_deref().is_none_or(|active| active != kind)
         {
             continue;
         }
         if profile.instance_for_provider(kind).is_none() {
             targets.push(CatalogTarget {
                 kind,
-                namespace: (*kind).to_owned(),
+                namespace: kind.to_owned(),
                 instance: None,
             });
         }

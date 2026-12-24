@@ -132,8 +132,8 @@ pub(crate) enum Route {
 /// turn in flight, the prompts waiting for it, and the `always`
 /// answers the session has collected.
 pub(crate) struct SessionSlot {
-    /// The provider kind the session rides on, a [`backend::PROVIDERS`]
-    /// name, or `"mock"` under the mock feature. A model switch may
+    /// The provider kind the session rides on, a config catalog name,
+    /// or `"mock"` under the mock feature. A model switch may
     /// change it; the provider moves with it.
     pub(crate) kind: &'static str,
     /// The normalized instance namespace the model picker advertises.
@@ -2892,19 +2892,20 @@ pub(crate) fn subagent_providers(
         }
     }
     let active = profile.provider_name();
-    for kind in backend::PROVIDERS {
+    for info in rhema_config::PROVIDERS {
+        let kind = info.name;
         // A local server is an address to point at, not a login: list it
         // only when the profile runs it, or llama.cpp and Strata would
         // both appear against the same default port.
-        if matches!(*kind, "llama-cpp" | "strata")
-            && active.as_deref().is_none_or(|active| active != *kind)
+        if matches!(kind, "llama-cpp" | "strata")
+            && active.as_deref().is_none_or(|active| active != kind)
         {
             continue;
         }
         let has_instance = profile
             .instance_entries()
             .iter()
-            .any(|(_, instance)| instance.provider == *kind);
+            .any(|(_, instance)| instance.provider == kind);
         if !has_instance
             && !namespaces.iter().any(|name| name == kind)
             && backend::provider_for(kind, profile, llama_url.as_deref(), secrets.as_ref())
@@ -2912,7 +2913,7 @@ pub(crate) fn subagent_providers(
                 .flatten()
                 .is_some()
         {
-            namespaces.push((*kind).to_owned());
+            namespaces.push(kind.to_owned());
         }
     }
     let learned = namespaces.clone();
@@ -2931,7 +2932,7 @@ pub(crate) fn subagent_providers(
                     secrets.as_ref(),
                 );
             }
-            if backend::PROVIDERS.contains(&namespace) {
+            if rhema_config::provider_info(namespace).is_some() {
                 return backend::provider_for(
                     namespace,
                     &owned,
