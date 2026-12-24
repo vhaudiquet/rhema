@@ -202,8 +202,8 @@ impl EncryptedFileSecretStore {
     }
 
     /// The bounded wait both lock flavors share: `locked` answers
-    /// whether the lock is now held, `would_block` whether the attempt
-    /// failed only because another writer holds it.
+    /// whether the lock is now held, and `false` means another writer
+    /// holds it.
     fn wait_for(
         path: &Path,
         mut locked: impl FnMut() -> Result<bool, SecretError>,
@@ -219,7 +219,13 @@ impl EncryptedFileSecretStore {
                     path.display()
                 )));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            // Yield, don't sleep: a writer looping over `set` releases
+            // and re-requests the lock within microseconds, and a
+            // sleeper misses that gap on every try — one writer then
+            // starves the other for its whole burst. Staying runnable
+            // lets this waiter take the release hand-off; the deadline
+            // still caps the wait at a quarter second.
+            std::thread::yield_now();
         }
     }
 
@@ -250,7 +256,7 @@ impl EncryptedFileSecretStore {
                 Err(err) => Err(backend("cannot lock the secret store", err)),
             }
         })?;
-        Ok(LockGuard { _file: file })
+        Ok(LockGuard { file: Some(file) })
     }
 
     #[cfg(not(unix))]
@@ -379,16 +385,26 @@ struct LockGuard {
     /// closes. Never removed, since unlinking a locked file lets a
     /// later writer lock a fresh inode while this one is still held.
     #[cfg(unix)]
-    _file: std::fs::File,
+    file: Option<std::fs::File>,
     /// Removed on drop on hosts without an advisory lock.
     #[cfg(not(unix))]
     path: PathBuf,
 }
 
-#[cfg(not(unix))]
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Free the lock before yielding (close the handle on unix,
+        // remove the file elsewhere): a writer looping over `set`
+        // re-requests immediately, so without a scheduling point
+        // between release and the next request a runnable waiter never
+        // gets the gap and starves.
+        #[cfg(unix)]
+        drop(self.file.take());
+        #[cfg(not(unix))]
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        std::thread::yield_now();
     }
 }
 
@@ -520,6 +536,29 @@ mod tests {
         }
     }
 
+    /// Sets `id` while another writer may hold the cross-process lock.
+    /// The wait for that lock is capped at a quarter second by design,
+    /// so a loaded host can answer with the busy error while the other
+    /// writer is still mid-write. Retry until the write lands; a lock
+    /// that never frees still fails the test at the deadlined panic.
+    fn set_under_contention(store: &EncryptedFileSecretStore, id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match store.set(id, "v") {
+                Ok(()) => return,
+                Err(SecretError::Backend(message))
+                    if message.starts_with("another rhema process is writing the secret store") =>
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the secret lock never freed: {message}"
+                    );
+                }
+                Err(err) => panic!("set failed: {err}"),
+            }
+        }
+    }
+
     #[test]
     fn concurrent_writers_keep_every_entry() {
         let dir = tempfile::tempdir().unwrap();
@@ -532,7 +571,7 @@ mod tests {
                     root.join("state/secrets.key"),
                 );
                 for n in 0..8 {
-                    store.set(&format!("w{writer}-{n}"), "v").unwrap();
+                    set_under_contention(&store, &format!("w{writer}-{n}"));
                 }
             }));
         }
