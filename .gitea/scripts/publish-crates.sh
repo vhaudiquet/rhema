@@ -26,7 +26,6 @@ CRATES=(
   rhema-core
   rhema-skills
   rhema-config
-  rhema-title-glue
   rhema-session-store
   rhema-session-store-file
   rhema-session-store-sqlite
