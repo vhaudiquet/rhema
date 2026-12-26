@@ -9,29 +9,29 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-rhema-core = { path = "../rhema-core", version = "0.6.5" }
-rhema-provider = { path = "../rhema-provider", version = "0.6.5" }
-rhema-provider-anthropic = { path = "../rhema-provider-anthropic", version = "0.6.5" }
-rhema-provider-chatgpt = { path = "../rhema-provider-chatgpt", version = "0.6.5" }
-rhema-provider-copilot = { path = "../rhema-provider-copilot", version = "0.6.5" }
-rhema-provider-fireworks = { path = "../rhema-provider-fireworks", version = "0.6.5" }
-rhema-provider-google = { path = "../rhema-provider-google", version = "0.6.5" }
-rhema-provider-llama-cpp = { path = "../rhema-provider-llama-cpp", version = "0.6.5" }
-rhema-provider-mistral = { path = "../rhema-provider-mistral", version = "0.6.5" }
-rhema-provider-openai-compatible = { path = "../rhema-provider-openai-compatible", version = "0.6.5" }
-rhema-provider-openrouter = { path = "../rhema-provider-openrouter", version = "0.6.5" }
-rhema-provider-opencode = { path = "../rhema-provider-opencode", version = "0.6.5" }
-rhema-provider-subq = { path = "../rhema-provider-subq", version = "0.6.5" }
-rhema-provider-strata = { path = "../rhema-provider-strata", version = "0.6.5" }
+rhema-core = { path = "../rhema-core", version = "0.6.6" }
+rhema-provider = { path = "../rhema-provider", version = "0.6.6" }
+rhema-provider-anthropic = { path = "../rhema-provider-anthropic", version = "0.6.6" }
+rhema-provider-chatgpt = { path = "../rhema-provider-chatgpt", version = "0.6.6" }
+rhema-provider-copilot = { path = "../rhema-provider-copilot", version = "0.6.6" }
+rhema-provider-fireworks = { path = "../rhema-provider-fireworks", version = "0.6.6" }
+rhema-provider-google = { path = "../rhema-provider-google", version = "0.6.6" }
+rhema-provider-llama-cpp = { path = "../rhema-provider-llama-cpp", version = "0.6.6" }
+rhema-provider-mistral = { path = "../rhema-provider-mistral", version = "0.6.6" }
+rhema-provider-openai-compatible = { path = "../rhema-provider-openai-compatible", version = "0.6.6" }
+rhema-provider-openrouter = { path = "../rhema-provider-openrouter", version = "0.6.6" }
+rhema-provider-opencode = { path = "../rhema-provider-opencode", version = "0.6.6" }
+rhema-provider-subq = { path = "../rhema-provider-subq", version = "0.6.6" }
+rhema-provider-strata = { path = "../rhema-provider-strata", version = "0.6.6" }
 # The facts decorator over every listing this crate assembles
-rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.6.5" }
+rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.6.6" }
 # The upstream routing the openrouter row forwards, already serialized
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 # The test-install hook points the catalog cache at the mock endpoint
-rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.6.5", features = ["testing"] }
+rhema-model-catalog = { path = "../rhema-model-catalog", version = "0.6.6", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 # In-process HTTP mock for offline route tests
 wiremock = "0.6"

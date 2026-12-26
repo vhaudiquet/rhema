@@ -9,11 +9,11 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-rhema-bash = { path = "../rhema-bash", version = "0.6.5", default-features = false }
-rhema-config = { path = "../rhema-config", version = "0.6.5" }
-rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.5" }
-rhema-websearch-registry = { path = "../rhema-websearch-registry", version = "0.6.5" }
-rhema-decision-registry = { path = "../rhema-decision-registry", version = "0.6.5" }
+rhema-bash = { path = "../rhema-bash", version = "0.6.6", default-features = false }
+rhema-config = { path = "../rhema-config", version = "0.6.6" }
+rhema-sandbox = { path = "../rhema-sandbox", version = "0.6.6" }
+rhema-websearch-registry = { path = "../rhema-websearch-registry", version = "0.6.6" }
+rhema-decision-registry = { path = "../rhema-decision-registry", version = "0.6.6" }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt"] }
 
