@@ -357,6 +357,32 @@ impl ShellExecutor for LocalShell {
     }
 }
 
+/// The `SHLVL` a captured command must be given, when its own is
+/// unusable. bash 5.3 treats a non-interactive shell as started by
+/// sshd when the incoming `SHLVL` is below 1 and `SSH_CLIENT` or
+/// `SSH2_CLIENT` is set: it reads `~/.bashrc` and returns before
+/// `$BASH_ENV`, dropping the session's init file (its `see`, `job`,
+/// and `search` functions). A chain launched over SSH can hand the
+/// agent `SHLVL=0` (bash's no-fork optimization decrements the level
+/// for the last command of a backgrounded subshell, and the remote
+/// launcher backgrounds the broker that way), and a daemon-launched
+/// agent has no `SHLVL` at all. Both must look like a nested shell,
+/// so repair a missing, non-numeric, or zero level to 1 and leave a
+/// usable level alone. `env` is layered over `inherited`; the last
+/// entry wins, as it does for the child.
+#[cfg(feature = "local-shell")]
+fn shlvl_guard(inherited: Option<&str>, env: &[(String, String)]) -> Option<&'static str> {
+    let effective = env
+        .iter()
+        .rev()
+        .find_map(|(key, value)| (key == "SHLVL").then_some(value.as_str()))
+        .or(inherited);
+    match effective.and_then(|value| value.parse::<u32>().ok()) {
+        Some(level) if level >= 1 => None,
+        _ => Some("1"),
+    }
+}
+
 /// Builds the `bash -c` command for one captured run: no terminal on
 /// stdin, [`NONINTERACTIVE_ENV`] under the frontend's own env, and
 /// `setsid` in front when the host has it, so a program that reaches for
@@ -404,6 +430,10 @@ fn captured_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let inherited = std::env::var("SHLVL").ok();
+    if let Some(level) = shlvl_guard(inherited.as_deref(), env) {
+        process.env("SHLVL", level);
+    }
     (process, group)
 }
 
@@ -742,6 +772,46 @@ mod tests {
         let executor = default_executor_with(&env);
         let executed = run_collected(executor.as_ref(), "printf '%s\\n' \"$GIT_EDITOR\"").await;
         assert_eq!(String::from_utf8_lossy(&executed.stdout), "true\n");
+    }
+
+    #[tokio::test]
+    async fn a_tool_shell_launched_over_ssh_still_reads_bash_env() {
+        // bash 5.3 treats a non-interactive shell as started by sshd
+        // when its SHLVL is below 1 and SSH_CLIENT is present: it reads
+        // ~/.bashrc and returns before $BASH_ENV. An agent launched over
+        // SSH can hand the tool shell SHLVL=0 (bash's no-fork
+        // optimization decrements the level for the last command of a
+        // backgrounded subshell, and the launcher backgrounds the
+        // broker), which would drop the session init file and its
+        // functions.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let init = dir.path().join("init.bash");
+        std::fs::write(&init, "rhema_tool_marker() { :; }\n").expect("init is written");
+        let mut env = BTreeMap::new();
+        env.insert("BASH_ENV".to_owned(), init.display().to_string());
+        env.insert("SHLVL".to_owned(), "0".to_owned());
+        env.insert("SSH_CLIENT".to_owned(), "10.0.0.1 1 22".to_owned());
+        let executor = default_executor_with(&env);
+        let executed = run_collected(executor.as_ref(), "type -t rhema_tool_marker").await;
+        assert_eq!(
+            String::from_utf8_lossy(&executed.stdout),
+            "function\n",
+            "stderr: {}",
+            String::from_utf8_lossy(&executed.stderr)
+        );
+    }
+
+    #[test]
+    fn the_shlvl_guard_repairs_only_broken_levels() {
+        let env = |value: &str| vec![("SHLVL".to_owned(), value.to_owned())];
+        assert_eq!(shlvl_guard(None, &[]), Some("1"));
+        assert_eq!(shlvl_guard(Some("0"), &[]), Some("1"));
+        assert_eq!(shlvl_guard(Some("-1"), &[]), Some("1"));
+        assert_eq!(shlvl_guard(Some("abc"), &[]), Some("1"));
+        assert_eq!(shlvl_guard(Some(" 2"), &[]), Some("1"));
+        assert_eq!(shlvl_guard(Some("2"), &[]), None);
+        assert_eq!(shlvl_guard(Some("2"), &env("0")), Some("1"));
+        assert_eq!(shlvl_guard(Some("0"), &env("3")), None);
     }
 
     #[cfg(unix)]
