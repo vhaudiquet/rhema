@@ -331,7 +331,7 @@ pub enum DialogStage {
     /// The request shape for a custom OpenAI-compatible endpoint:
     /// chat completions or the Responses API.
     ChooseApi,
-    /// The credential input, llama.cpp/Strata and a custom OpenAI-compatible
+    /// The credential input, llama.cpp/Strata/QEngine and a custom OpenAI-compatible
     /// endpoint ask a URL first, then a key.
     EnterCredential,
     /// An interactive flow (device code and friends) is running: its
@@ -365,7 +365,7 @@ pub const API_CHOICES: [(&str, rhema_config::ProviderApi); 2] = [
 
 /// The instance the add flow is collecting: the provider kind, the name
 /// it will land under, and the URL captured on the credential stage's
-/// first prompt (llama.cpp/Strata's server address, OpenAI-compatible base).
+/// first prompt (llama.cpp/Strata/QEngine's server address, OpenAI-compatible base).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingInstance {
     /// The provider kind being logged into.
@@ -373,7 +373,7 @@ pub struct PendingInstance {
     /// The name the instance will carry in the profile.
     pub name: String,
     /// The URL from the first credential prompt, when the provider asks
-    /// for one: llama.cpp/Strata's server address, a custom endpoint's base.
+    /// for one: llama.cpp/Strata/QEngine's server address, a custom endpoint's base.
     pub base_url: Option<String>,
     /// The request shape the custom endpoint speaks, once chosen on the
     /// choice stage. Only the custom-endpoint row reaches that stage.
@@ -401,7 +401,7 @@ pub struct AddInstanceDialog {
     /// The instance being added, from the provider pick through
     /// validation.
     pub pending: Option<PendingInstance>,
-    /// The credential stage's second prompt: llama.cpp/Strata and a custom
+    /// The credential stage's second prompt: llama.cpp/Strata/QEngine and a custom
     /// OpenAI-compatible endpoint ask a URL first, then a key, when
     /// set, the input line is that key.
     pub second_input: bool,
@@ -527,12 +527,22 @@ impl AddInstanceDialog {
             }
             DialogStage::EnterCredential => {
                 let what = match (self.pending.as_ref().map(|p| p.provider), self.second_input) {
-                    (Some(LoginProvider::LlamaCpp | LoginProvider::Strata), false) => {
-                        "enter the server URL"
-                    }
-                    (Some(LoginProvider::LlamaCpp | LoginProvider::Strata), true) => {
-                        "enter the bearer key (empty for none)"
-                    }
+                    (
+                        Some(
+                            LoginProvider::LlamaCpp
+                            | LoginProvider::Strata
+                            | LoginProvider::QEngine,
+                        ),
+                        false,
+                    ) => "enter the server URL",
+                    (
+                        Some(
+                            LoginProvider::LlamaCpp
+                            | LoginProvider::Strata
+                            | LoginProvider::QEngine,
+                        ),
+                        true,
+                    ) => "enter the bearer key (empty for none)",
                     (Some(LoginProvider::OpenAiCompatible), false) => {
                         "enter the base URL (required)"
                     }
@@ -557,9 +567,14 @@ impl AddInstanceDialog {
             DialogStage::NameInstance => "name: ",
             DialogStage::EnterCredential => {
                 match (self.pending.as_ref().map(|p| p.provider), self.second_input) {
-                    (Some(LoginProvider::LlamaCpp | LoginProvider::Strata), false) => {
-                        "server URL: "
-                    }
+                    (
+                        Some(
+                            LoginProvider::LlamaCpp
+                            | LoginProvider::Strata
+                            | LoginProvider::QEngine,
+                        ),
+                        false,
+                    ) => "server URL: ",
                     (Some(LoginProvider::OpenAiCompatible), false) => "base URL: ",
                     _ => "API key: ",
                 }
@@ -575,7 +590,7 @@ impl AddInstanceDialog {
         let secret = match self.stage {
             DialogStage::ChooseApi | DialogStage::NameInstance => false,
             DialogStage::EnterCredential => match self.pending.as_ref().map(|p| p.provider) {
-                Some(LoginProvider::LlamaCpp | LoginProvider::Strata)
+                Some(LoginProvider::LlamaCpp | LoginProvider::Strata | LoginProvider::QEngine)
                 | Some(LoginProvider::OpenAiCompatible) => self.second_input,
                 _ => true,
             },
@@ -866,7 +881,7 @@ impl AddInstanceDialog {
     }
 
     /// Enter on the final credential prompt: validate, unless a
-    /// validation is already in flight. A llama.cpp or Strata bearer key may be
+    /// validation is already in flight. A llama.cpp, Strata, or QEngine bearer key may be
     /// blank (an open server); every other key must be filled.
     fn submit(&mut self) -> DialogAction {
         if matches!(self.status, DialogStatus::Validating) {
@@ -876,7 +891,7 @@ impl AddInstanceDialog {
         let key_optional = self.second_input
             && matches!(
                 self.pending.as_ref().map(|p| p.provider),
-                Some(LoginProvider::LlamaCpp | LoginProvider::Strata)
+                Some(LoginProvider::LlamaCpp | LoginProvider::Strata | LoginProvider::QEngine)
             );
         if blank && !key_optional {
             return DialogAction::None;

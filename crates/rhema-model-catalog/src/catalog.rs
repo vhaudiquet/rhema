@@ -151,9 +151,9 @@ struct Policy {
 
 /// The provider table, one row per config spelling. ChatGPT keeps the
 /// facts and OpenAI's list price; Copilot drops the price because it
-/// reports its own cost. Local servers (llama.cpp and Strata) serve
-/// whatever they hold, which no public catalog lists, so they have no
-/// row.
+/// reports its own cost. Local servers (llama.cpp, Strata, and QEngine)
+/// serve whatever they hold, which no public catalog lists, so they
+/// have no row.
 const POLICIES: &[(&str, &str, Option<&str>, bool)] = &[
     ("google", "google", None, true),
     ("anthropic", "anthropic", None, true),

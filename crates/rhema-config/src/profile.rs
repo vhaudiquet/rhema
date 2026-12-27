@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct Profile {
-    /// Which provider serves turns: `google`, `llama-cpp`, `openrouter`,
-    /// `anthropic`, `openai`, `deepseek`, `zai`, `opencode`,
-    /// `copilot`, `chatgpt`, `mistral`, `mistral-vibe`, `subq`, or
-    /// `fireworks`.
+    /// Which provider serves turns: `google`, `llama-cpp`, `strata`,
+    /// `qengine`, `openrouter`, `anthropic`, `openai`, `deepseek`,
+    /// `zai`, `opencode`, `copilot`, `chatgpt`, `mistral`,
+    /// `mistral-vibe`, `subq`, or `fireworks`.
     pub provider: Option<String>,
     /// The name of the active instance in [`Profile::instances`], the
     /// one whose backend serves turns. Must name an instance of
@@ -177,6 +177,17 @@ impl Profile {
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned())
     }
 
+    /// The QEngine server URL to use: `QENGINE_URL`, then the QEngine
+    /// instance's URL, then `http://127.0.0.1:8080`.
+    pub fn qengine_url(&self) -> String {
+        resolve_key(
+            |name| std::env::var(name).ok(),
+            &["QENGINE_URL"],
+            self.qengine_instance_url(),
+        )
+        .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned())
+    }
+
     /// The OpenAI-compatible base URL of the profile's OpenAI instance:
     /// the stored base, or `https://api.openai.com/v1`. `None` when the
     /// profile holds no OpenAI instance.
@@ -200,8 +211,9 @@ impl Profile {
     }
 
     /// Whether this profile can build a backend: it names a provider and
-    /// carries the credential that provider needs (a llama.cpp or Strata
-    /// server works keyless; the rest need a key, env included).
+    /// carries the credential that provider needs (a llama.cpp, Strata,
+    /// or QEngine server works keyless; the rest need a key, env
+    /// included).
     pub fn has_credentials(&self, secrets: Option<&dyn SecretStore>) -> bool {
         // The effective provider, `RHEMA_PROVIDER` included: the stored
         // spelling alone would call a profile unusable when an
@@ -211,7 +223,7 @@ impl Profile {
             return false;
         };
         match provider.as_str() {
-            "llama-cpp" | "strata" => true,
+            "llama-cpp" | "strata" | "qengine" => true,
             "openrouter" => self.api_key("openrouter", secrets).is_some(),
             "anthropic" => self.api_key("anthropic", secrets).is_some(),
             "openai" => self.api_key("openai", secrets).is_some(),
@@ -548,11 +560,11 @@ impl Profile {
     }
 
     /// The base URL an instance serves: `LLAMA_CPP_URL` over the stored
-    /// URL for llama.cpp and `STRATA_URL` over the stored URL for Strata;
-    /// the stored base for OpenAI-compatible, Z.ai, OpenCode, Mistral,
-    /// SubQ, and Fireworks instances (the caller defaults each kind, so
-    /// its own default stays in one place); `None` for key-only
-    /// providers.
+    /// URL for llama.cpp, `STRATA_URL` over the stored URL for Strata,
+    /// and `QENGINE_URL` over the stored URL for QEngine; the stored
+    /// base for OpenAI-compatible, Z.ai, OpenCode, Mistral, SubQ, and
+    /// Fireworks instances (the caller defaults each kind, so its own
+    /// default stays in one place); `None` for key-only providers.
     pub fn instance_url(&self, instance: &ProviderInstance) -> Option<String> {
         match instance.provider.as_str() {
             "llama-cpp" => Some(
@@ -567,6 +579,14 @@ impl Profile {
                 resolve_key(
                     |name| std::env::var(name).ok(),
                     &["STRATA_URL"],
+                    instance.base_url.clone(),
+                )
+                .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned()),
+            ),
+            "qengine" => Some(
+                resolve_key(
+                    |name| std::env::var(name).ok(),
+                    &["QENGINE_URL"],
                     instance.base_url.clone(),
                 )
                 .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned()),
@@ -595,6 +615,11 @@ impl Profile {
     /// The Strata instance's URL, without the default fallback.
     fn strata_instance_url(&self) -> Option<String> {
         self.instance_url_for("strata")
+    }
+
+    /// The QEngine instance's URL, without the default fallback.
+    fn qengine_instance_url(&self) -> Option<String> {
+        self.instance_url_for("qengine")
     }
 
     /// The sandbox kind this profile runs `bash` on: `RHEMA_SANDBOX`,

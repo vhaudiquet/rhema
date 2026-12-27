@@ -9,6 +9,8 @@ pub enum LoginProvider {
     LlamaCpp,
     /// A Strata server, by URL.
     Strata,
+    /// A QEngine server, by URL.
+    QEngine,
     /// OpenRouter, by API key.
     OpenRouter,
     /// Anthropic, by API key.
@@ -68,7 +70,7 @@ impl LoginProvider {
             | Self::Mistral
             | Self::Fireworks
             | Self::SubQ => ProviderCategory::Api,
-            Self::LlamaCpp | Self::Strata => ProviderCategory::Local,
+            Self::LlamaCpp | Self::Strata | Self::QEngine => ProviderCategory::Local,
         }
     }
 
@@ -78,6 +80,7 @@ impl LoginProvider {
             Self::Google => "Google Gemini",
             Self::LlamaCpp => "llama.cpp",
             Self::Strata => "Strata",
+            Self::QEngine => "QEngine",
             Self::OpenRouter => "OpenRouter",
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
@@ -97,12 +100,15 @@ impl LoginProvider {
 
     /// Whether the credential stage asks for a URL before the key.
     pub fn asks_base_url(self) -> bool {
-        matches!(self, Self::LlamaCpp | Self::Strata | Self::OpenAiCompatible)
+        matches!(
+            self,
+            Self::LlamaCpp | Self::Strata | Self::QEngine | Self::OpenAiCompatible
+        )
     }
 
     /// Whether the URL prompt must be non-empty to continue. A custom
-    /// endpoint has no host of its own; llama.cpp and Strata fall back
-    /// to their local defaults.
+    /// endpoint has no host of its own; llama.cpp, Strata, and QEngine
+    /// fall back to their local defaults.
     pub fn base_url_required(self) -> bool {
         matches!(self, Self::OpenAiCompatible)
     }
@@ -366,6 +372,11 @@ pub const PROVIDERS: &[ProviderEntry] = &[
     ProviderEntry {
         name: "Strata",
         kind: LoginProvider::Strata,
+        category: ProviderCategory::Local,
+    },
+    ProviderEntry {
+        name: "QEngine",
+        kind: LoginProvider::QEngine,
         category: ProviderCategory::Local,
     },
     ProviderEntry {

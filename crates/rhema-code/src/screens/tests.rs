@@ -1077,6 +1077,7 @@ fn the_dialog_groups_providers_under_their_categories() {
         vec![
             LoginProvider::LlamaCpp,
             LoginProvider::Strata,
+            LoginProvider::QEngine,
             LoginProvider::OpenAiCompatible
         ]
     );

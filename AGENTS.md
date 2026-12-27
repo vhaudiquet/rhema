@@ -55,6 +55,7 @@ Rules:
     (`crates/rhema-provider/`)
   - `google`: the Gemini provider adapter (`crates/rhema-provider-google/`)
   - `llama-cpp`: the llama.cpp server adapter (`crates/rhema-provider-llama-cpp/`)
+  - `qengine`: the QEngine adapter (`crates/rhema-provider-qengine/`)
   - `openrouter`: the OpenRouter adapter (`crates/rhema-provider-openrouter/`)
   - `anthropic`: the Anthropic Messages adapter
     (`crates/rhema-provider-anthropic/`)

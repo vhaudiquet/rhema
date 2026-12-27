@@ -24,6 +24,9 @@ pub enum ProviderChoice {
     /// A Strata server by URL.
     #[value(name = "strata")]
     Strata,
+    /// A QEngine server by URL.
+    #[value(name = "qengine")]
+    QEngine,
     /// OpenRouter, by API key.
     OpenRouter,
     /// Anthropic, by API key.
@@ -71,6 +74,7 @@ impl ProviderChoice {
             Some("google") => Some(Self::Google),
             Some("llama-cpp") | Some("llama_cpp") | Some("llamacpp") => Some(Self::LlamaCpp),
             Some("strata") => Some(Self::Strata),
+            Some("qengine") => Some(Self::QEngine),
             Some("openrouter") => Some(Self::OpenRouter),
             Some("anthropic") => Some(Self::Anthropic),
             Some("openai") => Some(Self::OpenAi),
@@ -94,6 +98,7 @@ impl ProviderChoice {
             Self::Google => "google",
             Self::LlamaCpp => "llama-cpp",
             Self::Strata => "strata",
+            Self::QEngine => "qengine",
             Self::OpenRouter => "openrouter",
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
@@ -495,6 +500,10 @@ mod tests {
         assert_eq!(
             ProviderChoice::from_stored(Some("strata")),
             Some(ProviderChoice::Strata)
+        );
+        assert_eq!(
+            ProviderChoice::from_stored(Some("qengine")),
+            Some(ProviderChoice::QEngine)
         );
         assert_eq!(
             ProviderChoice::from_stored(Some("google")),

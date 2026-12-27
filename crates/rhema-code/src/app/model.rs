@@ -120,6 +120,14 @@ impl App {
                 url: base_url.unwrap_or_else(|| self.effective().strata_url()),
                 api_key: (!input.is_empty()).then_some(input),
             },
+            crate::screens::LoginProvider::QEngine => Backend::QEngine {
+                // The URL prompt was captured earlier; the current line
+                // is the bearer key, optional on an open server (QEngine
+                // checks none by default). A blank URL keeps the local
+                // default (or `QENGINE_URL`).
+                url: base_url.unwrap_or_else(|| self.effective().qengine_url()),
+                api_key: (!input.is_empty()).then_some(input),
+            },
             crate::screens::LoginProvider::OpenAi
             | crate::screens::LoginProvider::OpenAiCompatible => Backend::OpenAi {
                 api_key: input,
@@ -310,9 +318,9 @@ impl App {
     ) -> Result<bool, String> {
         let provider = backend.config_name();
         let (api_key, base_url, api, upstream) = match backend {
-            Backend::LlamaCpp { url, api_key } | Backend::Strata { url, api_key } => {
-                (api_key.clone(), Some(url.clone()), None, None)
-            }
+            Backend::LlamaCpp { url, api_key }
+            | Backend::Strata { url, api_key }
+            | Backend::QEngine { url, api_key } => (api_key.clone(), Some(url.clone()), None, None),
             Backend::OpenAi {
                 api_key,
                 base_url,

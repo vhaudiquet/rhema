@@ -90,7 +90,7 @@ through untouched.
 | `subq` | `subq` | per token |
 | `fireworks` | `fireworks-ai` | per token |
 
-Local servers (`llama-cpp`, `strata`) have no row: whatever the server holds is not in a public catalog, so their cards keep the adapter's own context, limits, and vision facts, and stay unpriced.
+Local servers (`llama-cpp`, `strata`, `qengine`) have no row: whatever the server holds is not in a public catalog, so their cards keep the adapter's own context, limits, and vision facts, and stay unpriced.
 
 The fallback answers facts for an id the first key misses. OpenAI's own
 block lacks the Codex ids the gateway lists, so `gpt-5.1-codex-max` gets

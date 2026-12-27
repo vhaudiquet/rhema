@@ -106,11 +106,9 @@ fn catalog_targets(profile: &Profile) -> Vec<CatalogTarget> {
         let kind = info.name;
         // A local server is an address to point at, not a login: with no
         // stored instance it is listed only when the profile runs it, or
-        // both local kinds would probe the same default port and double
+        // the local kinds would probe the same default port and double
         // every model.
-        if matches!(kind, "llama-cpp" | "strata")
-            && active.as_deref().is_none_or(|active| active != kind)
-        {
+        if !info.login && active.as_deref().is_none_or(|active| active != kind) {
             continue;
         }
         if profile.instance_for_provider(kind).is_none() {
@@ -200,7 +198,7 @@ fn catalog_fetch(
 
 /// Resolves the backend the profile's settings call for. `provider`
 /// overrides the stored choice; `model` the stored model; `llama_url`
-/// the stored local server URL (llama.cpp or Strata). The stored choice reads through
+/// the stored local server URL (llama.cpp, Strata, or QEngine). The stored choice reads through
 /// [`Profile::provider_name`], so `RHEMA_PROVIDER` wins over the stored
 /// `provider`, the same env-wins convention the keys follow. `Ok(None)`
 /// when the chosen kind has no usable credentials, `auth_required` to
@@ -315,15 +313,15 @@ fn built_for(
     let local_url = llama_url
         .map(str::to_owned)
         .or_else(|| instance.and_then(|instance| profile.instance_url(instance)))
-        .unwrap_or_else(|| {
-            if kind == "strata" {
-                profile.strata_url()
-            } else {
-                profile.llama_cpp_url()
-            }
+        .unwrap_or_else(|| match kind {
+            "strata" => profile.strata_url(),
+            "qengine" => profile.qengine_url(),
+            _ => profile.llama_cpp_url(),
         });
     let built = match kind {
-        "llama-cpp" | "strata" => build(kind, key.as_deref(), Some(&local_url), None, None, None),
+        "llama-cpp" | "strata" | "qengine" => {
+            build(kind, key.as_deref(), Some(&local_url), None, None, None)
+        }
         _ => {
             let Some(key) = key.as_deref() else {
                 return Ok(None);
@@ -480,6 +478,11 @@ mod tests {
             .expect("strata is keyless and always resolves");
         assert_eq!(strata.kind, "strata");
         assert_eq!(strata.model, "strata");
+        let qengine = resolve(&profile(Some("qengine"), None), None, None, None, None)
+            .expect("qengine is keyless and always resolves")
+            .expect("qengine is keyless and always resolves");
+        assert_eq!(qengine.kind, "qengine");
+        assert_eq!(qengine.model, "qengine");
     }
 
     #[test]
@@ -499,6 +502,7 @@ mod tests {
             .collect();
         assert!(!kinds.contains(&"llama-cpp"), "{kinds:?}");
         assert!(!kinds.contains(&"strata"), "{kinds:?}");
+        assert!(!kinds.contains(&"qengine"), "{kinds:?}");
 
         profile.provider = Some("strata".into());
         let kinds: Vec<&str> = catalog_targets(&profile)
@@ -507,6 +511,16 @@ mod tests {
             .collect();
         assert!(kinds.contains(&"strata"), "{kinds:?}");
         assert!(!kinds.contains(&"llama-cpp"), "{kinds:?}");
+        assert!(!kinds.contains(&"qengine"), "{kinds:?}");
+
+        profile.provider = Some("qengine".into());
+        let kinds: Vec<&str> = catalog_targets(&profile)
+            .iter()
+            .map(|target| target.kind)
+            .collect();
+        assert!(kinds.contains(&"qengine"), "{kinds:?}");
+        assert!(!kinds.contains(&"llama-cpp"), "{kinds:?}");
+        assert!(!kinds.contains(&"strata"), "{kinds:?}");
     }
 
     #[test]

@@ -1294,6 +1294,73 @@ fn a_blank_strata_url_keeps_the_local_default() {
 }
 
 #[test]
+fn qengine_login_persists_the_provider_without_a_model_probe() {
+    let mut h = harness(None, None, Session::default());
+    // The QEngine row in Local/Custom, the suggested name, the URL, and
+    // an optional bearer key.
+    let name = descend_to_credential(&mut h, LoginProvider::QEngine);
+    assert_eq!(name, "QEngine");
+    match &h.app.screen {
+        Screen::Settings(s) => {
+            let login = s.dialog.as_ref().unwrap();
+            assert_eq!(
+                login.pending.as_ref().map(|p| p.provider),
+                Some(crate::screens::LoginProvider::QEngine)
+            );
+            assert_eq!(login.input_label(), "server URL: ");
+        }
+        _ => panic!("expected the login screen"),
+    }
+    for c in "http://qengine-box:8080".chars() {
+        h.app.on_key(key(KeyCode::Char(c)));
+    }
+    // Enter captures the URL; the bearer key prompt follows, and a
+    // blank one is accepted (an open server).
+    h.app.on_key(key(KeyCode::Enter));
+    match &h.app.screen {
+        Screen::Settings(s) => {
+            let login = s.dialog.as_ref().unwrap();
+            assert_eq!(login.input_label(), "API key: ");
+        }
+        _ => panic!("expected the bearer-key prompt"),
+    }
+    let effects = h.app.on_key(key(KeyCode::Enter));
+    assert_eq!(effects, vec![], "adding a provider does not fetch models");
+    assert!(matches!(h.app.screen, Screen::Chat));
+    let config = h.store.load().unwrap();
+    let effective = config.effective(None);
+    assert_eq!(effective.instances["QEngine"].provider.as_str(), "qengine");
+    assert_eq!(
+        effective.instances["QEngine"].base_url.as_deref(),
+        Some("http://qengine-box:8080")
+    );
+    assert!(effective.model.is_none());
+    assert!(
+        h.app.backend.is_none(),
+        "the active google profile stays put"
+    );
+}
+
+#[test]
+fn a_blank_qengine_url_keeps_the_local_default() {
+    let mut h = harness(None, None, Session::default());
+    descend_to_credential(&mut h, LoginProvider::QEngine);
+    // Empty URL prompt, then empty bearer key on an open server.
+    h.app.on_key(key(KeyCode::Enter));
+    h.app.on_key(key(KeyCode::Enter));
+    assert!(matches!(h.app.screen, Screen::Chat));
+    let expected =
+        std::env::var("QENGINE_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_owned());
+    let config = h.store.load().unwrap();
+    let effective = config.effective(None);
+    assert_eq!(
+        effective.instances["QEngine"].base_url.as_deref(),
+        Some(expected.as_str()),
+        "a blank URL is stored as the resolved local default, never an empty address"
+    );
+}
+
+#[test]
 fn anthropic_login_persists_the_key_without_a_model_probe() {
     let mut h = harness(None, None, Session::default());
     // Anthropic's row, the suggested name, and the key.
@@ -1528,7 +1595,8 @@ fn subagent_providers_resolve_normalized_instance_names() {
     );
     assert!(
         !providers.namespaces().contains(&"llama-cpp".to_owned())
-            && !providers.namespaces().contains(&"strata".to_owned()),
+            && !providers.namespaces().contains(&"strata".to_owned())
+            && !providers.namespaces().contains(&"qengine".to_owned()),
         "inactive local servers are not advertised as subagent namespaces: {:?}",
         providers.namespaces()
     );
@@ -1708,6 +1776,15 @@ fn candidates_span_every_provider_the_profile_holds_keys_for() {
         .map(|candidate| candidate.backend.config_name())
         .collect();
     assert_eq!(names, ["strata", "google", "openrouter"]);
+
+    // QEngine follows the same rule, and does not drag the other local
+    // kinds in beside it against the same default port.
+    profile.provider = Some("qengine".into());
+    let names: Vec<&str> = Backend::candidates_from_profile(&profile, None)
+        .iter()
+        .map(|candidate| candidate.backend.config_name())
+        .collect();
+    assert_eq!(names, ["qengine", "google", "openrouter"]);
 }
 
 #[test]

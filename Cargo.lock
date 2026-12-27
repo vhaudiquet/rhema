@@ -4916,6 +4916,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhema-provider-qengine"
+version = "0.6.6"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "rhema-core",
+ "rhema-provider",
+ "rhema-provider-openai-compatible",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "rhema-provider-registry"
 version = "0.6.6"
 dependencies = [
@@ -4932,6 +4946,7 @@ dependencies = [
  "rhema-provider-openai-compatible",
  "rhema-provider-opencode",
  "rhema-provider-openrouter",
+ "rhema-provider-qengine",
  "rhema-provider-strata",
  "rhema-provider-subq",
  "serde_json",

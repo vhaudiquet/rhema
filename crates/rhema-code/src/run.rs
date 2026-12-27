@@ -386,6 +386,10 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                     url: effective.strata_url(),
                     api_key: effective.api_key("strata", Some(&*secrets)),
                 }),
+                ProviderChoice::QEngine => Some(Backend::QEngine {
+                    url: effective.qengine_url(),
+                    api_key: effective.api_key("qengine", Some(&*secrets)),
+                }),
                 ProviderChoice::OpenRouter => {
                     effective
                         .api_key("openrouter", Some(&*secrets))

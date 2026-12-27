@@ -94,6 +94,47 @@ fn strata_serves_keyless_and_keeps_its_own_default_url() {
 }
 
 #[test]
+fn qengine_serves_keyless_and_keeps_its_own_default_url() {
+    let profile = Profile {
+        provider: Some("qengine".into()),
+        ..Profile::default()
+    };
+    assert!(profile.has_credentials(None));
+    // A real exported QENGINE_URL outranks both the stored and the
+    // default URL, so the URL assertions only run on a bare env.
+    if std::env::var_os("QENGINE_URL").is_some() {
+        return;
+    }
+    assert_eq!(profile.qengine_url(), "http://127.0.0.1:8080");
+    // A stored instance carries its own URL.
+    let instance = ProviderInstance {
+        provider: "qengine".into(),
+        api_key: None,
+        secret_ref: None,
+        base_url: Some("http://qengine-box:9000".into()),
+        api: None,
+        upstream: None,
+    };
+    assert_eq!(
+        profile.instance_url(&instance).as_deref(),
+        Some("http://qengine-box:9000")
+    );
+    let mut stored = profile.clone();
+    stored.upsert_instance("qengine", instance);
+    assert_eq!(stored.qengine_url(), "http://qengine-box:9000");
+    // Blank stored URLs read as unset and fall back to the default.
+    let blank = ProviderInstance {
+        provider: "qengine".into(),
+        base_url: Some("  ".into()),
+        ..ProviderInstance::default()
+    };
+    assert_eq!(
+        Profile::default().instance_url(&blank).as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+}
+
+#[test]
 fn anthropic_and_openai_profiles_need_their_own_key_to_serve() {
     let keyed = |provider: &str| {
         let mut profile = Profile {
