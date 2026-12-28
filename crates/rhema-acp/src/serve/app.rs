@@ -769,51 +769,49 @@ impl App {
 
     /// The catalog rows the session's model picker offers: every
     /// provider the profile holds credentials for (the same set the
-    /// TUI's `/model` picker offers). Under the `mock` feature there is
-    /// no real provider: the scripted model alone is the row, so the
-    /// picker still names it.
+    /// TUI's `/model` picker offers). A scripted provider under the
+    /// `mock` feature stands in for the backend, so the scripted model
+    /// alone is the row; a mock build facing a real provider still
+    /// fetches the real rows.
     pub(crate) async fn catalog(&self) -> Vec<backend::CatalogRow> {
         #[cfg(feature = "mock")]
         {
             // The mock row only stands when a scripted provider is
             // actually configured; a real backend that resolved beside
-            // it is not ours to fake a catalog for.
-            match self.options.mock_replies.as_ref() {
-                Some(_) => {
-                    let model = self
-                        .options
-                        .model
-                        .clone()
-                        .unwrap_or_else(|| "mock".to_owned());
-                    vec![backend::CatalogRow {
-                        provider: "mock",
-                        namespace: "mock".to_owned(),
-                        card: rhema_provider::ModelCard {
-                            id: model.clone(),
-                            display_name: model,
-                            description: String::new(),
-                            // A fake-but-plausible window and rate
-                            // card, so the usage updates and the cost
-                            // math have something to ride on in tests.
-                            input_token_limit: Some(200_000),
-                            output_token_limit: None,
-                            supports_vision: None,
-                            supports_chat: true,
-                            pricing: Some(rhema_provider::Pricing {
-                                input_per_mtok: 1.0,
-                                output_per_mtok: 3.0,
-                                cached_input_per_mtok: None,
-                            }),
-                            family: None,
-                            release_date: None,
-                            reasoning_levels: Vec::new(),
-                        },
-                    }]
-                }
-                None => Vec::new(),
+            // it is not ours to fake a catalog for — it still lists
+            // itself, or the picker and the models pane go blind.
+            if self.options.mock_replies.as_ref().is_some() {
+                let model = self
+                    .options
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| "mock".to_owned());
+                return vec![backend::CatalogRow {
+                    provider: "mock",
+                    namespace: "mock".to_owned(),
+                    card: rhema_provider::ModelCard {
+                        id: model.clone(),
+                        display_name: model,
+                        description: String::new(),
+                        // A fake-but-plausible window and rate
+                        // card, so the usage updates and the cost
+                        // math have something to ride on in tests.
+                        input_token_limit: Some(200_000),
+                        output_token_limit: None,
+                        supports_vision: None,
+                        supports_chat: true,
+                        pricing: Some(rhema_provider::Pricing {
+                            input_per_mtok: 1.0,
+                            output_per_mtok: 3.0,
+                            cached_input_per_mtok: None,
+                        }),
+                        family: None,
+                        release_date: None,
+                        reasoning_levels: Vec::new(),
+                    },
+                }];
             }
         }
-        #[cfg(not(feature = "mock"))]
         backend::catalog(
             &self.effective,
             self.options.llama_url.as_deref(),
