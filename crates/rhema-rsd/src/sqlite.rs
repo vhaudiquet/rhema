@@ -16,9 +16,11 @@
 //! concurrent reader (ops queries, a second process) from blocking the
 //! dispatcher's writes.
 //!
-//! The table carries a version in `PRAGMA user_version`, stamped at open:
-//! a file stamped by a newer build refuses to open rather than write to a
-//! schema it does not fully understand.
+//! The schema carries its own version in the `rhema_rsd_schema` table,
+//! stamped at open: SQLite's `PRAGMA user_version` is file-wide, and
+//! several Rhema stores may share one database file, each with an
+//! independent schema version. A row stamped by a newer build refuses to
+//! open rather than write to a schema it does not fully understand.
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -44,12 +46,25 @@ CREATE TABLE IF NOT EXISTS key_record (
 );
 ";
 
-/// The schema version this build reads and writes, stamped as the
-/// database's `PRAGMA user_version`. Version 1 is the first stamped
-/// shape: before the stamp shipped, every file this store opened held
-/// this same table, so an unstamped (`0`) file is a legacy one, not a
-/// different schema.
+/// The schema version this build reads and writes, stamped in the
+/// [`META`] table. Version 1 is the first stamped shape: before per-store
+/// stamps shipped, every file this store opened held this same table,
+/// and the file-wide `PRAGMA user_version` may also name another Rhema
+/// store sharing the file.
 const VERSION: u32 = 1;
+
+/// This store's own schema metadata table. The single row is keyed by
+/// `id = 1`, so racing openers cannot create two versions.
+const META: &str = "rhema_rsd_schema";
+
+/// Creates [`META`] when it is absent. The single row is inserted on the
+/// same open that creates the table.
+const META_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS rhema_rsd_schema (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+);
+";
 
 /// A [`Store`] over a SQLite database (a file, or an in-memory database
 /// for tests and ephemeral use).
@@ -102,37 +117,79 @@ impl SqliteStore {
     }
 }
 
-/// Reads the database's schema version stamp and reconciles it with
-/// [`VERSION`], the one seam a future schema bump has.
+/// Whether a table named `name` exists in the file's main schema.
+fn table_exists(conn: &rusqlite::Connection, name: &str) -> Result<bool, StoreError> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(backend)
+}
+
+/// The dispatch schema version already recorded in this file, when
+/// [`META`] exists and carries its row.
+fn stored_version(conn: &rusqlite::Connection) -> Result<Option<i64>, StoreError> {
+    if !table_exists(conn, META)? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT version FROM rhema_rsd_schema WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(backend)
+}
+
+fn unsupported_version(found: i64) -> StoreError {
+    StoreError::Backend(format!(
+        "dispatch database schema version {found} is not supported by \
+         this build (its version is {VERSION}); refusing to open"
+    ))
+}
+
+/// Reads this store's schema version and reconciles it with [`VERSION`],
+/// the one seam a future schema bump has.
 ///
-/// `0` is a brand-new database or a legacy file from before versions
-/// were stamped: both hold today's exact shape, so both take the stamp.
-/// The check stays a plain read followed by one write for the `0` case,
-/// and that is all it can be here: the dispatcher's restart path
-/// ([`crate::Dispatcher::recover_all`]) already assumes this process is
-/// the only live one over the store, and the stamp asks for no more
-/// than that same single-node world. The one interleaving independent
-/// openers can produce is both reading `0` and both writing the same
-/// `1`; SQLite serializes the statements, the value is the same, and no
-/// dispatch or revision state rides on it. A version above [`VERSION`]
-/// was written by a newer binary: refuse before writing a thing, so
-/// this build cannot corrupt a file it does not fully understand. A
-/// bump grows a match arm here, from the older version upward; none
-/// has shipped, so `0` is the whole ladder.
+/// Files from before per-store stamps carry the file-wide
+/// `PRAGMA user_version`. That stamp may belong to another Rhema store
+/// sharing the file (the SQLite session store stamps 2), so it is only
+/// treated as a newer dispatch schema when no `sessions` table can
+/// explain it. A dispatch table already present is the only legacy
+/// shape, version 1; a fresh store joins the file at the current
+/// version.
+///
+/// The validation is a plain read; only after it accepts does opening
+/// write the metadata table, so a newer file is refused untouched. A
+/// version above [`VERSION`] was written by a newer binary: refuse
+/// before writing a thing, so this build cannot corrupt a schema it
+/// does not fully understand.
 fn migrate(conn: &rusqlite::Connection) -> Result<(), StoreError> {
-    let found: i64 = conn
+    if let Some(found) = stored_version(conn)? {
+        if found < 0 || found > i64::from(VERSION) {
+            return Err(unsupported_version(found));
+        }
+        return Ok(());
+    }
+
+    let legacy: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(backend)?;
-    if found < 0 || found > i64::from(VERSION) {
-        return Err(StoreError::Backend(format!(
-            "dispatch database schema version {found} is not supported by \
-             this build (its version is {VERSION}); refusing to open"
-        )));
+    let from_sessions = legacy == 2 && table_exists(conn, "sessions")?;
+    if legacy < 0 || (legacy > i64::from(VERSION) && !from_sessions) {
+        return Err(unsupported_version(legacy));
     }
-    if found == 0 {
-        conn.pragma_update(None, "user_version", VERSION)
-            .map_err(backend)?;
-    }
+
+    let version = i64::from(VERSION);
+    conn.execute_batch(META_SCHEMA).map_err(backend)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO rhema_rsd_schema (id, version) VALUES (1, ?1)",
+        params![version],
+    )
+    .map_err(backend)?;
     Ok(())
 }
 
@@ -356,10 +413,14 @@ mod tests {
         PathBuf::from(name)
     }
 
-    fn user_version(store: &SqliteStore) -> i64 {
+    fn schema_version(store: &SqliteStore) -> i64 {
         let conn = store.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap()
+        conn.query_row(
+            "SELECT version FROM rhema_rsd_schema WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -372,7 +433,7 @@ mod tests {
         store.save(record.clone(), None).unwrap();
         assert_eq!(store.load(&key).unwrap(), Some(record));
         assert_eq!(store.keys().unwrap(), vec![key]);
-        assert_eq!(user_version(&store), 1);
+        assert_eq!(schema_version(&store), 1);
     }
 
     #[test]
@@ -402,7 +463,7 @@ mod tests {
             store.load(&key).unwrap(),
             Some(KeyRecord::fresh(key.clone(), 7))
         );
-        assert_eq!(user_version(&store), 1);
+        assert_eq!(schema_version(&store), 1);
     }
 
     #[test]
@@ -435,5 +496,63 @@ mod tests {
                 .unwrap();
             assert_eq!(version, 2);
         }
+    }
+
+    #[test]
+    fn a_newer_dispatch_stamp_in_the_metadata_table_refuses_to_open_untouched() {
+        let db = TempDb::new("newer-meta");
+        {
+            let conn = rusqlite::Connection::open(db.path()).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(META_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO rhema_rsd_schema (id, version) VALUES (1, ?1)",
+                params![i64::from(VERSION) + 1],
+            )
+            .unwrap();
+        }
+        let before = std::fs::read(db.path()).unwrap();
+        let message = match SqliteStore::open(db.path()) {
+            Err(StoreError::Backend(message)) => message,
+            Err(other) => panic!("expected the backend refusal, got {other:?}"),
+            Ok(_) => panic!("a file from a newer build opened"),
+        };
+        for expected in ["schema version 2", "its version is 1", "not supported"] {
+            assert!(message.contains(expected), "message: {message:?}");
+        }
+        assert_eq!(std::fs::read(db.path()).unwrap(), before);
+        assert!(!sibling(db.path(), "-wal").exists());
+        assert!(!sibling(db.path(), "-shm").exists());
+    }
+
+    #[test]
+    fn a_legacy_file_whose_global_stamp_belongs_to_sessions_still_opens() {
+        let db = TempDb::new("shared-legacy");
+        let key = ResourceKey::from("github:acme/widgets#142");
+        {
+            let conn = rusqlite::Connection::open(db.path()).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY);")
+                .unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            let record = KeyRecord::fresh(key.clone(), 7);
+            conn.execute(
+                "INSERT INTO key_record (resource_key, revision, updated_at, record) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    key.as_str(),
+                    record.revision as i64,
+                    record.updated_at as i64,
+                    serde_json::to_string(&record).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let store = SqliteStore::open(db.path()).unwrap();
+        assert_eq!(
+            store.load(&key).unwrap(),
+            Some(KeyRecord::fresh(key.clone(), 7))
+        );
+        assert_eq!(schema_version(&store), 1);
     }
 }

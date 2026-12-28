@@ -11,10 +11,12 @@
 //! record. `opening_prompt` is computed once, at save, so `list` reads
 //! four columns and never parses a body.
 //!
-//! The schema carries a version in `PRAGMA user_version`, stamped at
-//! open. A file stamped with a newer version was written by a newer
-//! build; it refuses to open rather than write to a shape this build does
-//! not fully understand.
+//! The schema carries its own version in the `rhema_sessions_schema`
+//! table, stamped at open. SQLite's `PRAGMA user_version` is file-wide,
+//! and several Rhema stores may share one database file with independent
+//! schema versions. A row stamped with a newer version was written by a
+//! newer build; it refuses to open rather than write to a shape this
+//! build does not fully understand.
 //!
 //! The crate exists so a file-only frontend never compiles or links
 //! SQLite; a consumer that wants this backend depends on this crate and
@@ -48,13 +50,26 @@ CREATE TABLE IF NOT EXISTS sessions (
 ) STRICT;
 ";
 
-/// The schema version this build reads and writes, stamped as the
-/// database's `PRAGMA user_version`. Version 1 is the first stamped
-/// shape: before the stamp shipped, every file this crate opened held
-/// this same table, so an unstamped (`0`) file is a legacy one, not a
-/// different schema. Version 2 adds the listing row's `cwd` and `title`
-/// columns (nullable, backfilled on each record's next save).
+/// The schema version this build reads and writes, stamped in the
+/// [`META`] table. Version 1 is the first stamped shape: before per-store
+/// stamps shipped, every file this crate opened held this same table,
+/// and the file-wide `PRAGMA user_version` may also name another Rhema
+/// store sharing the file. Version 2 adds the listing row's `cwd` and
+/// `title` columns (nullable, backfilled on each record's next save).
 const VERSION: u32 = 2;
+
+/// This store's own schema metadata table. The single row is keyed by
+/// `id = 1`, so racing openers cannot create two versions.
+const META: &str = "rhema_sessions_schema";
+
+/// Creates [`META`] when it is absent. The single row is stamped once
+/// the schema and any pending column migrations have succeeded.
+const META_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS rhema_sessions_schema (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+);
+";
 
 /// One upsert: whole-record replacement in one statement.
 const UPSERT: &str = "
@@ -109,8 +124,7 @@ impl SqliteStore {
         // newer one the guard above already refused the door.
         conn.execute_batch(SCHEMA).map_err(backend)?;
         migrate_columns(&conn)?;
-        conn.pragma_update(None, "user_version", VERSION)
-            .map_err(backend)?;
+        stamp_version(&conn)?;
         // WAL keeps a concurrent reader from blocking the save path;
         // FULL fsyncs every commit before the statement returns.
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -260,30 +274,78 @@ impl SessionStore for SqliteStore {
     }
 }
 
-/// Reads the database's schema version stamp and reconciles it with
-/// [`VERSION`], the one seam a future schema bump has.
+/// Whether a table named `name` exists in the file's main schema.
+fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(backend)
+}
+
+/// The sessions schema version already recorded in this file, when
+/// [`META`] exists and carries its row.
+fn stored_version(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    if !table_exists(conn, META)? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT version FROM rhema_sessions_schema WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(backend)
+}
+
+fn unsupported_version(found: i64) -> StoreError {
+    StoreError::Backend(format!(
+        "sessions database schema version {found} is not supported by \
+         this build (its version is {VERSION}); refusing to open"
+    ))
+}
+
+/// Reads this store's schema version and reconciles it with [`VERSION`],
+/// the one seam a future schema bump has.
 ///
-/// `0` is a brand-new database or a legacy file from before versions
-/// were stamped: both hold today's exact shape, so both take the stamp.
-/// Racing openers each read `0` and each write the same `1`; the write
-/// is idempotent, so no interleaving can matter. A version above
-/// [`VERSION`] was written by a newer binary: refuse before writing a
-/// thing, so this build cannot corrupt a file it does not fully
-/// understand. A bump grows a match arm here, from the older version
-/// upward; none has shipped, so `0` is the whole ladder.
+/// Files from before per-store stamps carry the file-wide
+/// `PRAGMA user_version`. That stamp may belong to another Rhema store
+/// sharing the file (dispatch and identity stamp 1), so this store
+/// accepts those legacy file versions and decides its own schema from
+/// the actual table: `migrate_columns` adds the version 2 columns when
+/// they are absent, and [`stamp_version`] records 2 afterwards. A
+/// version above [`VERSION`] cannot be explained by another framework
+/// store and is refused before writing anything.
 fn migrate(conn: &Connection) -> Result<(), StoreError> {
-    let found: i64 = conn
+    if let Some(found) = stored_version(conn)? {
+        if found < 0 || found > i64::from(VERSION) {
+            return Err(unsupported_version(found));
+        }
+        return Ok(());
+    }
+
+    let legacy: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(backend)?;
-    if found < 0 || found > i64::from(VERSION) {
-        return Err(StoreError::Backend(format!(
-            "sessions database schema version {found} is not supported by \
-             this build (its version is {VERSION}); refusing to open"
-        )));
+    if legacy < 0 || legacy > i64::from(VERSION) {
+        return Err(unsupported_version(legacy));
     }
-    if found > i64::from(VERSION) {
-        unreachable!("a newer stamp was refused above");
-    }
+    Ok(())
+}
+
+/// Records the current schema version after the table and its columns
+/// are in place.
+fn stamp_version(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(META_SCHEMA).map_err(backend)?;
+    conn.execute(
+        "INSERT INTO rhema_sessions_schema (id, version) VALUES (1, ?1) \
+         ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+        params![VERSION],
+    )
+    .map_err(backend)?;
     Ok(())
 }
 
@@ -481,10 +543,14 @@ mod tests {
         assert_eq!(store.list().unwrap().len(), 1);
     }
 
-    fn user_version(store: &SqliteStore) -> i64 {
+    fn schema_version(store: &SqliteStore) -> i64 {
         store
             .lock()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .query_row(
+                "SELECT version FROM rhema_sessions_schema WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
             .unwrap()
     }
 
@@ -497,7 +563,7 @@ mod tests {
             store.load(&id).unwrap(),
             Some(session_with("stamp on open"))
         );
-        assert_eq!(user_version(&store), VERSION as i64);
+        assert_eq!(schema_version(&store), VERSION as i64);
     }
 
     #[test]
@@ -523,7 +589,7 @@ mod tests {
             store.load(&id).unwrap(),
             Some(session_with("stored before stamps"))
         );
-        assert_eq!(user_version(&store), VERSION as i64);
+        assert_eq!(schema_version(&store), VERSION as i64);
         // The migrated listing row reads: the columns exist, the legacy
         // row fills none.
         let row = &store.list().unwrap()[0];
@@ -561,5 +627,66 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!sibling(&path, "-wal").exists());
         assert!(!sibling(&path, "-shm").exists());
+    }
+
+    #[test]
+    fn a_newer_sessions_stamp_in_the_metadata_table_refuses_to_open_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(META_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO rhema_sessions_schema (id, version) VALUES (1, ?1)",
+                params![i64::from(VERSION) + 1],
+            )
+            .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let message = match SqliteStore::open(&path) {
+            Err(StoreError::Backend(message)) => message,
+            Err(other) => panic!("expected the backend refusal, got {other:?}"),
+            Ok(_) => panic!("a file from a newer build opened"),
+        };
+        for expected in ["schema version 3", "its version is 2", "not supported"] {
+            assert!(message.contains(expected), "message: {message:?}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!sibling(&path, "-wal").exists());
+        assert!(!sibling(&path, "-shm").exists());
+    }
+
+    #[test]
+    fn a_legacy_file_stamped_by_another_store_still_opens_and_stamps_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.db");
+        let id = SessionId::new("shared").unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            // Dispatch and identity stamp the file-wide version 1.
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            let body = serde_json::to_string(&session_with("in a shared file")).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, saved_at, bytes, opening_prompt, body) \
+                 VALUES ('shared', 7, 3, NULL, ?1)",
+                params![body],
+            )
+            .unwrap();
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            store.load(&id).unwrap(),
+            Some(session_with("in a shared file"))
+        );
+        assert_eq!(schema_version(&store), VERSION as i64);
+        // The file-wide stamp belonged to the other stores and is left
+        // alone rather than overwritten.
+        let conn = Connection::open(&path).unwrap();
+        let global: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(global, 1);
     }
 }

@@ -5145,6 +5145,8 @@ name = "rhema-session-store-sqlite"
 version = "0.6.6"
 dependencies = [
  "rhema-core",
+ "rhema-identity",
+ "rhema-rsd",
  "rhema-session-store",
  "rhema-session-store-file",
  "rusqlite",

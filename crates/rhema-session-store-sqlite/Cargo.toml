@@ -25,6 +25,10 @@ rhema-session-store = { path = "../rhema-session-store", version = "0.6.6", feat
 # The cross-backend equality test: a file store's Session and a SQLite
 # Session round-trip equal.
 rhema-session-store-file = { path = "../rhema-session-store-file", version = "0.6.6" }
+# The shared-database regression test opens every Rhema SQLite store
+# against one file.
+rhema-identity = { path = "../rhema-identity", version = "0.6.6" }
+rhema-rsd = { path = "../rhema-rsd", version = "0.6.6" }
 tempfile = "3"
 
 [lints]

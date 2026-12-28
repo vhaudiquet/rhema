@@ -31,8 +31,11 @@ a large picker cheap.
 `save` is one `INSERT ... ON CONFLICT(id) DO UPDATE`; `Ok` means the
 commit returned.
 
-The table carries a schema version as `PRAGMA user_version`, stamped
-at open: a pre-versioning file takes the stamp (1), and a file stamped
+The store keeps its schema version in its own `rhema_sessions_schema`
+table rather than the file-wide `PRAGMA user_version`, so dispatch,
+identity, and session stores can share one SQLite file with independent
+schemas. A pre-versioning file is migrated forward when it opens (the
+`cwd` and `title` columns are added for version 2), and a store stamped
 with a newer version refuses to open rather than write a schema this
 build does not fully understand, leaving it untouched. SQLite writes the database and its `-wal`/`-shm`
 siblings with the process umask, so the crate tightens them to `0600`

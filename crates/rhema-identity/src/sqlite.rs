@@ -4,14 +4,16 @@
 //! stores established. Secrets sit in the file's `secret` column; file
 //! privacy is the consumer's job (0600 file, 0700 directory).
 //!
-//! The table is versioned as `PRAGMA user_version`, stamped at open: a
-//! file stamped by a newer build refuses to open rather than write to a
-//! schema it does not fully understand.
+//! The schema is versioned in its own `rhema_identity_schema` table,
+//! stamped at open: SQLite's `PRAGMA user_version` is file-wide, and
+//! several Rhema stores may share one database file with independent
+//! schema versions. A row stamped by a newer build refuses to open
+//! rather than write to a schema it does not fully understand.
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::record::{Account, AccountDraft, Secret, SecretKind, check_id};
 use crate::store::{IdentityError, IdentityStore};
@@ -32,12 +34,25 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 ";
 
-/// The schema version this build reads and writes, stamped as the
-/// database's `PRAGMA user_version`. Version 1 is the first stamped
-/// shape: before the stamp shipped, every file this store opened held
-/// this same table, so an unstamped (`0`) file is a legacy one, not a
-/// different schema.
+/// The schema version this build reads and writes, stamped in the
+/// [`META`] table. Version 1 is the first stamped shape: before per-store
+/// stamps shipped, every file this store opened held this same table,
+/// and the file-wide `PRAGMA user_version` may also name another Rhema
+/// store sharing the file.
 const VERSION: u32 = 1;
+
+/// This store's own schema metadata table. The single row is keyed by
+/// `id = 1`, so racing openers cannot create two versions.
+const META: &str = "rhema_identity_schema";
+
+/// Creates [`META`] when it is absent. The single row is inserted on the
+/// same open that creates the table.
+const META_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS rhema_identity_schema (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+);
+";
 
 /// The durable identity store over its own connection to a SQLite file.
 /// Shareable behind an `Arc`; every operation takes `&self`.
@@ -110,28 +125,75 @@ fn tighten(path: &Path) {
 #[cfg(not(unix))]
 fn tighten(_path: &Path) {}
 
-/// Reads the database's schema version stamp and reconciles it with
-/// [`VERSION`], the one seam a future schema bump has.
+/// Whether a table named `name` exists in the file's main schema.
+fn table_exists(conn: &rusqlite::Connection, name: &str) -> Result<bool, IdentityError> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(IdentityError::from)
+}
+
+/// The accounts schema version already recorded in this file, when
+/// [`META`] exists and carries its row.
+fn stored_version(conn: &rusqlite::Connection) -> Result<Option<i64>, IdentityError> {
+    if !table_exists(conn, META)? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT version FROM rhema_identity_schema WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(IdentityError::from)
+}
+
+/// Reads this store's schema version and reconciles it with [`VERSION`],
+/// the one seam a future schema bump has.
 ///
-/// `0` is a brand-new database or a legacy file from before versions
-/// were stamped: both hold today's exact shape, so both take the stamp.
-/// Racing openers each read `0` and each write the same `1`; the write
-/// is idempotent, so no interleaving can matter. A version above
-/// [`VERSION`] was written by a newer binary: refuse before writing a
-/// thing, so this build cannot corrupt a file it does not fully
-/// understand. A bump grows a match arm here, from the older version
-/// upward; none has shipped, so `0` is the whole ladder.
+/// Files from before per-store stamps carry the file-wide
+/// `PRAGMA user_version`. That stamp may belong to another Rhema store
+/// sharing the file (the SQLite session store stamps 2), so it is only
+/// treated as a newer accounts schema when no `sessions` table can
+/// explain it. An accounts table already present is the only legacy
+/// shape, version 1; a fresh store joins the file at the current
+/// version.
+///
+/// The validation is a plain read; only after it accepts does opening
+/// write the metadata table, so a newer file is refused untouched. A
+/// version above [`VERSION`] was written by a newer binary: refuse
+/// before writing a thing, so this build cannot corrupt a schema it
+/// does not fully understand.
 fn migrate(conn: &rusqlite::Connection) -> Result<(), IdentityError> {
-    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if found < 0 || found > i64::from(VERSION) {
+    if let Some(found) = stored_version(conn)? {
+        if found < 0 || found > i64::from(VERSION) {
+            return Err(IdentityError::Backend(Box::new(SchemaMismatch {
+                found,
+                supported: VERSION,
+            })));
+        }
+        return Ok(());
+    }
+
+    let legacy: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let from_sessions = legacy == 2 && table_exists(conn, "sessions")?;
+    if legacy < 0 || (legacy > i64::from(VERSION) && !from_sessions) {
         return Err(IdentityError::Backend(Box::new(SchemaMismatch {
-            found,
+            found: legacy,
             supported: VERSION,
         })));
     }
-    if found == 0 {
-        conn.pragma_update(None, "user_version", VERSION)?;
-    }
+
+    let version = i64::from(VERSION);
+    conn.execute_batch(META_SCHEMA)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO rhema_identity_schema (id, version) VALUES (1, ?1)",
+        params![version],
+    )?;
     Ok(())
 }
 
@@ -344,9 +406,9 @@ impl std::fmt::Display for UnknownKind {
 impl std::error::Error for UnknownKind {}
 
 /// The failure `migrate` rides inside [`IdentityError::Backend`]: the
-/// file's `user_version` stamp names a schema a newer build wrote. The
-/// message carries both sides of the gap, the stamp found and the
-/// version this build supports.
+/// stored schema stamp (or a legacy `user_version`) names a schema a
+/// newer build wrote. The message carries both sides of the gap, the
+/// stamp found and the version this build supports.
 #[derive(Debug)]
 struct SchemaMismatch {
     /// The stamp the file carries.
@@ -573,10 +635,14 @@ mod tests {
         assert_eq!(reader.list().expect("list").len(), 1);
     }
 
-    fn user_version(store: &SqliteIdentityStore) -> i64 {
+    fn schema_version(store: &SqliteIdentityStore) -> i64 {
         let conn = store.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-            .expect("the stamp reads")
+        conn.query_row(
+            "SELECT version FROM rhema_identity_schema WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the stamp reads")
     }
 
     #[test]
@@ -586,7 +652,7 @@ mod tests {
         let store = SqliteIdentityStore::open(&path).expect("opens");
         let account = store.put(draft("acme")).expect("put");
         assert_eq!(store.get(&account.id).expect("get").expect("row"), account);
-        assert_eq!(user_version(&store), 1);
+        assert_eq!(schema_version(&store), 1);
     }
 
     #[test]
@@ -625,7 +691,7 @@ mod tests {
             store.secret("legacy").expect("secret").expect("row").value,
             "tok"
         );
-        assert_eq!(user_version(&store), 1);
+        assert_eq!(schema_version(&store), 1);
     }
 
     #[test]
@@ -658,5 +724,59 @@ mod tests {
                 .expect("the stamp reads");
             assert_eq!(version, 2);
         }
+    }
+
+    #[test]
+    fn a_newer_accounts_stamp_in_the_metadata_table_refuses_to_open_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("hand open");
+            conn.execute_batch(SCHEMA).expect("hand schema");
+            conn.execute_batch(META_SCHEMA).expect("hand meta schema");
+            conn.execute(
+                "INSERT INTO rhema_identity_schema (id, version) VALUES (1, ?1)",
+                params![i64::from(VERSION) + 1],
+            )
+            .expect("hand stamp");
+        }
+        let before = std::fs::read(&path).expect("file reads");
+        let message = match SqliteIdentityStore::open(&path) {
+            Err(IdentityError::Backend(err)) => err.to_string(),
+            Err(other) => panic!("expected the backend refusal, got {other:?}"),
+            Ok(_) => panic!("a file from a newer build opened"),
+        };
+        for expected in ["schema version 2", "its version is 1", "not supported"] {
+            assert!(message.contains(expected), "message: {message:?}");
+        }
+        assert_eq!(std::fs::read(&path).expect("file reads"), before);
+        assert!(!dir.path().join("state.db-wal").exists());
+    }
+
+    #[test]
+    fn a_legacy_file_whose_global_stamp_belongs_to_sessions_still_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("hand open");
+            conn.execute_batch(SCHEMA).expect("hand schema");
+            conn.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY);")
+                .expect("hand sessions");
+            conn.pragma_update(None, "user_version", 2).expect("stamp");
+            conn.execute(
+                "INSERT INTO accounts \
+                 (id, label, service, url, username, secret_kind, secret,
+                  created_at, updated_at) \
+                 VALUES ('legacy', 'acme', 'github', NULL, NULL, 'token', 'tok', 0, 0)",
+                [],
+            )
+            .expect("hand row");
+        }
+        let store = SqliteIdentityStore::open(&path).expect("opens");
+        assert_eq!(
+            store.get("legacy").expect("get").expect("row").label,
+            "acme"
+        );
+        assert_eq!(schema_version(&store), 1);
     }
 }
