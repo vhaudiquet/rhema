@@ -28,7 +28,6 @@ CRATES=(
   rhema-config
   rhema-session-store
   rhema-session-store-file
-  rhema-session-store-sqlite
   rhema-submissions
   rhema-provider
   rhema-model-catalog
@@ -50,6 +49,9 @@ CRATES=(
   rhema-embedding-openai
   rhema-memory-semantic
   rhema-identity
+  # after rhema-identity and rhema-rsd: its shared-database
+  # regression tests dev-depend on both
+  rhema-session-store-sqlite
   rhema-cloud-agent
   rhema-provider-anthropic
   rhema-provider-chatgpt
