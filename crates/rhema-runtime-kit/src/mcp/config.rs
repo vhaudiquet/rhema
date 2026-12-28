@@ -392,14 +392,23 @@ impl McpStore {
                 .filter(|path| Path::new(path).is_file())
                 .unwrap_or_else(|| "mcp".to_owned())
         });
-        let output = std::process::Command::new(program)
+        let mut command = std::process::Command::new(&program);
+        command
             .arg("prompt")
             .envs(&self.env)
             // The terminal's resume token stops here: a prompt renderer
             // has no business minting a resume record for it.
-            .env_remove(rhema_bash::exec::OSC7577_TOKEN)
-            .output()
-            .ok()?;
+            .env_remove(rhema_bash::exec::OSC7577_TOKEN);
+        let output = match command.output() {
+            Ok(output) => output,
+            // A spawn can fail transiently in a busy process (fd or
+            // thread pressure); the probe reads that as "no prompt",
+            // so one short wait and retry rides the window out.
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                command.output().ok()?
+            }
+        };
         if !output.status.success() {
             return None;
         }
