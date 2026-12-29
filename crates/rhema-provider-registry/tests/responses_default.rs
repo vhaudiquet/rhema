@@ -350,3 +350,26 @@ async fn the_openrouter_upstream_routing_reaches_the_body() {
     let body: serde_json::Value = serde_json::from_slice(&received[0].body).expect("json body");
     assert_eq!(body["provider"], upstream);
 }
+
+/// The vercel pair is the chat-completions family: the gateway's every
+/// model takes that surface, and the Token Pass pin rides its body.
+#[tokio::test]
+async fn the_vercel_kinds_default_to_the_chat_route() {
+    for kind in ["vercel", "token-pass"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(sse(&chat_sse()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let built =
+            build(kind, Some("key"), None, Some(&server.uri()), None, None).expect("builds");
+        let mut sink = Collector::new();
+        built
+            .provider
+            .complete(request(), &mut sink)
+            .await
+            .expect("the chat-completions route answered");
+    }
+}

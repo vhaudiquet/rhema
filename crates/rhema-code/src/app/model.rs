@@ -177,6 +177,14 @@ impl App {
                 api_key: input,
                 base_url,
             },
+            crate::screens::LoginProvider::Vercel => Backend::Vercel {
+                api_key: input,
+                base_url,
+            },
+            crate::screens::LoginProvider::TokenPass => Backend::TokenPass {
+                api_key: input,
+                base_url,
+            },
             // The flow path never validates a typed key: its credential
             // arrives from the flow task, already wrapped in the backend.
             crate::screens::LoginProvider::Copilot | crate::screens::LoginProvider::ChatGpt => {
@@ -342,7 +350,9 @@ impl App {
             }
             | Backend::Mistral { api_key, base_url }
             | Backend::MistralVibe { api_key, base_url }
-            | Backend::SubQ { api_key, base_url } => {
+            | Backend::SubQ { api_key, base_url }
+            | Backend::Vercel { api_key, base_url }
+            | Backend::TokenPass { api_key, base_url } => {
                 (Some(api_key.clone()), base_url.clone(), None, None)
             }
             Backend::Google { api_key }

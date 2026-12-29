@@ -12,6 +12,8 @@ fn default_model_answers_the_registry_and_reads_unknowns_as_google() {
     assert_eq!(default_model("mistral"), "mistral-large-4-0");
     assert_eq!(default_model("mistral-vibe"), "mistral-large-4-0");
     assert_eq!(default_model("subq"), "subq-savant-latest");
+    assert_eq!(default_model("vercel"), "zai/glm-5.3-flash");
+    assert_eq!(default_model("token-pass"), "zai/glm-5.3");
     assert_eq!(
         default_model("fireworks"),
         "accounts/fireworks/models/glm-5p3-flash"
@@ -82,4 +84,17 @@ fn decision_env_names_follow_the_vendors() {
     let empty: &[&str] = &[];
     assert_eq!(decision_env_names("kagi"), empty);
     assert_eq!(CLOUDFLARE_ACCOUNT_ENV, "CLOUDFLARE_ACCOUNT_ID");
+}
+
+#[test]
+fn the_vercel_kinds_share_the_gateway_env_and_both_log_in() {
+    for name in ["vercel", "token-pass"] {
+        let info = PROVIDERS
+            .iter()
+            .find(|info| info.name == name)
+            .expect("the kind answers to its row");
+        assert_eq!(info.env_keys, &["AI_GATEWAY_API_KEY"], "{name}");
+        assert!(info.login, "{name}: a key entry is an interactive login");
+        assert!(info.missing_key_help.contains("AI_GATEWAY_API_KEY"));
+    }
 }

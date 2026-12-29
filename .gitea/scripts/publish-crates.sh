@@ -56,6 +56,7 @@ CRATES=(
   rhema-provider-anthropic
   rhema-provider-chatgpt
   rhema-provider-openai-compatible
+  rhema-provider-vercel
   rhema-provider-qengine
   rhema-provider-strata
   rhema-provider-subq

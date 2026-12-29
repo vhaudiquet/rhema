@@ -69,6 +69,9 @@ Rules:
     (`crates/rhema-provider-chatgpt/`)
   - `mistral`: the Mistral API and Mistral Vibe adapter, including the
     Vibe browser sign-in (`crates/rhema-provider-mistral/`)
+  - `vercel`: the Vercel AI Gateway adapter and its Token Pass
+    subscription mode, one endpoint and key for both plans
+    (`crates/rhema-provider-vercel/`)
   - `fireworks`: the Fireworks.ai adapter, speaking the Responses API
     by default beside chat completions (`crates/rhema-provider-fireworks/`)
   - `provider-registry`: the fleet's name-to-adapter wiring: `build`

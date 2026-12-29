@@ -23,7 +23,7 @@ pub struct ProviderInfo {
     /// The config spelling: `google`, `llama-cpp`, `strata`, `qengine`,
     /// `openrouter`, `anthropic`, `openai`, `deepseek`, `zai`,
     /// `opencode`, `copilot`, `chatgpt`, `mistral`, `mistral-vibe`,
-    /// `subq`, `fireworks`.
+    /// `subq`, `fireworks`, `vercel`, `token-pass`.
     pub name: &'static str,
     /// The environment variables a credential resolves through, in
     /// priority order.
@@ -159,6 +159,20 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         login: true,
         missing_key_help: "missing API key: set GITHUB_COPILOT_TOKEN (or log in once interactively)",
         default_model: "gpt-4.1",
+    },
+    ProviderInfo {
+        name: "vercel",
+        env_keys: &["AI_GATEWAY_API_KEY"],
+        login: true,
+        missing_key_help: "missing API key: set AI_GATEWAY_API_KEY (or log in once interactively)",
+        default_model: "zai/glm-5.3-flash",
+    },
+    ProviderInfo {
+        name: "token-pass",
+        env_keys: &["AI_GATEWAY_API_KEY"],
+        login: true,
+        missing_key_help: "missing credential: set AI_GATEWAY_API_KEY (or log in once interactively)",
+        default_model: "zai/glm-5.3",
     },
 ];
 

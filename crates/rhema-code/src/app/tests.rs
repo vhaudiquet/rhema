@@ -1438,6 +1438,33 @@ fn fireworks_login_persists_the_key_without_a_base_url() {
 }
 
 #[test]
+fn token_pass_login_persists_the_key_without_a_base_url() {
+    let mut h = harness(None, None, Session::default());
+    let name = descend_to_credential(&mut h, LoginProvider::TokenPass);
+    assert_eq!(name, "Vercel Token Pass");
+    match &h.app.screen {
+        Screen::Settings(s) => {
+            let login = s.dialog.as_ref().unwrap();
+            assert_eq!(login.input_label(), "API key: ");
+        }
+        _ => panic!("expected the login screen"),
+    }
+    for c in "gw-key-01".chars() {
+        h.app.on_key(key(KeyCode::Char(c)));
+    }
+    let effects = h.app.on_key(key(KeyCode::Enter));
+    assert_eq!(effects, vec![]);
+    assert!(matches!(h.app.screen, Screen::Chat));
+    let stored = h.store.load().unwrap();
+    let effective = stored.effective(None);
+    let instance = &effective.instances["Vercel Token Pass"];
+    assert_eq!(instance.provider, "token-pass");
+    assert_eq!(instance.api_key.as_deref(), Some("gw-key-01"));
+    assert!(instance.base_url.is_none());
+    assert!(effective.model.is_none());
+}
+
+#[test]
 fn zai_login_persists_the_key_with_the_default_route() {
     let mut h = harness(None, None, Session::default());
     // GLM Coding Plan's row, the suggested name, and the key. The
@@ -1566,6 +1593,67 @@ fn a_fireworks_instance_keeps_its_stored_route_and_api() {
                 && base_url.as_deref() == Some("https://us.api.fireworks.ai/inference/v1")
         ),
         "the stored route and chat pin reach the backend"
+    );
+}
+
+#[test]
+fn a_token_pass_instance_reaches_its_backend_with_its_route() {
+    let mut profile = keyed_profile("anthropic", "k-a");
+    profile.upsert_instance(
+        "Vercel Token Pass",
+        rhema_config::ProviderInstance {
+            provider: "token-pass".into(),
+            api_key: Some("gw-key".into()),
+            secret_ref: None,
+            base_url: Some("https://proxy.internal/v1".into()),
+            api: None,
+            upstream: None,
+        },
+    );
+
+    let backend = Backend::from_kind("token-pass", &profile, None)
+        .expect("the stored Token Pass instance provides a key");
+    assert_eq!(backend.config_name(), "token-pass");
+    assert!(
+        matches!(
+            backend,
+            Backend::TokenPass {
+                ref api_key,
+                ref base_url,
+            } if api_key == "gw-key"
+                && base_url.as_deref() == Some("https://proxy.internal/v1")
+        ),
+        "the stored route reaches the Token Pass backend"
+    );
+}
+
+#[test]
+fn a_vercel_instance_reaches_its_backend_with_its_route() {
+    let mut profile = keyed_profile("anthropic", "k-a");
+    profile.upsert_instance(
+        "Vercel AI Gateway",
+        rhema_config::ProviderInstance {
+            provider: "vercel".into(),
+            api_key: Some("gw-key".into()),
+            secret_ref: None,
+            base_url: None,
+            api: None,
+            upstream: None,
+        },
+    );
+
+    let backend = Backend::from_kind("vercel", &profile, None)
+        .expect("the stored gateway instance provides a key");
+    assert_eq!(backend.config_name(), "vercel");
+    assert!(
+        matches!(
+            backend,
+            Backend::Vercel {
+                ref api_key,
+                base_url: None,
+            } if api_key == "gw-key"
+        ),
+        "the gateway backend carries the key and the home route"
     );
 }
 

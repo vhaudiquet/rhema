@@ -53,8 +53,9 @@ login in the active profile. Opening the page fetches each login
 independently, and a turn that finishes while the page is open refreshes
 them. GLM Coding Plan shows its 5-hour and weekly limits, OpenCode Go its
 5-hour, weekly, and monthly limits, Mistral its remaining budget,
-OpenRouter and DeepSeek their remaining credit, and GitHub Copilot its
-remaining premium requests. A provider without a usage endpoint says
+OpenRouter, DeepSeek, and Vercel AI Gateway their remaining credit,
+GitHub Copilot its remaining premium requests, and Vercel Token Pass its
+remaining pass credit. A provider without a usage endpoint says
 `not reported`; a failed fetch says so beside that login instead of
 showing an old figure. Each line is labeled `Usage left`. Percentages
 below 5% and dollar balances below $2 use the theme's error color. The
@@ -174,6 +175,12 @@ The picker reads `/v1/models`, including the served model name, context window (
 The add dialog offers **SubQ API** for pay-as-you-go credit and **SubQ Subscription** for SubQ Explorer or Adventurer plans. Both store the same console API key and speak to `api.subq.ai/v1`: plans add credit to the same organization balance, so one adapter serves both. `SUBQ_API_KEY` serves the rows for scripted setups.
 
 The picker lists only Savant models (`subq-savant-*`); Snap is SubQ's decision model and is filtered out. Savant always samples at temperature 1, so any other requested temperature is clamped to 1. Its reasoning arrives as an opaque encrypted `reasoning` string, is replayed unchanged on later assistant messages, and is never shown in the transcript.
+
+### Vercel AI Gateway and Token Pass
+
+The add dialog offers **Vercel AI Gateway** (metered) and **Vercel Token Pass** (subscription). Both store an AI Gateway API key and speak to `ai-gateway.vercel.sh/v1`, the OpenAI-compatible chat-completions surface, with model ids spelled `creator/model` (`zai/glm-5.3`). `AI_GATEWAY_API_KEY` serves both rows for scripted setups.
+
+The gateway row lists the whole catalog and lets the gateway route and fail over freely; usage draws the team's credit balance. The Token Pass row lists the featured open-weight models only and pins every request to the pass's provider (`providerOptions.gateway.only`), so featured-model requests draw the monthly allowance while credit remains and fail with the gateway's own `429` (5-hour window) or `403` (monthly credit) once it runs out, never silently billing the credit balance. The footer and the Providers page show the plan's figure from `GET /v1/credits`: the credit balance on the metered route, the pass's remaining monthly credit in Token Pass mode.
 
 ### OpenCode Go
 

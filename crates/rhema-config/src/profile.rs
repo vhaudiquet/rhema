@@ -236,6 +236,8 @@ impl Profile {
             "mistral-vibe" => self.api_key("mistral-vibe", secrets).is_some(),
             "subq" => self.api_key("subq", secrets).is_some(),
             "fireworks" => self.api_key("fireworks", secrets).is_some(),
+            "vercel" => self.api_key("vercel", secrets).is_some(),
+            "token-pass" => self.api_key("token-pass", secrets).is_some(),
             "google" => self.api_key("google", secrets).is_some(),
             // An unknown spelling never reads as google.
             _ => false,
@@ -591,12 +593,11 @@ impl Profile {
                 )
                 .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned()),
             ),
-            "openai" | "zai" | "opencode" | "mistral" | "mistral-vibe" | "subq" | "fireworks" => {
-                instance
-                    .base_url
-                    .clone()
-                    .filter(|url| !url.trim().is_empty())
-            }
+            "openai" | "zai" | "opencode" | "mistral" | "mistral-vibe" | "subq" | "fireworks"
+            | "vercel" | "token-pass" => instance
+                .base_url
+                .clone()
+                .filter(|url| !url.trim().is_empty()),
             _ => None,
         }
     }

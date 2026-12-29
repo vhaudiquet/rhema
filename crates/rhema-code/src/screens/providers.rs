@@ -41,6 +41,13 @@ pub enum LoginProvider {
     /// SubQ Savant through an Explorer or Adventurer plan, by the same
     /// API key; plans add credit to the same organization balance.
     SubQSubscription,
+    /// Vercel's AI Gateway, by API key: the whole catalog on the team's
+    /// metered credit balance.
+    Vercel,
+    /// The Vercel Token Pass subscription, by the same AI Gateway key:
+    /// the featured open-weight models on the monthly allowance, every
+    /// request pinned to the pass.
+    TokenPass,
 }
 
 impl LoginProvider {
@@ -59,7 +66,8 @@ impl LoginProvider {
             | Self::Copilot
             | Self::OpenCodeGo
             | Self::Zai
-            | Self::SubQSubscription => ProviderCategory::Subscription,
+            | Self::SubQSubscription
+            | Self::TokenPass => ProviderCategory::Subscription,
             Self::Google
             | Self::OpenRouter
             | Self::Anthropic
@@ -69,7 +77,8 @@ impl LoginProvider {
             | Self::OpenCode
             | Self::Mistral
             | Self::Fireworks
-            | Self::SubQ => ProviderCategory::Api,
+            | Self::SubQ
+            | Self::Vercel => ProviderCategory::Api,
             Self::LlamaCpp | Self::Strata | Self::QEngine => ProviderCategory::Local,
         }
     }
@@ -95,6 +104,8 @@ impl LoginProvider {
             Self::Fireworks => "Fireworks",
             Self::SubQ => "SubQ API",
             Self::SubQSubscription => "SubQ Subscription",
+            Self::Vercel => "Vercel AI Gateway",
+            Self::TokenPass => "Vercel Token Pass",
         }
     }
 
@@ -312,6 +323,11 @@ pub const PROVIDERS: &[ProviderEntry] = &[
         kind: LoginProvider::SubQSubscription,
         category: ProviderCategory::Subscription,
     },
+    ProviderEntry {
+        name: "Vercel Token Pass",
+        kind: LoginProvider::TokenPass,
+        category: ProviderCategory::Subscription,
+    },
     // API / Pay-as-you-go
     ProviderEntry {
         name: "Google Gemini",
@@ -336,6 +352,11 @@ pub const PROVIDERS: &[ProviderEntry] = &[
     ProviderEntry {
         name: "OpenRouter",
         kind: LoginProvider::OpenRouter,
+        category: ProviderCategory::Api,
+    },
+    ProviderEntry {
+        name: "Vercel AI Gateway",
+        kind: LoginProvider::Vercel,
         category: ProviderCategory::Api,
     },
     ProviderEntry {

@@ -38,6 +38,7 @@ use rhema_provider_openrouter::OpenRouterProvider;
 use rhema_provider_qengine::QEngineProvider;
 use rhema_provider_strata::StrataProvider;
 use rhema_provider_subq::SubQProvider;
+use rhema_provider_vercel::VercelProvider;
 
 /// Why a construction failed: a spelling no adapter answers to, or a
 /// kind whose credential the caller never resolved.
@@ -123,7 +124,9 @@ where
 /// than their tool handling (QEngine serves only chat completions and
 /// Anthropic messages) and their default dialect is the one every build
 /// serves. ChatGPT needs no choice, the Codex backend it drives is
-/// Responses-only.
+/// Responses-only. The vercel pair stays on chat completions, the
+/// surface every gateway model takes and the one the Token Pass pin's
+/// documentation spells.
 ///
 /// `upstream` is the request-root `provider` object OpenRouter's
 /// routing reads, the stored `UpstreamRouting` already serialized.
@@ -176,6 +179,24 @@ pub fn build(
             } else {
                 assembled(ChatGptProvider::new(keyed()?))
             }
+        }
+        // One adapter, two plans: the gateway itself, metered and free
+        // to route and fail over, and the Token Pass subscription,
+        // every request pinned to the pass's provider and the listing
+        // reduced to the featured models. Chat completions is the
+        // dialect both plans speak: the surface every gateway model
+        // takes, and the one the pass's routing documentation spells.
+        "vercel" | "token-pass" => {
+            let provider = if name == "token-pass" {
+                VercelProvider::token_pass(keyed()?)
+            } else {
+                VercelProvider::new(keyed()?)
+            };
+            let mut provider = provider;
+            if let Some(base_url) = non_blank(base_url) {
+                provider = provider.with_base_url(base_url);
+            }
+            assembled(provider)
         }
         "openai" => {
             let mut provider = OpenAiCompatibleProvider::new(keyed()?)
@@ -464,6 +485,8 @@ mod tests {
             "mistral",
             "mistral-vibe",
             "fireworks",
+            "vercel",
+            "token-pass",
         ] {
             let built = build(kind, Some("k"), None, None, None, None).expect("the kind builds");
             // One instance behind both seams: dropping either half

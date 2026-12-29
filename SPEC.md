@@ -193,6 +193,17 @@ Requested work has a durable record too. `rhema-submissions` keeps one ledger un
   a hard pin is `only` plus `allow_fallbacks: false`. Unset, the field stays off the body and the
   aggregator's price and availability rules decide. The add-instance flow does not ask for it yet,
   the stored field is the first surface.
+- ~~**How Vercel's AI Gateway and its Token Pass are served**~~, **decided:** one adapter
+  (`rhema-provider-vercel`) over the shared chat-completions core, two provider kinds on the same
+  key and endpoint. `vercel` is the gateway metered: the whole catalog, the gateway free to route
+  and fail over, the credit balance as the allowance figure. `token-pass` is the subscription:
+  the featured set only and every request pinned with the gateway's `providerOptions.gateway.only`
+  (`token-pass`), so usage draws the monthly allowance and runs out loudly (`429` window, `403`
+  monthly) instead of falling through to the credit balance behind the user's back. The routing
+  object's wire spelling is a dialect property (`UpstreamField`): OpenRouter's request-root
+  `provider` versus the gateway's `providerOptions.gateway`. Chat completions is both kinds'
+  dialect, the surface every gateway model takes and the pass documentation spells; the gateway's
+  `GET /v1/credits` answers both plans' figures.
 - ~~**How a hosted Anthropic-compatible endpoint is served**~~, **decided:** the same `AnthropicProvider` under a base override and bearer auth, not a new adapter: Z.ai's GLM Coding Plan (`ZAI_BASE_URL`) speaks the Messages dialect and only the header scheme differs (`with_bearer_auth`). It is its own provider kind (`zai`, `ZAI_API_KEY`) with an overridable stored route, and its traffic identifies honestly as `rhema`, never another client's mark; quota multipliers are a vendor conversation, not a header.
 - ~~**Where the name-to-adapter construction lives**~~, **decided:**
   `rhema-provider-registry`, one `build` per rhema-config `PROVIDERS`

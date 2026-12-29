@@ -493,6 +493,26 @@ async fn run_tui(args: Args, forced_onboard: bool) -> anyhow::Result<()> {
                                 .and_then(|(_, instance)| effective.instance_url(instance)),
                         })
                 }
+                ProviderChoice::Vercel => {
+                    effective
+                        .api_key("vercel", Some(&*secrets))
+                        .map(|api_key| Backend::Vercel {
+                            api_key,
+                            base_url: effective
+                                .instance_for_provider("vercel")
+                                .and_then(|(_, instance)| effective.instance_url(instance)),
+                        })
+                }
+                ProviderChoice::TokenPass => {
+                    effective
+                        .api_key("token-pass", Some(&*secrets))
+                        .map(|api_key| Backend::TokenPass {
+                            api_key,
+                            base_url: effective
+                                .instance_for_provider("token-pass")
+                                .and_then(|(_, instance)| effective.instance_url(instance)),
+                        })
+                }
             })
             .map(|backend| backend.with_chatgpt_store(&effective, Some(&secrets)));
     // A resume named by `--resume` is a path the user typed: a missing

@@ -4477,6 +4477,7 @@ dependencies = [
  "rhema-provider-opencode",
  "rhema-provider-openrouter",
  "rhema-provider-registry",
+ "rhema-provider-vercel",
  "rhema-runtime-kit",
  "rhema-sandbox",
  "rhema-sandbox-bwrap",
@@ -4949,6 +4950,7 @@ dependencies = [
  "rhema-provider-qengine",
  "rhema-provider-strata",
  "rhema-provider-subq",
+ "rhema-provider-vercel",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -4978,6 +4980,21 @@ dependencies = [
  "rhema-core",
  "rhema-provider",
  "rhema-provider-openai-compatible",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
+name = "rhema-provider-vercel"
+version = "0.6.6"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "rhema-core",
+ "rhema-provider",
+ "rhema-provider-openai-compatible",
+ "serde",
  "serde_json",
  "tokio",
  "wiremock",

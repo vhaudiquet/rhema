@@ -237,6 +237,26 @@ pub enum Backend {
         /// The instance's base URL, when it stored one.
         base_url: Option<String>,
     },
+    /// Vercel's AI Gateway, by API key: an instance may name a base URL
+    /// (a proxy speaking the gateway dialect); `None` speaks to the
+    /// public gateway. Metered: every model the catalog lists, billed
+    /// to the team's credit balance.
+    Vercel {
+        /// The resolved key (`env` first, stored second).
+        api_key: String,
+        /// The instance's base URL, when it stored one.
+        base_url: Option<String>,
+    },
+    /// The Vercel Token Pass subscription, by the same AI Gateway key
+    /// and endpoint: the featured open-weight models only, every
+    /// request pinned to the pass so usage draws the monthly allowance
+    /// and never the credit balance.
+    TokenPass {
+        /// The resolved key (`env` first, stored second).
+        api_key: String,
+        /// The instance's base URL, when it stored one.
+        base_url: Option<String>,
+    },
 }
 
 /// What a backend's credentials print as: the variant and endpoint
@@ -324,6 +344,16 @@ impl std::fmt::Debug for Backend {
                 .finish(),
             Self::SubQ { base_url, .. } => f
                 .debug_struct("SubQ")
+                .field("api_key", &REDACTED)
+                .field("base_url", base_url)
+                .finish(),
+            Self::Vercel { base_url, .. } => f
+                .debug_struct("Vercel")
+                .field("api_key", &REDACTED)
+                .field("base_url", base_url)
+                .finish(),
+            Self::TokenPass { base_url, .. } => f
+                .debug_struct("TokenPass")
                 .field("api_key", &REDACTED)
                 .field("base_url", base_url)
                 .finish(),
@@ -460,6 +490,26 @@ impl PartialEq for Backend {
                     base_url: ab,
                 },
                 Self::SubQ {
+                    api_key: bk,
+                    base_url: bb,
+                },
+            )
+            | (
+                Self::Vercel {
+                    api_key: ak,
+                    base_url: ab,
+                },
+                Self::Vercel {
+                    api_key: bk,
+                    base_url: bb,
+                },
+            )
+            | (
+                Self::TokenPass {
+                    api_key: ak,
+                    base_url: ab,
+                },
+                Self::TokenPass {
                     api_key: bk,
                     base_url: bb,
                 },
@@ -610,6 +660,22 @@ impl Backend {
             Backend::SubQ { api_key, base_url } => {
                 build("subq", Some(api_key), None, base_url.as_deref(), None, None)
             }
+            Backend::Vercel { api_key, base_url } => build(
+                "vercel",
+                Some(api_key),
+                None,
+                base_url.as_deref(),
+                None,
+                None,
+            ),
+            Backend::TokenPass { api_key, base_url } => build(
+                "token-pass",
+                Some(api_key),
+                None,
+                base_url.as_deref(),
+                None,
+                None,
+            ),
         }
         .expect("a Backend's own credentials build")
     }
@@ -633,6 +699,8 @@ impl Backend {
             Backend::MistralVibe { .. } => "mistral-vibe",
             Backend::Fireworks { .. } => "fireworks",
             Backend::SubQ { .. } => "subq",
+            Backend::Vercel { .. } => "vercel",
+            Backend::TokenPass { .. } => "token-pass",
         }
     }
 
@@ -959,6 +1027,19 @@ impl Backend {
                     api_key,
                     base_url: profile.instance_url(instance),
                 }),
+            "vercel" | "token-pass" => profile.instance_api_key(instance, secrets).map(|api_key| {
+                if instance.provider == "token-pass" {
+                    Backend::TokenPass {
+                        api_key,
+                        base_url: profile.instance_url(instance),
+                    }
+                } else {
+                    Backend::Vercel {
+                        api_key,
+                        base_url: profile.instance_url(instance),
+                    }
+                }
+            }),
             "google" => profile
                 .instance_api_key(instance, secrets)
                 .map(|api_key| Backend::Google { api_key }),
@@ -1061,6 +1142,20 @@ impl Backend {
                     api_key,
                     base_url: None,
                 }),
+            "vercel" => profile
+                .api_key("vercel", secrets)
+                .map(|api_key| Backend::Vercel {
+                    api_key,
+                    base_url: None,
+                }),
+            "token-pass" => {
+                profile
+                    .api_key("token-pass", secrets)
+                    .map(|api_key| Backend::TokenPass {
+                        api_key,
+                        base_url: None,
+                    })
+            }
             _ => None,
         }
     }
@@ -1069,7 +1164,15 @@ impl Backend {
     pub(crate) fn kind_reports_usage(kind: &str) -> bool {
         matches!(
             kind,
-            "openrouter" | "copilot" | "deepseek" | "zai" | "mistral" | "mistral-vibe" | "opencode"
+            "openrouter"
+                | "copilot"
+                | "deepseek"
+                | "zai"
+                | "mistral"
+                | "mistral-vibe"
+                | "opencode"
+                | "vercel"
+                | "token-pass"
         )
     }
 
@@ -1077,9 +1180,11 @@ impl Backend {
     /// one: prepaid credit on OpenRouter and DeepSeek, the seat's
     /// premium requests on Copilot, the Coding Plan's 5-hour and weekly
     /// windows on Z.ai, the Vibe plan's monthly budget on Mistral,
-    /// OpenCode Go's 5-hour, weekly, and monthly windows. `Ok(None)`
-    /// for the providers with no such endpoint, and for OpenCode's
-    /// Console route, the footer just never shows their badge.
+    /// OpenCode Go's 5-hour, weekly, and monthly windows, the gateway's
+    /// credit balance on Vercel, and the pass's remaining monthly
+    /// credit in Token Pass mode. `Ok(None)` for the providers with no
+    /// such endpoint, and for OpenCode's Console route, the footer just
+    /// never shows their badge.
     pub async fn subscription_usage(&self) -> Result<Option<Allowance>, String> {
         match self {
             Backend::OpenRouter { api_key, .. } => {
@@ -1120,6 +1225,12 @@ impl Backend {
             }
             Backend::MistralVibe { api_key, base_url } => {
                 mistral_allowance(api_key, base_url.as_deref(), true).await
+            }
+            Backend::Vercel { api_key, base_url } => {
+                vercel_allowance(api_key, base_url.as_deref(), false).await
+            }
+            Backend::TokenPass { api_key, base_url } => {
+                vercel_allowance(api_key, base_url.as_deref(), true).await
             }
             Backend::OpenCode {
                 api_key, base_url, ..
@@ -1176,6 +1287,32 @@ async fn mistral_allowance(
         provider = provider.with_base_url(base_url.to_owned());
     }
     provider.allowance().await.map_err(|err| err.to_string())
+}
+
+/// The Vercel plan's figure off the same provider the backend completes
+/// with, the stored instance's base URL honored the same way: the
+/// gateway's credit balance, the pass's remaining monthly credit in
+/// Token Pass mode. A team with no active Token Pass fails the pass
+/// figure, no badge over a wrong one.
+async fn vercel_allowance(
+    api_key: &str,
+    base_url: Option<&str>,
+    pass: bool,
+) -> Result<Option<Allowance>, String> {
+    let api_key = api_key.to_owned();
+    let mut provider = if pass {
+        rhema_provider_vercel::VercelProvider::token_pass(api_key)
+    } else {
+        rhema_provider_vercel::VercelProvider::new(api_key)
+    };
+    if let Some(base_url) = base_url.map(str::trim).filter(|url| !url.is_empty()) {
+        provider = provider.with_base_url(base_url.to_owned());
+    }
+    provider
+        .allowance()
+        .await
+        .map(Some)
+        .map_err(|err| err.to_string())
 }
 
 /// The fix for a config that names no usable provider: the startup gate

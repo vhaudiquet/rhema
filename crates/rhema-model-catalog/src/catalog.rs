@@ -175,6 +175,11 @@ const POLICIES: &[(&str, &str, Option<&str>, bool)] = &[
     ("subq", "subq", None, true),
     // Fireworks' public catalog prices its serverless models per token.
     ("fireworks", "fireworks-ai", None, true),
+    // The AI Gateway's catalog mirrors the gateway ids, per-token
+    // prices included. Both plans read the same block: the pass bills
+    // its allowance against exactly these list prices.
+    ("vercel", "vercel", None, true),
+    ("token-pass", "vercel", None, true),
 ];
 
 /// The row for a config spelling.

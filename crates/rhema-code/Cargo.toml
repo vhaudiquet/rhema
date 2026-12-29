@@ -76,6 +76,7 @@ rhema-provider-mistral = { path = "../rhema-provider-mistral", version = "0.6.6"
 rhema-provider-openai-compatible = { path = "../rhema-provider-openai-compatible", version = "0.6.6" }
 rhema-provider-opencode = { path = "../rhema-provider-opencode", version = "0.6.6" }
 rhema-provider-openrouter = { path = "../rhema-provider-openrouter", version = "0.6.6" }
+rhema-provider-vercel = { path = "../rhema-provider-vercel", version = "0.6.6" }
 # Derives for the saved session's usage-stats blob (src/sessions.rs);
 # the session types themselves live in rhema-core
 serde = { workspace = true }

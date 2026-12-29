@@ -63,6 +63,13 @@ pub enum ProviderChoice {
     /// SubQ Savant, by API key (API credits or a subscription plan).
     #[value(name = "subq")]
     SubQ,
+    /// Vercel's AI Gateway, by API key (metered, the whole catalog).
+    #[value(name = "vercel")]
+    Vercel,
+    /// The Vercel Token Pass subscription (featured models on the
+    /// monthly allowance).
+    #[value(name = "token-pass")]
+    TokenPass,
 }
 
 impl ProviderChoice {
@@ -87,6 +94,8 @@ impl ProviderChoice {
             Some("mistral-vibe") => Some(Self::MistralVibe),
             Some("fireworks") => Some(Self::Fireworks),
             Some("subq") => Some(Self::SubQ),
+            Some("vercel") => Some(Self::Vercel),
+            Some("token-pass") => Some(Self::TokenPass),
             _ => None,
         }
     }
@@ -111,6 +120,8 @@ impl ProviderChoice {
             Self::MistralVibe => "mistral-vibe",
             Self::Fireworks => "fireworks",
             Self::SubQ => "subq",
+            Self::Vercel => "vercel",
+            Self::TokenPass => "token-pass",
         }
     }
 }

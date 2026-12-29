@@ -1027,7 +1027,8 @@ fn the_dialog_groups_providers_under_their_categories() {
             LoginProvider::Copilot,
             LoginProvider::OpenCodeGo,
             LoginProvider::Zai,
-            LoginProvider::SubQSubscription
+            LoginProvider::SubQSubscription,
+            LoginProvider::TokenPass
         ]
     );
     // The group already names the plan, so the rows do not repeat it.
@@ -1037,6 +1038,7 @@ fn the_dialog_groups_providers_under_their_categories() {
     assert_eq!(providers[2].name, "OpenCode Go");
     assert_eq!(providers[3].name, "GLM Coding Plan");
     assert_eq!(providers[4].name, "SubQ Subscription");
+    assert_eq!(providers[5].name, "Vercel Token Pass");
     // The categories wrap at both ends.
     settings.handle_key(key(KeyCode::Up));
     assert_eq!(
@@ -1062,6 +1064,7 @@ fn the_dialog_groups_providers_under_their_categories() {
             LoginProvider::OpenAi,
             LoginProvider::OpenAiCompatible,
             LoginProvider::OpenRouter,
+            LoginProvider::Vercel,
             LoginProvider::DeepSeek,
             LoginProvider::Mistral,
             LoginProvider::Fireworks,
@@ -1094,6 +1097,8 @@ fn hosted_providers_go_straight_to_their_key() {
         LoginProvider::Fireworks,
         LoginProvider::SubQ,
         LoginProvider::SubQSubscription,
+        LoginProvider::Vercel,
+        LoginProvider::TokenPass,
     ] {
         let (settings, _) = descend_to_credential(provider);
         let dialog = settings.dialog.as_ref().unwrap();
