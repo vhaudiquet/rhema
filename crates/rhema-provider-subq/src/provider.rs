@@ -39,6 +39,7 @@ const SUBQ: Dialect = Dialect {
     sends_prompt_cache_key: PromptCacheKeyRoute::Chat,
     reasoning_effort: reasoning_effort_value,
     automatic_cache_control: no_cache_control,
+    upstream_field: rhema_provider_openai_compatible::wire::UpstreamField::Provider,
 };
 
 /// The HTTP client every instance uses: bounded connects and name

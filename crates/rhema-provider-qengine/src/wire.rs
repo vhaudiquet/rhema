@@ -35,6 +35,7 @@ pub const QENGINE: Dialect = Dialect {
     sends_prompt_cache_key: rhema_provider_openai_compatible::wire::PromptCacheKeyRoute::None,
     reasoning_effort: rhema_provider_openai_compatible::wire::reasoning_effort_value,
     automatic_cache_control: rhema_provider_openai_compatible::wire::no_cache_control,
+    upstream_field: rhema_provider_openai_compatible::wire::UpstreamField::Provider,
 };
 
 impl From<QEngineModel> for ModelCard {

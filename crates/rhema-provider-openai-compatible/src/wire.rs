@@ -180,6 +180,11 @@ pub struct Dialect {
     /// default, explicit opt-ins would be dead weight on servers that
     /// cache by themselves.
     pub automatic_cache_control: fn(&str) -> Option<Value>,
+    /// Where the driver's routing object serializes
+    /// ([`UpstreamField`]). `Provider` everywhere but the gateway
+    /// family: a field only one server documents stays off every other
+    /// body.
+    pub upstream_field: UpstreamField,
 }
 
 /// The effort spelling for dialects that never send one: the thinking
@@ -222,6 +227,20 @@ impl PromptCacheKeyRoute {
     }
 }
 
+/// Where a dialect's request-root routing object rides: the one body
+/// field the aggregators spell differently. The driver-facing value is
+/// the same either way, the routing preference the transport carries
+/// (`OpenAiCompatibleProvider::with_upstream`); only its wire spelling
+/// follows the addressed family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamField {
+    /// The request-root `provider` object, OpenRouter's spelling.
+    Provider,
+    /// The request-root `providerOptions` object with the routing
+    /// under its `gateway` key, Vercel AI Gateway's spelling.
+    GatewayOptions,
+}
+
 /// The annotation an opaque-reasoning dialect stores a text-only
 /// assistant turn's encrypted reasoning under: the core [`Message`] has
 /// no wire field for it, and SubQ requires the string replayed
@@ -244,6 +263,7 @@ pub const OPENAI_COMPATIBLE: Dialect = Dialect {
     sends_prompt_cache_key: PromptCacheKeyRoute::None,
     reasoning_effort: reasoning_effort_value,
     automatic_cache_control: no_cache_control,
+    upstream_field: UpstreamField::Provider,
 };
 
 /// OpenAI itself, home route: its own API, its own schema, so it takes
@@ -310,6 +330,13 @@ pub struct ChatCompletionRequest {
     /// and their drivers leave it unset.
     #[serde(rename = "provider", skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Value>,
+    /// The request-root `providerOptions` object when the dialect
+    /// routes there ([`Dialect::upstream_field`] at `GatewayOptions`),
+    /// Vercel AI Gateway's spelling, the routing under its `gateway`
+    /// key. Exactly one of this and [`Self::upstream`] carries the
+    /// driver's routing object.
+    #[serde(rename = "providerOptions", skip_serializing_if = "Option::is_none")]
+    pub provider_options: Option<Value>,
     /// The dialect's effort field, one entry under the server family's
     /// own key. Flattened so the wire sees `{"…effort_key": …}` at the
     /// top level, exactly where each family looks for it.
@@ -958,7 +985,12 @@ pub fn request_body_with(
             .chat()
             .then(|| req.params.session_id.clone())
             .flatten(),
-        upstream: upstream.cloned(),
+        upstream: (dialect.upstream_field == UpstreamField::Provider)
+            .then(|| upstream.cloned())
+            .flatten(),
+        provider_options: (dialect.upstream_field == UpstreamField::GatewayOptions)
+            .then(|| upstream.map(|value| serde_json::json!({ "gateway": value })))
+            .flatten(),
         effort: effort_field(req.params.thinking, dialect),
     }
 }

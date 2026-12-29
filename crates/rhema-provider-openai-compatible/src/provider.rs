@@ -85,10 +85,11 @@ pub struct OpenAiCompatibleProvider {
     /// Extra headers every request carries, routing metadata,
     /// editor identification, whatever the service demands.
     extra_headers: reqwest::header::HeaderMap,
-    /// The request-root `provider` object, when the caller narrowed the
-    /// upstream set. OpenRouter reads it; every other dialect ignores a
-    /// field no server of its family documents, and the caller leaves
-    /// it unset.
+    /// The routing object the caller narrowed the upstream set with,
+    /// serialized where the dialect's [`Dialect::upstream_field`] names
+    /// (`provider` for OpenRouter, `providerOptions.gateway` for the
+    /// Vercel AI Gateway). A dialect whose family documents no routing
+    /// field never gets one, and its callers leave this unset.
     upstream: Option<Value>,
 }
 
@@ -157,9 +158,11 @@ impl OpenAiCompatibleProvider {
         self
     }
 
-    /// Sets the request-root `provider` object a routing aggregator
-    /// reads, OpenRouter's upstream preference. `None` leaves the body
-    /// without the field, the default for every other server family.
+    /// Sets the routing object a routing aggregator reads, serialized
+    /// where the dialect spells it (OpenRouter's request-root
+    /// `provider`, the Vercel AI Gateway's `providerOptions.gateway`).
+    /// `None` leaves the body without the field, the default for every
+    /// other server family.
     pub fn with_upstream(mut self, upstream: Option<Value>) -> Self {
         self.upstream = upstream;
         self

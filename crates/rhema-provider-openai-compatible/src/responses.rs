@@ -71,8 +71,8 @@ use rhema_core::request::{ModelRequest, ThinkingEffort};
 use rhema_core::tool::ToolCall;
 
 use crate::wire::{
-    Dialect, OPENAI_COMPATIBLE, WireCopilotUsage, WirePromptTokensDetails, arguments_text,
-    joined_texts, parse_args, reasoning_effort_value,
+    Dialect, OPENAI_COMPATIBLE, UpstreamField, WireCopilotUsage, WirePromptTokensDetails,
+    arguments_text, joined_texts, parse_args, reasoning_effort_value,
 };
 
 // --- Request wire types (serialize) ---
@@ -132,6 +132,12 @@ pub struct ResponsesRequest {
     /// and their drivers leave it unset.
     #[serde(rename = "provider", skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Value>,
+    /// The request-root `providerOptions` object when the dialect
+    /// routes there, the same field the chat-completions body carries.
+    /// Exactly one of this and [`Self::upstream`] carries the driver's
+    /// routing object.
+    #[serde(rename = "providerOptions", skip_serializing_if = "Option::is_none")]
+    pub provider_options: Option<Value>,
     /// The thinking level, when the request sets a non-default one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<WireReasoning>,
@@ -321,7 +327,12 @@ pub fn request_body_with(
             .responses()
             .then(|| req.params.session_id.clone())
             .flatten(),
-        upstream: upstream.cloned(),
+        upstream: (dialect.upstream_field == UpstreamField::Provider)
+            .then(|| upstream.cloned())
+            .flatten(),
+        provider_options: (dialect.upstream_field == UpstreamField::GatewayOptions)
+            .then(|| upstream.map(|value| serde_json::json!({ "gateway": value })))
+            .flatten(),
         reasoning: reasoning(req.params.thinking),
     }
 }

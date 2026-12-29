@@ -70,6 +70,7 @@ pub const OPENROUTER: Dialect = Dialect {
     sends_prompt_cache_key: rhema_provider_openai_compatible::wire::PromptCacheKeyRoute::None,
     reasoning_effort: reasoning_effort_value,
     automatic_cache_control: cache_control_directive,
+    upstream_field: rhema_provider_openai_compatible::wire::UpstreamField::Provider,
 };
 
 /// The OpenRouter wire spelling of a thinking level: an effort object
