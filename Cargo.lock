@@ -4386,6 +4386,7 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "datealgo",
  "rhema-bash",
  "rhema-config",

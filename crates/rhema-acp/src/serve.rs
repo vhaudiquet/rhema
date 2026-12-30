@@ -35,15 +35,16 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodId, AuthenticateRequest,
     AuthenticateResponse, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate,
-    ContentBlock, ContentChunk, DeleteSessionRequest, DeleteSessionResponse, Implementation,
-    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
-    LoadSessionRequest, LoadSessionResponse, Meta, NewSessionRequest, NewSessionResponse,
-    PromptCapabilities, PromptRequest, PromptResponse, SessionCapabilities, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOption, SessionDeleteCapabilities, SessionId,
-    SessionInfoUpdate, SessionListCapabilities, SessionNotification, SessionStatus,
-    SessionStatusCapabilities, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
-    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ContentBlock, ContentChunk, DeleteSessionRequest, DeleteSessionResponse,
+    EmbeddedResourceResource, Implementation, InitializeRequest, InitializeResponse,
+    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, Meta,
+    NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse,
+    SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionDeleteCapabilities, SessionId, SessionInfoUpdate,
+    SessionListCapabilities, SessionNotification, SessionStatus, SessionStatusCapabilities,
+    SessionStatusRequest, SessionStatusResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -58,6 +59,9 @@ use tokio::sync::watch;
 
 use crate::approval::{AcpApproval, AlwaysMemory};
 use crate::backend;
+
+mod files;
+
 use crate::sink::{AcpSink, tool_kind};
 
 mod app;
@@ -177,7 +181,11 @@ async fn serve_connection(
                         .agent_capabilities(
                             AgentCapabilities::new()
                                 .load_session(true)
-                                .prompt_capabilities(PromptCapabilities::new().image(true))
+                                .prompt_capabilities(
+                                    PromptCapabilities::new()
+                                        .image(true)
+                                        .embedded_context(true),
+                                )
                                 .session_capabilities(
                                     SessionCapabilities::new()
                                         .list(SessionListCapabilities::new())
@@ -521,11 +529,10 @@ async fn serve_connection(
                     // needs its own Arc, and an AsyncFnMut closure may
                     // not give up what it captured.
                     let app = app.clone();
-                    let mut prompt = String::new();
-                    let mut images = Vec::new();
+                    let mut input = files::PromptInput::new();
                     for block in &request.prompt {
                         match block {
-                            ContentBlock::Text(text) => prompt.push_str(&text.text),
+                            ContentBlock::Text(text) => input.text.push_str(&text.text),
                             ContentBlock::Image(image) => {
                                 let media_type =
                                     rhema_core::ImageMediaType::parse(&image.mime_type)
@@ -535,18 +542,60 @@ async fn serve_connection(
                                                 image.mime_type
                                             ))
                                         })?;
-                                images.push(rhema_core::Image::new(media_type, image.data.as_str()));
+                                input.images.push(rhema_core::Image::new(
+                                    media_type,
+                                    image.data.as_str(),
+                                ));
                             }
-                            // Nothing beyond text and images is
-                            // advertised, so another block is a
-                            // client bug worth naming.
+                            ContentBlock::ResourceLink(link) => files::push_file(
+                                &mut input,
+                                &request.session_id.0,
+                                files::FileBlock::Link {
+                                    name: link.name.clone(),
+                                    uri: link.uri.clone(),
+                                },
+                            )?,
+                            ContentBlock::Resource(resource) => {
+                                files::push_file(
+                                    &mut input,
+                                    &request.session_id.0,
+                                    match &resource.resource {
+                                        EmbeddedResourceResource::TextResourceContents(text) => {
+                                            files::FileBlock::Text {
+                                                uri: text.uri.clone(),
+                                                mime: text.mime_type.clone(),
+                                                text: text.text.clone(),
+                                            }
+                                        }
+                                        EmbeddedResourceResource::BlobResourceContents(blob) => {
+                                            files::FileBlock::Blob {
+                                                uri: blob.uri.clone(),
+                                                mime: blob.mime_type.clone(),
+                                                b64: blob.blob.clone(),
+                                            }
+                                        }
+                                        // The enum is
+                                        // non_exhaustive; the SDK
+                                        // may add a kind before this
+                                        // crate updates.
+                                        _ => {
+                                            return Err(Error::invalid_request()
+                                                .data("unsupported resource payload"));
+                                        }
+                                    },
+                                )?;
+                            }
+                            // Nothing beyond text, images, and the
+                            // file blocks is advertised, so another
+                            // block is a client bug worth naming.
                             _ => {
                                 return Err(Error::invalid_request().data(
-                                    "only text and image prompt blocks are supported",
+                                    "only text, image, resource and resource_link prompt blocks are supported",
                                 ));
                             }
                         }
                     }
+                    let (prompt, images) = (input.text, input.images);
                     let session_id = request.session_id.clone();
                     // A prompt whose first line names one of the
                     // session's commands runs in place: the switch is

@@ -40,6 +40,8 @@ agent-client-protocol = { workspace = true, features = [
     "unstable_protocol_v2",
     "unstable_session_cursors",
 ] }
+# Attachment staging: a resource blob decodes to bytes
+base64 = "0.23"
 anyhow = "1"
 async-trait = { workspace = true }
 serde = { workspace = true }

@@ -23,14 +23,15 @@ use agent_client_protocol::v2::schema::{
     AbsolutePath, AgentAuthCapabilities, AgentCapabilities, AuthState, AuthStatusCapabilities,
     AuthStatusRequest, AuthStatusResponse, AvailableCommand, AvailableCommandInput,
     CancelSessionNotification, Command, ContentBlock, ContentChunk, DeleteSessionRequest,
-    DeleteSessionResponse, ErrorStopReason, ImageContent, Implementation, InitializeRequest,
-    InitializeResponse, ListSessionsRequest, ListSessionsResponse, MessageId, NewSessionRequest,
-    NewSessionResponse, Notice, NoticeSeverity, PromptCapabilities, PromptImageCapabilities,
-    PromptRequest, PromptResponse, ResumeSessionRequest, SessionCapabilities,
-    SessionDeleteCapabilities, SessionId, SessionInfo, SessionListCursor, SessionStatus,
-    SessionStatusCapabilities, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StateUpdate, StopReason,
-    TextCommandInput, TextContent, UpdateSessionNotification, UserMessage,
+    DeleteSessionResponse, EmbeddedResourceResource, ErrorStopReason, ImageContent, Implementation,
+    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse, MessageId,
+    NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity, PromptCapabilities,
+    PromptEmbeddedContextCapabilities, PromptImageCapabilities, PromptRequest, PromptResponse,
+    ResumeSessionRequest, SessionCapabilities, SessionDeleteCapabilities, SessionId, SessionInfo,
+    SessionListCursor, SessionStatus, SessionStatusCapabilities, SessionStatusRequest,
+    SessionStatusResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StateUpdate, StopReason, TextCommandInput, TextContent,
+    UpdateSessionNotification, UserMessage,
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, Error, on_receive_notification, on_receive_request};
@@ -97,7 +98,10 @@ pub async fn serve_v2_over(
                                 SessionCapabilities::new()
                                     .prompt(
                                         PromptCapabilities::new()
-                                            .image(PromptImageCapabilities::new()),
+                                            .image(PromptImageCapabilities::new())
+                                            .embedded_context(
+                                                PromptEmbeddedContextCapabilities::new(),
+                                            ),
                                     )
                                     .delete(SessionDeleteCapabilities::new())
                                     .status(SessionStatusCapabilities::new()),
@@ -703,15 +707,14 @@ async fn prompt(
     cx: ConnectionTo<Client>,
 ) -> Result<(), Error> {
     let session_id = request.session_id.clone();
-    let mut prompt = String::new();
-    let mut images = Vec::new();
+    let mut input = super::files::PromptInput::new();
     for block in &request.prompt {
         match block {
             ContentBlock::Text(text) => {
-                if !prompt.is_empty() {
-                    prompt.push('\n');
+                if !input.text.is_empty() {
+                    input.text.push('\n');
                 }
-                prompt.push_str(&text.text);
+                input.text.push_str(&text.text);
             }
             ContentBlock::Image(image) => {
                 let media_type = image.mime_type.0.as_ref();
@@ -722,16 +725,54 @@ async fn prompt(
                          image/gif and image/webp",
                     ))
                 })?;
-                images.push(rhema_core::Image::new(parsed, image.data.as_str()));
+                input
+                    .images
+                    .push(rhema_core::Image::new(parsed, image.data.as_str()));
             }
-            // Nothing beyond text and images is advertised, so
-            // another block is a client bug worth naming.
+            ContentBlock::ResourceLink(link) => super::files::push_file(
+                &mut input,
+                &session_id.0,
+                super::files::FileBlock::Link {
+                    name: link.name.clone(),
+                    uri: link.uri.clone(),
+                },
+            )?,
+            ContentBlock::Resource(resource) => super::files::push_file(
+                &mut input,
+                &session_id.0,
+                match &resource.resource {
+                    EmbeddedResourceResource::TextResourceContents(text) => {
+                        super::files::FileBlock::Text {
+                            uri: text.uri.clone(),
+                            mime: text.mime_type.as_ref().map(|mime| mime.0.to_string()),
+                            text: text.text.clone(),
+                        }
+                    }
+                    EmbeddedResourceResource::BlobResourceContents(blob) => {
+                        super::files::FileBlock::Blob {
+                            uri: blob.uri.clone(),
+                            mime: blob.mime_type.as_ref().map(|mime| mime.0.to_string()),
+                            b64: blob.blob.clone(),
+                        }
+                    }
+                    // The enum is non_exhaustive; the SDK may add a
+                    // kind before this crate updates.
+                    _ => {
+                        return Err(Error::invalid_request().data("unsupported resource payload"));
+                    }
+                },
+            )?,
+            // Nothing beyond text, images, and the file blocks is
+            // advertised, so another block is a client bug worth
+            // naming.
             _ => {
-                return Err(Error::invalid_request()
-                    .data("only text and image prompt blocks are supported"));
+                return Err(Error::invalid_request().data(
+                    "only text, image, resource and resource_link prompt blocks are supported",
+                ));
             }
         }
     }
+    let (prompt, images) = (input.text, input.images);
     // A fresh handle per call: the spawned turn task needs its own
     // Arc, and an AsyncFnMut closure may not give up what it captured.
     let message_id = MessageId::new(app.fresh_id());

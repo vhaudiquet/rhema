@@ -11,13 +11,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1::schema::{
-    AuthenticateRequest, CancelNotification, ContentBlock, DeleteSessionRequest, InitializeRequest,
+    AuthenticateRequest, BlobResourceContents, CancelNotification, ContentBlock,
+    DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, InitializeRequest,
     InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
     NewSessionRequest, NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
     SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory, SessionId,
     SessionNotification, SessionStatus, SessionStatusRequest, SessionStatusResponse, SessionUpdate,
-    SetSessionConfigOptionRequest, StopReason,
+    SetSessionConfigOptionRequest, StopReason, TextResourceContents,
 };
 use agent_client_protocol::{Channel, Client, on_receive_notification, on_receive_request};
 use rhema_acp::AcpOptions;
@@ -340,6 +341,95 @@ async fn a_prompt_streams_and_the_session_serves_again() {
             assert_eq!(
                 chunk_texts(&collected),
                 vec!["hello agent".to_owned(), "again".to_owned()]
+            );
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
+}
+
+/// A prompt's file blocks reach the model: the link spells its path,
+/// the small text resource joins inline, the image blob joins as an
+/// image, and the whole prompt answers EndTurn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_takes_links_and_embedded_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let linked = dir.path().join("trace.mp4");
+    std::fs::write(&linked, b"mp4 bytes").unwrap();
+    let updates = updates();
+
+    // 1x1 transparent PNG.
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    let permissions: Permissions = Arc::new(Mutex::new(Vec::new()));
+    let outcome = with_agent(
+        options(vec![reply("seen")], &session_dir),
+        updates,
+        permissions,
+        RequestPermissionOutcome::Cancelled,
+        async move |cx| {
+            let init = initialize(&cx).await;
+            assert!(init.agent_capabilities.prompt_capabilities.embedded_context);
+            let session = new_session(&cx, &workspace).await.session_id;
+            let response = cx
+                .send_request(PromptRequest::new(
+                    session.clone(),
+                    vec![
+                        ContentBlock::from("look at these"),
+                        ContentBlock::ResourceLink(ResourceLink::new(
+                            "trace.mp4",
+                            format!("file://{}", linked.display()),
+                        )),
+                        ContentBlock::Resource(EmbeddedResource::new(
+                            EmbeddedResourceResource::TextResourceContents(
+                                TextResourceContents::new("notes body", "file:///tmp/notes.txt")
+                                    .mime_type("text/plain"),
+                            ),
+                        )),
+                        ContentBlock::Resource(EmbeddedResource::new(
+                            EmbeddedResourceResource::BlobResourceContents(
+                                BlobResourceContents::new(PNG_B64, "file:///tmp/shot.png")
+                                    .mime_type("image/png"),
+                            ),
+                        )),
+                    ],
+                ))
+                .block_task()
+                .await
+                .expect("prompt");
+            assert_eq!(response.stop_reason, StopReason::EndTurn);
+
+            // What the model received: the prompt text carries the
+            // link's path and the inline notes, and the blob arrived
+            // as an image block.
+            let saved = saved_session(&session_dir, &session);
+            let user = saved
+                .history
+                .iter()
+                .rev()
+                .find(|message| message.role == Role::User)
+                .expect("the prompt sits in history");
+            let text = user
+                .content
+                .iter()
+                .find_map(|block| match block {
+                    Content::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .expect("the prompt carries text");
+            assert!(text.contains("look at these"));
+            assert!(text.contains(&linked.display().to_string()));
+            assert!(text.contains("notes body"));
+            assert_eq!(
+                user.content
+                    .iter()
+                    .filter(|block| matches!(block, Content::Image(_)))
+                    .count(),
+                1
             );
             Ok(())
         },

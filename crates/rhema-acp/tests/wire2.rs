@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
-    AuthState, AuthStatusRequest, AuthStatusResponse, CancelSessionNotification, ContentBlock,
-    Implementation, InitializeRequest, InitializeResponse, MessageId, NewSessionRequest,
+    AuthState, AuthStatusRequest, AuthStatusResponse, BlobResourceContents,
+    CancelSessionNotification, ContentBlock, EmbeddedResource, EmbeddedResourceResource,
+    Implementation, InitializeRequest, InitializeResponse, MediaType, MessageId, NewSessionRequest,
     NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
     SelectedPermissionOutcome, SessionStatus, SessionStatusRequest, SessionStatusResponse,
-    SessionUpdate, StateUpdate, TextContent, UpdateSessionNotification,
+    SessionUpdate, StateUpdate, TextContent, TextResourceContents, UpdateSessionNotification,
 };
 use agent_client_protocol::{Channel, Client, on_receive_notification, on_receive_request};
 use rhema_acp::AcpOptions;
@@ -250,6 +251,120 @@ fn saved_session(
         .load(&id)
         .expect("the store reads")
         .expect("the session exists")
+}
+
+/// v2's prompt takes the file blocks too: the capabilities advertise
+/// embedded context, the link spells its path, the small text resource
+/// joins inline, the image blob arrives as an image, and the prompt
+/// still answers on acceptance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_takes_links_and_embedded_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let session_dir = dir.path().join("sessions");
+    let linked = dir.path().join("trace.mp4");
+    std::fs::write(&linked, b"mp4 bytes").unwrap();
+    let updates = updates();
+
+    // 1x1 transparent PNG.
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    let outcome = with_agent(
+        options(vec![reply("seen")], &session_dir),
+        updates.clone(),
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+            PermissionOptionId::new("allow-once"),
+        )),
+        async move |cx| {
+            let init = initialize(&cx).await;
+            let prompt_caps = init
+                .capabilities
+                .session
+                .as_ref()
+                .and_then(|session| session.prompt.as_ref());
+            assert!(
+                prompt_caps.is_some_and(|prompt| prompt.embedded_context.is_some()),
+                "embedded context is advertised"
+            );
+
+            let session = new_session(&cx, &workspace).await;
+            let session_id = session.session_id.clone();
+            cx.send_request(PromptRequest::new(
+                session_id.clone(),
+                vec![
+                    ContentBlock::Text(TextContent::new("look at these")),
+                    ContentBlock::ResourceLink(ResourceLink::new(
+                        "trace.mp4",
+                        format!("file://{}", linked.display()),
+                    )),
+                    ContentBlock::Resource(EmbeddedResource::new(
+                        EmbeddedResourceResource::TextResourceContents(
+                            TextResourceContents::new("notes body", "file:///tmp/notes.txt")
+                                .mime_type(MediaType::new("text/plain")),
+                        ),
+                    )),
+                    ContentBlock::Resource(EmbeddedResource::new(
+                        EmbeddedResourceResource::BlobResourceContents(
+                            BlobResourceContents::new(PNG_B64, "file:///tmp/shot.png")
+                                .mime_type(MediaType::new("image/png")),
+                        ),
+                    )),
+                ],
+            ))
+            .block_task()
+            .await
+            .expect("prompt answers on acceptance");
+
+            // The acceptance response does not order the stream that
+            // follows: wait for the turn to close before reading the
+            // checkpoint.
+            wait_until(
+                &updates,
+                |seen| text_chunks(seen) == vec!["seen".to_owned()],
+                "the turn's text",
+            )
+            .await;
+            wait_until(
+                &updates,
+                |seen| state_flips(seen) == vec!["running", "idle"],
+                "the turn's close",
+            )
+            .await;
+
+            // What the model received: the prompt text carries the
+            // link's path and the inline notes, and the blob arrived
+            // as an image block.
+            let saved = saved_session(&session_dir, &session_id);
+            let user = saved
+                .history
+                .iter()
+                .rev()
+                .find(|message| message.role == Role::User)
+                .expect("the prompt sits in history");
+            let text = user
+                .content
+                .iter()
+                .find_map(|block| match block {
+                    Content::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .expect("the prompt carries text");
+            assert!(text.contains("look at these"));
+            assert!(text.contains(&linked.display().to_string()));
+            assert!(text.contains("notes body"));
+            assert_eq!(
+                user.content
+                    .iter()
+                    .filter(|block| matches!(block, Content::Image(_)))
+                    .count(),
+                1
+            );
+            Ok(())
+        },
+    )
+    .await;
+    let _ = outcome;
 }
 
 #[tokio::test(flavor = "multi_thread")]
