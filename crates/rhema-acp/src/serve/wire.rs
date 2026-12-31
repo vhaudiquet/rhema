@@ -17,6 +17,53 @@ pub(crate) fn initialize_meta(steering: bool) -> Meta {
     )])
 }
 
+/// Detects whether the client declared the JetBrains AIR namespace in
+/// its initialize `clientCapabilities._meta`. AIR clients get the
+/// `_meta.jetbrains.air` extension data; every other client gets only
+/// the standard ACP fields and the `rs.rhema/*` keys.
+pub(crate) fn is_air_client(client_meta: Option<&Meta>) -> bool {
+    client_meta
+        .and_then(|meta| meta.get("jetbrains"))
+        .and_then(|jb| jb.get("air"))
+        .is_some()
+}
+
+/// The AIR capabilities this agent advertises to an AIR client, in the
+/// initialize response `_meta.jetbrains.air`. Each entry maps to an
+/// extension rhema implements; the client declares the matching
+/// capability in its own initialize request to activate it.
+pub(crate) fn air_agent_capabilities() -> Vec<&'static str> {
+    vec![
+        "reasoningEfforts",
+        "recommendedValue",
+        "asyncTasks",
+        "nativeSubagentSessions",
+        "loadReplayEnd",
+    ]
+}
+
+/// The initialize response `_meta` for an AIR client: the AIR agent
+/// declaration under `_meta.jetbrains.air`, plus the shared `steering`
+/// key. Rhema's own `rs.rhema/capabilities` rides alongside for clients
+/// that read both namespaces.
+pub(crate) fn air_initialize_meta(steering: bool) -> Meta {
+    let mut meta = initialize_meta(steering);
+    meta.insert(
+        "jetbrains".to_owned(),
+        serde_json::json!({
+            "air": {
+                "version": 1,
+                "capabilities": air_agent_capabilities(),
+            }
+        }),
+    );
+    meta.insert(
+        "steering".to_owned(),
+        serde_json::json!({ "supported": steering }),
+    );
+    meta
+}
+
 /// The reasoning effort a switch value names. `Default` parses
 /// nowhere: over ACP it is not exposed, so a client cannot set it.
 pub(crate) fn effort_of(value: &str) -> Option<ThinkingEffort> {
@@ -202,6 +249,70 @@ pub(crate) fn card_meta(card: &rhema_provider::ModelCard) -> Option<Meta> {
         meta.insert("rs.rhema/vision".to_owned(), serde_json::json!(vision));
     }
     if meta.is_empty() { None } else { Some(meta) }
+}
+
+/// The AIR `reasoningEfforts` metadata for a model select option, under
+/// `_meta.jetbrains.air.reasoningEfforts`. Carries the effort levels
+/// the model advertises and the recommended level. Sent only to AIR
+/// clients; a model with no advertised levels gets no entry.
+pub(crate) fn air_reasoning_efforts_meta(
+    card: &rhema_provider::ModelCard,
+) -> Option<serde_json::Value> {
+    if card.reasoning_levels.is_empty() {
+        return None;
+    }
+    let values: Vec<&str> = card
+        .reasoning_levels
+        .iter()
+        .map(|effort| effort.as_str())
+        .collect();
+    // The recommended level is `medium` when the model offers it, else
+    // the first advertised level — the same rule the thinking select
+    // uses for its default row.
+    let recommended = if card
+        .reasoning_levels
+        .contains(&ThinkingEffort::Medium)
+    {
+        "medium"
+    } else {
+        values.first().copied().unwrap_or("medium")
+    };
+    Some(serde_json::json!({
+        "jetbrains": {
+            "air": {
+                "version": 1,
+                "reasoningEfforts": {
+                    "values": values,
+                    "recommended": recommended,
+                }
+            }
+        }
+    }))
+}
+
+/// The AIR `recommendedValue` metadata for a config option, under
+/// `_meta.jetbrains.air.recommendedValue`. Marks the recommended choice
+/// in a select so the client can highlight it.
+pub(crate) fn air_recommended_value_meta(recommended: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jetbrains": {
+            "air": {
+                "version": 1,
+                "recommendedValue": recommended,
+            }
+        }
+    })
+}
+
+/// Merges AIR metadata into an existing `_meta` map. The AIR keys live
+/// under `jetbrains.air` alongside any `rs.rhema/*` keys already
+/// present, so a client that reads both namespaces gets both.
+pub(crate) fn merge_air_meta(meta: &mut Meta, air: serde_json::Value) {
+    if let Some(obj) = air.as_object() {
+        for (key, value) in obj {
+            meta.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 /// Humanizes a token count the way the TUI's picker does: 1_048_576 →
@@ -418,17 +529,52 @@ impl ReplayAutomatic {
 }
 
 /// The extension metadata a desktop uses to render a finish as a status
-/// card rather than an ordinary notice or user bubble.
+/// card rather than an ordinary notice or user bubble. When `air` is
+/// true, the AIR `_meta.jetbrains.air` keys are merged alongside the
+/// `rs.rhema/*` keys.
 pub(crate) fn automatic_meta(
     notice: &rhema_runtime_kit::monitor::AutomaticNotice,
+    air: bool,
 ) -> serde_json::Map<String, serde_json::Value> {
-    serde_json::Map::from_iter([
+    let mut meta = serde_json::Map::from_iter([
         ("rs.rhema/automatic".to_owned(), serde_json::json!(true)),
         (
             "rs.rhema/kind".to_owned(),
             serde_json::json!(notice.kind.as_str()),
         ),
-    ])
+    ]);
+    if air {
+        merge_air_meta(&mut meta, serde_json::Value::Object(air_automatic_meta(notice)));
+    }
+    meta
+}
+
+/// The AIR metadata for an automatic finish notice, under
+/// `_meta.jetbrains.air`. A `Job` notice maps to the `asyncTasks`
+/// extension (background work that is not a subagent); a `Subagent`
+/// notice maps to `nativeSubagentSessions` (a native ACP child
+/// session). Sent only to AIR clients that declared the matching
+/// capability.
+pub(crate) fn air_automatic_meta(
+    notice: &rhema_runtime_kit::monitor::AutomaticNotice,
+) -> serde_json::Map<String, serde_json::Value> {
+    use rhema_runtime_kit::monitor::AutomaticKind;
+    let air_key = match notice.kind {
+        AutomaticKind::Job => "asyncTask",
+        AutomaticKind::Subagent => "subagent",
+    };
+    serde_json::Map::from_iter([(
+        "jetbrains".to_owned(),
+        serde_json::json!({
+            "air": {
+                "version": 1,
+                air_key: {
+                    "kind": notice.kind.as_str(),
+                    "text": notice.text,
+                }
+            }
+        }),
+    )])
 }
 
 /// Replays a restored history as session updates, live order, before
@@ -439,6 +585,7 @@ pub(crate) fn replay(
     session_id: &SessionId,
     session: &Session,
     notices: bool,
+    air: bool,
 ) {
     let automatic = ReplayAutomatic::new(session);
     let send_notice = |notice: rhema_runtime_kit::monitor::AutomaticNotice| {
@@ -450,7 +597,7 @@ pub(crate) fn replay(
                 agent_client_protocol::v1::schema::NoticeSeverity::Info,
                 notice.text.clone(),
             )
-            .meta(automatic_meta(&notice)),
+            .meta(automatic_meta(&notice, air)),
         );
         let _ = cx.send_notification(SessionNotification::new(session_id.clone(), update));
     };
@@ -523,7 +670,7 @@ mod automatic_card_tests {
         let meta = automatic_meta(&AutomaticNotice {
             kind: AutomaticKind::Job,
             text: "job finished".to_owned(),
-        });
+        }, false);
         assert_eq!(
             meta,
             serde_json::Map::from_iter([
@@ -531,6 +678,20 @@ mod automatic_card_tests {
                 ("rs.rhema/kind".to_owned(), serde_json::json!("job")),
             ])
         );
+    }
+
+    #[test]
+    fn automatic_wire_metadata_merges_air_keys_for_air_clients() {
+        let meta = automatic_meta(&AutomaticNotice {
+            kind: AutomaticKind::Job,
+            text: "job finished".to_owned(),
+        }, true);
+        assert_eq!(meta["rs.rhema/automatic"], serde_json::json!(true));
+        assert_eq!(meta["rs.rhema/kind"], serde_json::json!("job"));
+        assert!(meta.contains_key("jetbrains"));
+        let air = &meta["jetbrains"]["air"];
+        assert_eq!(air["version"], serde_json::json!(1));
+        assert!(air.get("asyncTask").is_some());
     }
 
     #[test]

@@ -176,6 +176,15 @@ async fn serve_connection(
                         .as_ref()
                         .is_some_and(|session| session.notices.is_some()),
                 );
+                let air = crate::serve::wire::is_air_client(
+                    request.client_capabilities.meta.as_ref(),
+                );
+                init_app.set_air_client(air);
+                let meta = if air {
+                    crate::serve::wire::air_initialize_meta(false)
+                } else {
+                    initialize_meta(false)
+                };
                 responder.respond(
                     InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(
@@ -203,7 +212,7 @@ async fn serve_connection(
                             ),
                         )])
                         .agent_info(Implementation::new("rhema", env!("CARGO_PKG_VERSION")))
-                        .meta(initialize_meta(false)),
+                        .meta(meta),
                 )
             },
             on_receive_request!(),
@@ -411,6 +420,7 @@ async fn serve_connection(
                         &request.session_id,
                         agent.session(),
                         app.notices(),
+                        app.air_client(),
                     );
                     let id = request.session_id.0.to_string();
                     let config_options =
@@ -795,7 +805,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                             agent_client_protocol::v1::schema::NoticeSeverity::Info,
                             card.text.clone(),
                         )
-                        .meta(crate::serve::wire::automatic_meta(&card)),
+                        .meta(crate::serve::wire::automatic_meta(&card, app.air_client())),
                     );
                     let _ =
                         cx.send_notification(SessionNotification::new(session_id.clone(), update));

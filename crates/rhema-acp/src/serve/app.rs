@@ -612,6 +612,12 @@ pub(crate) struct App {
     /// Whether this connection's client accepts v1 notice updates. V2
     /// notices need no capability negotiation.
     notices: AtomicBool,
+    /// Whether this connection's client declared the JetBrains AIR
+    /// namespace in its initialize `clientCapabilities._meta`. AIR
+    /// clients get `_meta.jetbrains.air` extension data alongside the
+    /// standard ACP fields; every other client gets only the standard
+    /// fields and the `rs.rhema/*` keys.
+    air_client: AtomicBool,
     /// The native saved-session root (`~/.cache/rhema/sessions`), where
     /// TUI and ACP sessions share workspace-scoped buckets. `None` when
     /// no cache dir exists (turns still run; only `session/load` across
@@ -721,6 +727,7 @@ impl App {
             mcp: Mutex::new(mcp),
             home,
             notices: AtomicBool::new(false),
+            air_client: AtomicBool::new(false),
             base_system,
             base,
             legacy,
@@ -1105,11 +1112,22 @@ impl App {
                 "Max thinking effort, the slowest answers, the hardest problems.",
             ),
         ];
+        let air = self.air_client();
         let options: Vec<SessionConfigSelectOption> = choices
             .iter()
             .map(|(effort, description)| {
-                SessionConfigSelectOption::new(effort_id(*effort), effort_name(*effort))
-                    .description(*description)
+                let mut opt = SessionConfigSelectOption::new(effort_id(*effort), effort_name(*effort))
+                    .description(*description);
+                if air {
+                    // AIR clients get a recommendedValue hint on the
+                    // medium option, matching the AIR convention.
+                    if *effort == ThinkingEffort::Medium {
+                        let mut meta = Meta::new();
+                        merge_air_meta(&mut meta, air_recommended_value_meta("medium"));
+                        opt = opt.meta(Some(meta));
+                    }
+                }
+                opt
             })
             .collect();
         SessionConfigOption::select("thinking", "Thinking", effort_id(exposed(current)), options)
@@ -1129,12 +1147,26 @@ impl App {
         model: &str,
         rows: &[backend::CatalogRow],
     ) -> Vec<SessionConfigOption> {
+        let air = self.air_client();
         let current = format!("{namespace}/{model}");
         let mut options = Vec::with_capacity(rows.len() + 1);
         let current_row = rows
             .iter()
             .find(|row| row.namespace == namespace && row.card.id == model);
         let current_card = current_row.map(|row| &row.card);
+
+        // Build the meta for the current model option: rhema card facts
+        // plus AIR reasoningEfforts when the client is AIR.
+        let current_meta = current_card.and_then(|card| {
+            let mut meta = card_meta(card).unwrap_or_default();
+            if air
+                && let Some(air_meta) = air_reasoning_efforts_meta(card)
+            {
+                merge_air_meta(&mut meta, air_meta);
+            }
+            if meta.is_empty() { None } else { Some(meta) }
+        });
+
         options.push(
             SessionConfigSelectOption::new(
                 current.clone(),
@@ -1146,17 +1178,24 @@ impl App {
                 Some(row) => card_description(row.provider, &row.card),
                 None => namespace.to_owned(),
             })
-            .meta(current_card.and_then(card_meta)),
+            .meta(current_meta),
         );
         for row in rows {
             let value = row.qualified();
             if value == current {
                 continue;
             }
+            let mut meta = card_meta(&row.card).unwrap_or_default();
+            if air
+                && let Some(air_meta) = air_reasoning_efforts_meta(&row.card)
+            {
+                merge_air_meta(&mut meta, air_meta);
+            }
+            let meta = if meta.is_empty() { None } else { Some(meta) };
             options.push(
                 SessionConfigSelectOption::new(value, option_name(&row.card))
                     .description(card_description(row.provider, &row.card))
-                    .meta(card_meta(&row.card)),
+                    .meta(meta),
             );
         }
         vec![
@@ -2186,6 +2225,14 @@ impl App {
 
     pub(crate) fn notices(&self) -> bool {
         self.notices.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_air_client(&self, enabled: bool) {
+        self.air_client.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn air_client(&self) -> bool {
+        self.air_client.load(Ordering::Relaxed)
     }
 
     /// Claims the one monitor task a session runtime may have.

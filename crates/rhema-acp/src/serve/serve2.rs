@@ -82,8 +82,15 @@ pub async fn serve_v2_over(
         .v2()
         .name("rhema")
         .on_receive_request(
-            async move |_request: InitializeRequest, responder, _cx| {
+            async move |request: InitializeRequest, responder, _cx| {
                 init_app.set_notices(true);
+                let air = super::wire::is_air_client(request.capabilities.meta.as_ref());
+                init_app.set_air_client(air);
+                let meta = if air {
+                    super::wire::air_initialize_meta(true)
+                } else {
+                    super::wire::initialize_meta(true)
+                };
                 responder.respond(
                     InitializeResponse::new(
                         ProtocolVersion::V2,
@@ -107,7 +114,7 @@ pub async fn serve_v2_over(
                                     .status(SessionStatusCapabilities::new()),
                             ),
                     )
-                    .meta(super::wire::initialize_meta(true)),
+                    .meta(meta),
                 )
             },
             on_receive_request!(),
@@ -259,7 +266,7 @@ fn commands_v2() -> Vec<AvailableCommand> {
 /// before the `session/resume` response: user and assistant text as
 /// message chunks, calls with their results as completed or failed
 /// tool calls. The v2 start of a call is a pending upsert.
-fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Session) {
+fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Session, air: bool) {
     use agent_client_protocol::v2::schema::{
         ContentChunk, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate,
     };
@@ -270,7 +277,7 @@ fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Sessio
             session_id,
             SessionUpdate::Notice(
                 Notice::new(NoticeSeverity::Info, notice.text.clone())
-                    .meta(super::wire::automatic_meta(&notice)),
+                    .meta(super::wire::automatic_meta(&notice, air)),
             ),
         );
     };
@@ -559,7 +566,7 @@ async fn resume_session(
         agent.session(),
         &changes,
     );
-    replay_v2(cx, &request.session_id, agent.session());
+    replay_v2(cx, &request.session_id, agent.session(), app.air_client());
     let selects = app.config_selects(&backend.namespace, &backend.model, app.thinking(), &catalog);
     let (context_size, pricing) = App::card_facts(&catalog, &backend.namespace, &backend.model);
     let slot = SessionSlot {
@@ -984,7 +991,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                     &session_id,
                     SessionUpdate::Notice(
                         Notice::new(NoticeSeverity::Info, card.text.clone())
-                            .meta(super::wire::automatic_meta(&card)),
+                            .meta(super::wire::automatic_meta(&card, app.air_client())),
                     ),
                 );
             }
