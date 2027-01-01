@@ -3,7 +3,7 @@
 //!
 //! The jobs themselves are the agent shell's: `job run` starts one
 //! through the backend, `job ls` lists this session's. The frontend
-//! holds one subscription to the backend's event stream (`gob events
+//! holds one subscription to the backend's event stream (`rjob events
 //! --all`, filtered on the session tag the macro writes into every job's
 //! description) and splits what arrives in two. A `job_added` or
 //! `job_started` feeds the status strip. A `job_stopped` or
@@ -39,7 +39,7 @@
 //! because a record left Running is the one a later resume recovers
 //! into the very announcement the model never deserved. The record
 //! and the event
-//! race now that latency is the daemon's emit: `gob stop` returns
+//! race now that latency is the daemon's emit: `rjob stop` returns
 //! before the macro's append lands, so an end re-reads the record once,
 //! a moment later, before minting.
 //!
@@ -79,13 +79,13 @@ const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const SLICE: Duration = Duration::from_millis(100);
 
 /// The grace a stop-record re-read gives the macro's append. The
-/// append follows `gob stop`'s exit within milliseconds; the event
+/// append follows `rjob stop`'s exit within milliseconds; the event
 /// can arrive first, because the daemon emits as it kills.
 const STOP_RECORD_GRACE: Duration = Duration::from_millis(300);
 
 /// How long the remote poller waits between two listings of a
-/// sandbox's gob. A sandbox has no event stream this process can hold:
-/// the gob daemon is behind SSH or HTTP, so the listing is the only
+/// sandbox's rjob. A sandbox has no event stream this process can hold:
+/// the rjob daemon is behind SSH or HTTP, so the listing is the only
 /// observation point. Short enough that a finished job reaches the
 /// model on the next step, long enough that the exec does not compete
 /// with the agent's own shell.
@@ -402,7 +402,7 @@ pub struct JobsHandle {
     session: String,
     /// Whether this handle reads a sandbox listing. The startup
     /// reconciler has no async path to that listing, so it registers
-    /// the job kind only for a local gob.
+    /// the job kind only for a local rjob.
     remote: bool,
 }
 
@@ -461,10 +461,10 @@ impl JobsHandle {
         })
     }
 
-    /// Starts the listing poller over a sandbox's own gob, or `None`
+    /// Starts the listing poller over a sandbox's own rjob, or `None`
     /// when there is no sandbox to poll.
     ///
-    /// The local [`Self::spawn`] holds `gob events` open. A sandboxed
+    /// The local [`Self::spawn`] holds `rjob events` open. A sandboxed
     /// session has no such stream: the daemon lives behind SSH or
     /// HTTP. This poller runs the job listing inside the sandbox on a
     /// timer, reconciles the listing exactly like a reconnect, and
@@ -523,7 +523,7 @@ impl JobsHandle {
     }
 
     /// Whether this feed reads a sandbox's listing rather than this
-    /// host's `gob events`.
+    /// host's `rjob events`.
     pub fn is_remote(&self) -> bool {
         self.remote
     }
@@ -1007,11 +1007,11 @@ kill "$2" 2>/dev/null"#,
                 continue;
             };
             // Scoping is the tag: a job another session started, or a
-            // hand-run `gob add`, never announces here.
+            // hand-run `rjob add`, never announces here.
             if event.row.session.as_deref() != Some(session.as_str()) {
                 continue;
             }
-            // The shell body appends its stop record after `gob stop`
+            // The shell body appends its stop record after `rjob stop`
             // returns, and the daemon emits as it kills, so at this
             // latency the record can lose the race. An end of a
             // tracked job re-reads the record once, a moment later,
@@ -1119,7 +1119,7 @@ async fn remote_listing(
 ) -> Option<(Vec<JobRow>, HashSet<StopRecord>)> {
     let tag = shquote(&jobs.session);
     let init = shquote(&jobs.init);
-    // The init file defines `job` and puts the installed `gob` on PATH.
+    // The init file defines `job` and puts the installed `rjob` on PATH.
     // The final `|| true` keeps the exec green when there is no stop
     // record: an absent record is the normal case, not a failed poll.
     let command = format!(
@@ -1633,7 +1633,7 @@ mod tests {
     #[cfg(unix)]
     fn a_subscription_delivers_a_real_stream_end_to_end() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let backend = dir.path().join("fake-gob");
+        let backend = dir.path().join("fake-rjob");
         std::fs::write(
             &backend,
             r#"#!/bin/sh

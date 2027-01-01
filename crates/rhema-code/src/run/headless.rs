@@ -244,7 +244,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
         if jobs_ephemeral {
             None
         } else if let Some(remote) = remote {
-            remote.gob.then(|| {
+            remote.rjob.then(|| {
                 let mut env = std::collections::BTreeMap::new();
                 env.insert(rhema_bash::jobs::VAR_SESSION.to_owned(), jobs_tag.clone());
                 env.insert(
@@ -276,7 +276,7 @@ pub(crate) async fn run_prompt(args: RunArgs, prompt: String) -> anyhow::Result<
     // The subscription is the notification feed: the one turn's driver
     // steers from it, so a job that dies mid-run is announced at the
     // next step boundary instead of waiting for a `job ls` that never
-    // comes. A local run holds `gob events`; a remote run polls the
+    // comes. A local run holds `rjob events`; a remote run polls the
     // sandbox's own listing, because its daemon is behind the backend.
     let jobs_feed = if sections.contains_key(&rhema_bash::runtime::Feature::Jobs) {
         match &sandboxed {

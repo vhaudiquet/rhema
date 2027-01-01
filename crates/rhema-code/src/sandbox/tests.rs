@@ -807,7 +807,7 @@ fn ssh_jobs_poll_the_runtime_keyed_session_file() {
         helper_dir: "/home/u/.cache/rhema/kit/3".into(),
         init: "/home/u/.cache/rhema/runtime/init.sh".into(),
         root: "/home/u/.cache/rhema/runtime".into(),
-        gob: true,
+        rjob: true,
     };
     let files = ssh_jobs_files(&remote, "work");
     let key = crate::shared_kit::runtime_session_key("work");
@@ -823,7 +823,7 @@ fn a_remote_kit_env_names_the_helper_and_the_session_state() {
         helper_dir: "/home/u/.cache/rhema/kit/3".into(),
         init: "/home/u/.cache/rhema/runtime/init.sh".into(),
         root: "/home/u/.cache/rhema/runtime".into(),
-        gob: true,
+        rjob: true,
     };
     let stub = |name: &str, bin: &str, mode: &str| {
         rhema_bash::runtime::Stub::new(name, bin, vec![mode.to_owned()]).unwrap()
@@ -895,7 +895,7 @@ async fn a_remote_vision_pull_reads_the_staged_file_and_consumes_it() {
 }
 
 #[test]
-fn the_static_sandbox_job_kit_drives_gob_from_shell() {
+fn the_static_sandbox_job_kit_drives_rjob_from_shell() {
     let kits = sandbox_stub_kits();
     let jobs = kits
         .iter()
@@ -908,8 +908,8 @@ fn the_static_sandbox_job_kit_drives_gob_from_shell() {
     assert_eq!(jobs.shells.len(), 1);
     assert_eq!(jobs.shells[0].name, "job");
     assert!(
-        jobs.shells[0].body.contains("gob list --json"),
-        "the macro drives gob directly"
+        jobs.shells[0].body.contains("rjob list --json"),
+        "the macro drives rjob directly"
     );
 }
 

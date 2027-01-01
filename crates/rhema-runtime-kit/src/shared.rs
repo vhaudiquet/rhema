@@ -123,7 +123,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = SharedRoot::new(dir.path());
         let wired = wire(&root, "k1", "tag");
-        assert!(wired.jobs.is_some(), "jobs wires without a host gob");
+        assert!(wired.jobs.is_some(), "jobs wires without a host rjob");
         assert!(wired.vision.is_some());
         assert!(root.session_dir("k1").join("jobs/session").is_file());
         assert!(root.session_dir("k1").join("vision/staging").is_dir());

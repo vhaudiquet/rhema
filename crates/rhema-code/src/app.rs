@@ -558,7 +558,7 @@ impl App {
             None => rhema_config::Home::discover().ok(),
         };
         let config_root = rhema_home.as_ref().map(|home| home.config.clone());
-        // A local session holds `gob events`; a sandboxed one polls
+        // A local session holds `rjob events`; a sandboxed one polls
         // its own listing, because the daemon is behind the backend.
         // Spawned before the screen builds, so the first session's
         // config chains the feed's steering with the subagent

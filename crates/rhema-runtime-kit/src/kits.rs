@@ -79,7 +79,7 @@ mod tests {
             helper_dir: "/home/u/.cache/rhema/kit/3".into(),
             init: "/home/u/.cache/rhema/runtime/init.sh".into(),
             root: "/home/u/.cache/rhema/runtime".into(),
-            gob: true,
+            rjob: true,
         };
         let mut jobs = Kit::new(
             Feature::Jobs,
@@ -114,6 +114,6 @@ mod tests {
         assert!(jobs.stubs.is_empty());
         assert_eq!(jobs.shells.len(), 1);
         assert_eq!(jobs.shells[0].name, "job");
-        assert!(jobs.shells[0].body.contains("gob list --json"));
+        assert!(jobs.shells[0].body.contains("rjob list --json"));
     }
 }

@@ -2,7 +2,7 @@
 
 > **Status:** implemented for jobs, vision, search, and decide.
 > `job`, `see`, `search`, and `decide` are shell text on every surface;
-> `job` needs `gob`, and `search` and `decide` hand their argv to a
+> `job` needs `rjob`, and `search` and `decide` hand their argv to a
 > per-session host endpoint. The `rhema` binary serves `__kit-version`
 > only. The sandbox installer still installs it as the kit's version
 > carrier, but no kit executes that copy; removing the install is the
@@ -22,7 +22,7 @@
 ## 0. Scope
 
 Four features reach the model through the same mechanism: a function
-defined in a `BASH_ENV` init file. `job` is shell text over `gob`.
+defined in a `BASH_ENV` init file. `job` is shell text over `rjob`.
 `see` is shell text that stages an image. `search` and `decide` are
 shell text over a per-session host endpoint: the function sends its
 argv to the host over a Unix socket, and the host resolves the profile,
@@ -173,7 +173,7 @@ when it is shared; without a root the tree is the sandbox's own (§3.2).
 ```text
 <runtime-root>/               # shared, when the backend mounts one
   bin/<version>/              # installed by the sandbox, not copied from the host
-    rhema                     # plus gob, which jobs needs
+    rhema                     # plus rjob, which jobs needs
   mcp/<session-key>/
     mcp.sock
   sessions/<session-key>/
@@ -303,8 +303,8 @@ capability says where the jobs daemon lives: the backend itself
 (ecrou). Jobs stay off when it is nowhere.
 
 Notifications are separate from placement. SSH and HTTP poll the
-sandbox's `gob` for job finishes; bwrap polls the `gob` inside its
-keeper; local holds `gob events`. Docker and LXD place the job macro
+sandbox's `rjob` for job finishes; bwrap polls the `rjob` inside its
+keeper; local holds `rjob events`. Docker and LXD place the job macro
 but have no feed yet.
 
 ## 5. Transport
@@ -397,7 +397,7 @@ Placement runs one probe and one install:
 2. **Install.** Otherwise run the published installer with
    `RHEMA_INSTALL_DIR=<private dir>`. It resolves the sandbox's
    `os_arch`, downloads that target's tarball, verifies the manifest's
-   sha256, and installs `rhema` there, with `gob` beside it when the
+   sha256, and installs `rhema` there, with `rjob` beside it when the
    platform carries one. The private dir is
    `<runtime-root>/bin/<version>/` when the root is shared and
    persistent, and a sandbox-side cache
@@ -432,7 +432,7 @@ same way.
 
 | feature | helper | shared state | bridge | secrets | note |
 |---|---|---|---|---|---|
-| jobs | install probe | yes: the jobs dir, or a pull | no | no | shell macro over `gob` on every surface |
+| jobs | install probe | yes: the jobs dir, or a pull | no | no | shell macro over `rjob` on every surface |
 | vision | no | yes: the staging dir, or a pull | no | no | shell macro; fs-disjoint pulls the staged files |
 | search | install probe | no | yes: host endpoint | yes: host-side chain | shell macro; host resolves and runs the chain |
 | decide | install probe | no | yes: host endpoint | yes: host-side instance | shell macro; host resolves and runs the instance |
@@ -529,7 +529,7 @@ and `decide` take the host-endpoint route:
    and the matrix/init tests; no behavior change; the local path stays a
    temp dir. Three days.
 2. **Shared placement and the installer.** The per-user root, the three
-   mounts, the probe/install/recheck path, and `gob`; docker first, then
+   mounts, the probe/install/recheck path, and `rjob`; docker first, then
    lxd; MCP first, then jobs and vision. The ecrou UDS spike runs here.
    Five to six days.
 3. **The small helper.** `rhema-cli`; the ssh install plus a remote
@@ -550,23 +550,23 @@ SSH and HTTP install into `$HOME/.cache/rhema` and read the init file
 and the per-session state from there.
 
 Vision works on every backend. Jobs work everywhere except ecrou, which
-boots a machine per command, so the gob daemon dies with it. Finish
+boots a machine per command, so the rjob daemon dies with it. Finish
 notifications work on local, bwrap, SSH, and HTTP; the mounted
 backends place the job macro but have no feed yet, so the model polls
 `job ls` there.
 
 bwrap cannot keep a process between commands. Its assembly starts a
-detached `gob events --all` in a bwrap without
+detached `rjob events --all` in a bwrap without
 `--die-with-parent`; that process holds the PID namespace and the
 daemon. The keeper's `XDG_STATE_HOME` points inside the runtime tree,
-so its `gob` daemon never reads the host's job list; jobs still run
+so its `rjob` daemon never reads the host's job list; jobs still run
 with the client's environment. The host waits for
-`$XDG_RUNTIME_DIR/gob/daemon.sock` to answer, then attaches the same
-poller SSH uses. `gob shutdown` stops the daemon; the event stream
+`$XDG_RUNTIME_DIR/rjob/daemon.sock` to answer, then attaches the same
+poller SSH uses. `rjob shutdown` stops the daemon; the event stream
 exits and the namespace takes the jobs with it. The runtime path is
 keyed by the conversation tag and the bwrap identity, not the process
 id, so a restarted Rhema can attach to a keeper still running. A
-switch to another sandbox calls `gob shutdown`; a clean exit leaves
+switch to another sandbox calls `rjob shutdown`; a clean exit leaves
 the keeper for the next process.
 Search and decide use the per-session host endpoint on local, Docker,
 LXD containers, ecrou, and SSH. HTTP has no host route, and an LXD VM
@@ -599,7 +599,7 @@ except ecrou, whose one-command rootfs would lose the install.
    A copy only works on the same OS and architecture, and a debug build
    is hundreds of megabytes. The published installer already detects
    the sandbox's `os_arch`, honors `RHEMA_INSTALL_DIR`, verifies the
-   tarball's sha256, and installs `gob` beside `rhema`. The small CLI
+   tarball's sha256, and installs `rjob` beside `rhema`. The small CLI
    target makes the install cheaper, not different.
 4. **MCP servers moved into the sandbox.** The host bridge and its
    socket are gone; `mcp-cli` runs in the sandbox and reads its own
@@ -610,7 +610,7 @@ except ecrou, whose one-command rootfs would lose the install.
 6. **Fail closed.** A kit that cannot be placed is absent from the
    prompt and the shell; it never half-works.
 7. **The init file is generated inside the sandbox and static per kit
-   version.** The function bodies are static (`job()` runs `gob`,
+   version.** The function bodies are static (`job()` runs `rjob`,
    `see()` stages an image, `search()` and `decide()` post to
    the host endpoint), and the per-session values are env. One file, no
    chain, no host write, no shared root.

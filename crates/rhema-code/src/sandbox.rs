@@ -148,7 +148,7 @@ pub struct Sandboxed {
 /// The two sandbox-side paths a jobs poller sources and reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JobsFiles {
-    /// The session init file, which defines `job` and puts `gob` on
+    /// The session init file, which defines `job` and puts `rjob` on
     /// `PATH`.
     pub init: String,
     /// The tag file the shell reads after a frontend retag.
@@ -156,7 +156,7 @@ pub(crate) struct JobsFiles {
 }
 
 /// The SSH poller reads the same runtime-keyed tag file the shell env
-/// names. The conversation tag is only the gob ownership filter; using
+/// names. The conversation tag is only the rjob ownership filter; using
 /// it as the directory key would make the poller watch a different file.
 fn ssh_jobs_files(remote: &rhema_sandbox::kit::SandboxKit, session_key: &str) -> JobsFiles {
     let key = crate::shared_kit::runtime_session_key(session_key);
@@ -818,7 +818,7 @@ impl Sandboxed {
 
     fn spawn_ssh_jobs(&self, tag: &str, session_key: &str) -> Option<crate::jobs::JobsHandle> {
         let remote = self.remote.as_ref()?;
-        if !remote.gob {
+        if !remote.rjob {
             return None;
         }
         let sandbox = self.sandbox.clone()?;
@@ -848,12 +848,12 @@ impl Sandboxed {
         let run = jobs_runtime(shared, tag, &self.target);
         let socket = job_socket(&run);
         if !socket_alive(&socket) {
-            let _ = std::fs::remove_dir_all(run.join("gob"));
-            let gob = jobs_gob(shared);
+            let _ = std::fs::remove_dir_all(run.join("rjob"));
+            let rjob = jobs_rjob(shared);
             let request = rhema_sandbox::RunRequest {
                 command: format!(
                     "exec {} events --all >/dev/null 2>&1",
-                    rhema_sandbox::exec_util::shquote(&gob.to_string_lossy())
+                    rhema_sandbox::exec_util::shquote(&rjob.to_string_lossy())
                 ),
                 cwd: PathBuf::from(&self.workspace),
                 timeout: Duration::ZERO,
@@ -886,7 +886,7 @@ impl Sandboxed {
     }
 
     /// Stops the bwrap keeper for `tag` on an explicit sandbox switch.
-    /// `gob shutdown` ends the keeper's event stream, the keeper's
+    /// `rjob shutdown` ends the keeper's event stream, the keeper's
     /// bwrap exits, and its PID namespace takes the daemon with it.
     pub(crate) fn stop_keeper(&self, tag: &str) {
         if self.choice != crate::args::SandboxChoice::Bwrap {
@@ -900,7 +900,7 @@ impl Sandboxed {
         if !socket_alive(&socket) {
             return;
         }
-        let _ = std::process::Command::new(jobs_gob(shared))
+        let _ = std::process::Command::new(jobs_rjob(shared))
             .arg("shutdown")
             .env("XDG_RUNTIME_DIR", &run)
             .stdin(Stdio::null())
@@ -910,8 +910,8 @@ impl Sandboxed {
     }
 
     /// The env a bwrap shell needs to reach the keeper: the runtime
-    /// dir `gob` uses and the socket the `job` macro checks before it
-    /// lets `gob` autostart a throwaway daemon.
+    /// dir `rjob` uses and the socket the `job` macro checks before it
+    /// lets `rjob` autostart a throwaway daemon.
     pub(crate) fn jobs_env(&self, tag: &str) -> std::collections::BTreeMap<String, String> {
         match (self.shared.as_ref(), self.choice) {
             (Some(shared), crate::args::SandboxChoice::Bwrap) => {
@@ -1142,13 +1142,13 @@ pub(crate) fn jobs_runtime(shared: &SharedRoot, tag: &str, target: &str) -> Path
         .join("run")
 }
 
-/// The socket `gob` creates under a runtime dir.
+/// The socket `rjob` creates under a runtime dir.
 pub(crate) fn job_socket(run: &Path) -> PathBuf {
-    run.join("gob/daemon.sock")
+    run.join("rjob/daemon.sock")
 }
 
 /// The keeper's environment: the runtime dir for the socket and a
-/// state dir of its own, so its `gob` daemon never reads or writes the
+/// state dir of its own, so its `rjob` daemon never reads or writes the
 /// host's job list. Jobs get the client's environment, not this one.
 fn keeper_env(
     shared: &SharedRoot,
@@ -1222,9 +1222,9 @@ fn ensure_private_jobs_dir(
     Ok(run)
 }
 
-/// The installed `gob`, host-visible beside the helper.
-fn jobs_gob(shared: &SharedRoot) -> PathBuf {
-    shared.install_dir(&KIT_VERSION.to_string()).join("gob")
+/// The installed `rjob`, host-visible beside the helper.
+fn jobs_rjob(shared: &SharedRoot) -> PathBuf {
+    shared.install_dir(&KIT_VERSION.to_string()).join("rjob")
 }
 
 /// Whether a Unix socket has a listener. The check never starts a
