@@ -33,11 +33,7 @@ pub(crate) fn is_air_client(client_meta: Option<&Meta>) -> bool {
 /// are fully implemented are listed; advertising an extension without
 /// implementing its wire contract misleads clients that declare it.
 pub(crate) fn air_agent_capabilities() -> Vec<&'static str> {
-    vec![
-        "reasoningEfforts",
-        "recommendedValue",
-        "loadReplayEnd",
-    ]
+    vec!["reasoningEfforts", "recommendedValue", "loadReplayEnd"]
 }
 
 /// The initialize response `_meta` for an AIR client: the AIR agent
@@ -267,10 +263,7 @@ pub(crate) fn air_reasoning_efforts_meta(
     // The recommended level is `medium` when the model offers it, else
     // the first advertised level — the same rule the thinking select
     // uses for its default row.
-    let recommended = if card
-        .reasoning_levels
-        .contains(&ThinkingEffort::Medium)
-    {
+    let recommended = if card.reasoning_levels.contains(&ThinkingEffort::Medium) {
         "medium"
     } else {
         values.first().copied().unwrap_or("medium")
@@ -384,8 +377,7 @@ pub(crate) fn subagent_settled_update(
             IdleStateUpdate::new().stop_reason(IdleStopReason::Cancelled)
         }
     };
-    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned()))
-        .state(StateUpdate::Idle(idle))
+    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned())).state(StateUpdate::Idle(idle))
 }
 
 /// Builds a `SessionMessage` carrying a subagent's launch prompt,
@@ -404,7 +396,9 @@ pub(crate) fn subagent_launch_message(
     )))
     .sender_session_id(parent.clone())
     .recipient_session_id(AcpSessionId::new(child.as_str().to_owned()))
-    .content(vec![ContentBlock::Text(TextContent::new(prompt.to_owned()))])
+    .content(vec![ContentBlock::Text(TextContent::new(
+        prompt.to_owned(),
+    ))])
 }
 
 /// V2: Builds a `SubagentUpdate` announcing a child session spawn.
@@ -437,8 +431,7 @@ pub(crate) fn subagent_settled_update_v2(
             IdleStateUpdate::new().stop_reason(StopReason::Cancelled)
         }
     };
-    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned()))
-        .state(StateUpdate::Idle(idle))
+    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned())).state(StateUpdate::Idle(idle))
 }
 
 /// V2: Builds a `SessionMessage` carrying a subagent's launch prompt.
@@ -456,7 +449,9 @@ pub(crate) fn subagent_launch_message_v2(
     )))
     .sender_session_id(parent.clone())
     .recipient_session_id(AcpSessionId::new(child.as_str().to_owned()))
-    .content(vec![ContentBlock::Text(TextContent::new(prompt.to_owned()))])
+    .content(vec![ContentBlock::Text(TextContent::new(
+        prompt.to_owned(),
+    ))])
 }
 
 /// Humanizes a token count the way the TUI's picker does: 1_048_576 →
