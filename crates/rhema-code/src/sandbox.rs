@@ -849,7 +849,10 @@ impl Sandboxed {
         let socket = job_socket(&run);
         if !socket_alive(&socket) {
             let _ = std::fs::remove_dir_all(run.join("rjob"));
-            let rjob = jobs_rjob(shared);
+            let Some(rjob) = keeper_rjob(shared) else {
+                crate::notices::warn("the bwrap jobs keeper has no rjob to run; jobs stay off");
+                return None;
+            };
             let request = rhema_sandbox::RunRequest {
                 command: format!(
                     "exec {} events --all >/dev/null 2>&1",
@@ -900,7 +903,10 @@ impl Sandboxed {
         if !socket_alive(&socket) {
             return;
         }
-        let _ = std::process::Command::new(jobs_rjob(shared))
+        let Some(rjob) = keeper_rjob(shared) else {
+            return;
+        };
+        let _ = std::process::Command::new(rjob)
             .arg("shutdown")
             .env("XDG_RUNTIME_DIR", &run)
             .stdin(Stdio::null())
@@ -1225,6 +1231,31 @@ fn ensure_private_jobs_dir(
 /// The installed `rjob`, host-visible beside the helper.
 fn jobs_rjob(shared: &SharedRoot) -> PathBuf {
     shared.install_dir(&KIT_VERSION.to_string()).join("rjob")
+}
+
+/// The `rjob` the bwrap keeper runs: the kit's copy when the kit
+/// carries one, else whatever `PATH` answers to. The installer skips
+/// fetching rjob into the kit when the host already has one, and the
+/// sandbox shells resolve the backend through that same PATH, so the
+/// keeper must too — a kit-only lookup strands every host whose
+/// backend predates this kit. The `ro` and `rw` postures map the
+/// whole host, so a PATH hit execs inside the keeper; the `none`
+/// posture only mounts the kit tree, which the kit-first order
+/// already prefers.
+fn keeper_rjob(shared: &SharedRoot) -> Option<PathBuf> {
+    keeper_rjob_in(shared, std::env::var_os("PATH"))
+}
+
+/// [`keeper_rjob`] on a named `PATH`, so the tests never race the
+/// process-global environment.
+fn keeper_rjob_in(shared: &SharedRoot, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let kit = jobs_rjob(shared);
+    if kit.exists() {
+        return Some(kit);
+    }
+    std::env::split_paths(path.as_ref()?)
+        .map(|dir| dir.join("rjob"))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Whether a Unix socket has a listener. The check never starts a

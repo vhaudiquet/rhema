@@ -925,3 +925,46 @@ fn the_bwrap_jobs_runtime_is_stable_and_path_safe() {
     );
     assert!(!first.to_string_lossy().contains(".."));
 }
+
+#[test]
+fn the_keeper_rjob_resolves_kit_first_then_path() {
+    // The kit copy wins even when a decoy sits earlier on PATH: the
+    // kit is what the runtime bind guarantees to mount.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rhema-keeper-rjob-{nanos}"));
+    let shared = rhema_sandbox::kit::SharedRoot::new(&root);
+    let kit = jobs_rjob(&shared);
+    std::fs::create_dir_all(kit.parent().unwrap()).unwrap();
+    std::fs::write(&kit, b"#!/bin/sh\n").unwrap();
+
+    let decoy = root.join("decoy");
+    std::fs::create_dir_all(&decoy).unwrap();
+    std::fs::write(decoy.join("rjob"), b"#!/bin/sh\n").unwrap();
+    let decoy_path = std::ffi::OsString::from(&decoy);
+
+    assert_eq!(
+        keeper_rjob_in(&shared, Some(decoy_path.clone())),
+        Some(kit.clone())
+    );
+
+    // No kit copy: the PATH answer, first directory that carries one.
+    std::fs::remove_file(&kit).unwrap();
+    assert_eq!(
+        keeper_rjob_in(&shared, Some(decoy_path)),
+        Some(decoy.join("rjob"))
+    );
+
+    // Nothing anywhere: no answer, and the caller keeps jobs off.
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(
+        keeper_rjob_in(&shared, Some(std::ffi::OsString::from(&empty))),
+        None
+    );
+    assert_eq!(keeper_rjob_in(&shared, None), None);
+
+    std::fs::remove_dir_all(&root).unwrap();
+}
