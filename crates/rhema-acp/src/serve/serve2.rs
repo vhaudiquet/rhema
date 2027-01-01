@@ -86,6 +86,16 @@ pub async fn serve_v2_over(
                 init_app.set_notices(true);
                 let air = super::wire::is_air_client(request.capabilities.meta.as_ref());
                 init_app.set_air_client(air);
+                // V2 has no standard `subagents` field in ClientCapabilities;
+                // the SDK always allows `subagent_update`. Detect support via
+                // `_meta` declaration, same pattern as AIR detection.
+                let subagents = request
+                    .capabilities
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("subagents"))
+                    .is_some();
+                init_app.set_subagents(subagents);
                 let meta = if air {
                     super::wire::air_initialize_meta(true)
                 } else {
@@ -995,7 +1005,12 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                 }
                 break;
             };
-            for card in poll.cards {
+            let crate::serve::app::AutomaticPoll {
+                cards,
+                route,
+                subagent_events,
+            } = poll;
+            for card in cards {
                 send(
                     &cx,
                     &session_id,
@@ -1005,7 +1020,49 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                     ),
                 );
             }
-            let Some(route) = poll.route else {
+            if app.subagents() {
+                for event in subagent_events {
+                    match event {
+                        crate::serve::app::SubagentLifecycleEvent::Started {
+                            child,
+                            def,
+                            prompt,
+                        } => {
+                            send(
+                                &cx,
+                                &session_id,
+                                SessionUpdate::SubagentUpdate(
+                                    super::wire::subagent_started_update_v2(&child, &def),
+                                ),
+                            );
+                            send(
+                                &cx,
+                                &session_id,
+                                SessionUpdate::SessionMessage(
+                                    super::wire::subagent_launch_message_v2(
+                                        &session_id,
+                                        &child,
+                                        &prompt,
+                                    ),
+                                ),
+                            );
+                        }
+                        crate::serve::app::SubagentLifecycleEvent::Settled {
+                            child,
+                            outcome,
+                        } => {
+                            send(
+                                &cx,
+                                &session_id,
+                                SessionUpdate::SubagentUpdate(
+                                    super::wire::subagent_settled_update_v2(&child, &outcome),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            let Some(route) = route else {
                 app.flush_automatic(&id);
                 continue;
             };

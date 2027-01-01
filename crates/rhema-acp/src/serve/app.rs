@@ -590,6 +590,27 @@ pub(crate) struct AutomaticPoll {
     /// The prompt is routed in the same critical section that drained
     /// the feeds. No client prompt or eviction can slip between them.
     pub(crate) route: Option<Route>,
+    /// Subagent lifecycle events drained this tick: starts (child
+    /// spawned) and settles (child finished). The ledger submission
+    /// already happened inside `poll_automatic`; these are for the
+    /// monitor to announce as `SubagentUpdate` / `session_message`.
+    pub(crate) subagent_events: Vec<SubagentLifecycleEvent>,
+}
+
+/// One subagent lifecycle transition drained from the registry.
+pub(crate) enum SubagentLifecycleEvent {
+    /// A child session spawned: announce it with `SubagentUpdate`
+    /// (state=running) and send its launch prompt as `session_message`.
+    Started {
+        child: rhema_session_store::SessionId,
+        def: String,
+        prompt: String,
+    },
+    /// A child session settled: update its `SubagentUpdate` state.
+    Settled {
+        child: rhema_session_store::SessionId,
+        outcome: rhema_submissions::Outcome,
+    },
 }
 
 pub(crate) struct App {
@@ -618,6 +639,11 @@ pub(crate) struct App {
     /// standard ACP fields; every other client gets only the standard
     /// fields and the `rs.rhema/*` keys.
     air_client: AtomicBool,
+    /// Whether this connection's client advertised the `subagents`
+    /// capability in `clientCapabilities`. When true, subagent child
+    /// sessions are announced via `SubagentUpdate` and their traffic
+    /// is routed under the child's session id.
+    subagents: AtomicBool,
     /// The native saved-session root (`~/.cache/rhema/sessions`), where
     /// TUI and ACP sessions share workspace-scoped buckets. `None` when
     /// no cache dir exists (turns still run; only `session/load` across
@@ -728,6 +754,7 @@ impl App {
             home,
             notices: AtomicBool::new(false),
             air_client: AtomicBool::new(false),
+            subagents: AtomicBool::new(false),
             base_system,
             base,
             legacy,
@@ -2235,6 +2262,14 @@ impl App {
         self.air_client.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn set_subagents(&self, enabled: bool) {
+        self.subagents.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn subagents(&self) -> bool {
+        self.subagents.load(Ordering::Relaxed)
+    }
+
     /// Claims the one monitor task a session runtime may have.
     pub(crate) fn claim_monitor(&self, id: &str) -> bool {
         self.runtime_for(id)
@@ -2272,6 +2307,7 @@ impl App {
                 .map(|card| card.at(after))
                 .collect();
         let mut lines = Vec::new();
+        let mut subagent_events: Vec<SubagentLifecycleEvent> = Vec::new();
         if let Some(handle) = subagents.as_ref() {
             cards.extend(
                 handle
@@ -2296,6 +2332,91 @@ impl App {
                             text,
                         }),
                 );
+            }
+            // Drain subagent lifecycle events for SubagentUpdate
+            // announcements. Only when the agent is home: the ledger
+            // submission needs `agent.session_mut()`, and a destructive
+            // read while the agent is checked out would lose the events.
+            if let Some(agent) = slot.agent.as_mut() {
+                for start in handle.take_starts() {
+                    let payload = serde_json::to_value(rhema_subagents::Payload {
+                        child: start.child.clone(),
+                        def: start.def.clone(),
+                        prompt: start.prompt.clone(),
+                        model: start.model.clone(),
+                    })
+                    .unwrap_or(serde_json::Value::Null);
+                    let at = rhema_submissions::now();
+                    if let Ok(record) = rhema_submissions::submit(
+                        agent.session_mut(),
+                        rhema_subagents::kind::kind(),
+                        payload,
+                        at,
+                    ) {
+                        let _ = rhema_submissions::start(
+                            agent.session_mut(),
+                            &record.id,
+                            at,
+                            None,
+                        );
+                    }
+                    subagent_events.push(SubagentLifecycleEvent::Started {
+                        child: start.child,
+                        def: start.def,
+                        prompt: start.prompt,
+                    });
+                }
+                let settled = handle.take_settled();
+                if !settled.is_empty() {
+                    let running: Vec<(
+                        rhema_submissions::SubmissionId,
+                        rhema_session_store::SessionId,
+                    )> = rhema_submissions::snapshot(agent.session())
+                        .map(|snapshot| {
+                            snapshot
+                                .iter()
+                                .filter(|record| {
+                                    record.kind.as_str() == rhema_subagents::kind::NAME
+                                        && record.status == rhema_submissions::Status::Running
+                                })
+                                .filter_map(|record| {
+                                    serde_json::from_value::<rhema_subagents::Payload>(
+                                        record.payload.clone(),
+                                    )
+                                    .ok()
+                                    .map(|payload| (record.id.clone(), payload.child))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for finish in settled {
+                        subagent_events.push(SubagentLifecycleEvent::Settled {
+                            child: finish.child.clone(),
+                            outcome: finish.outcome.clone(),
+                        });
+                        let Some((id, _)) =
+                            running.iter().find(|(_, child)| child == &finish.child)
+                        else {
+                            continue;
+                        };
+                        let at = rhema_submissions::now();
+                        let mut result = rhema_submissions::settle(
+                            agent.session_mut(),
+                            id,
+                            finish.outcome.clone(),
+                            at,
+                        );
+                        if result.is_err() {
+                            let _ = rhema_submissions::retry(agent.session_mut(), id, at);
+                            result = rhema_submissions::settle(
+                                agent.session_mut(),
+                                id,
+                                finish.outcome.clone(),
+                                at,
+                            );
+                        }
+                    }
+                }
             }
         }
         if let Some(handle) = runtime.jobs.as_deref() {
@@ -2364,7 +2485,11 @@ impl App {
             }))
         });
         let cards = cards.into_iter().map(|card| card.notice).collect();
-        Some(AutomaticPoll { cards, route })
+        Some(AutomaticPoll {
+            cards,
+            route,
+            subagent_events,
+        })
     }
 
     /// Volunteers the slot's listing facts into the session's

@@ -180,6 +180,7 @@ async fn serve_connection(
                     request.client_capabilities.meta.as_ref(),
                 );
                 init_app.set_air_client(air);
+                init_app.set_subagents(request.client_capabilities.subagents.is_some());
                 let meta = if air {
                     crate::serve::wire::air_initialize_meta(false)
                 } else {
@@ -806,8 +807,13 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                 }
                 break;
             };
+            let crate::serve::app::AutomaticPoll {
+                cards,
+                route,
+                subagent_events,
+            } = poll;
             if app.notices() {
-                for card in poll.cards {
+                for card in cards {
                     let update = SessionUpdate::Notice(
                         agent_client_protocol::v1::schema::Notice::new(
                             agent_client_protocol::v1::schema::NoticeSeverity::Info,
@@ -819,7 +825,49 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                         cx.send_notification(SessionNotification::new(session_id.clone(), update));
                 }
             }
-            let Some(route) = poll.route else {
+            if app.subagents() {
+                for event in subagent_events {
+                    match event {
+                        crate::serve::app::SubagentLifecycleEvent::Started {
+                            child,
+                            def,
+                            prompt,
+                        } => {
+                            let update = SessionUpdate::SubagentUpdate(
+                                crate::serve::wire::subagent_started_update(&child, &def),
+                            );
+                            let _ = cx.send_notification(SessionNotification::new(
+                                session_id.clone(),
+                                update,
+                            ));
+                            let msg = SessionUpdate::SessionMessage(
+                                crate::serve::wire::subagent_launch_message(
+                                    &session_id,
+                                    &child,
+                                    &prompt,
+                                ),
+                            );
+                            let _ = cx.send_notification(SessionNotification::new(
+                                session_id.clone(),
+                                msg,
+                            ));
+                        }
+                        crate::serve::app::SubagentLifecycleEvent::Settled {
+                            child,
+                            outcome,
+                        } => {
+                            let update = SessionUpdate::SubagentUpdate(
+                                crate::serve::wire::subagent_settled_update(&child, &outcome),
+                            );
+                            let _ = cx.send_notification(SessionNotification::new(
+                                session_id.clone(),
+                                update,
+                            ));
+                        }
+                    }
+                }
+            }
+            let Some(route) = route else {
                 app.flush_automatic(&id);
                 continue;
             };

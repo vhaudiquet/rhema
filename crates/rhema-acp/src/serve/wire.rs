@@ -351,6 +351,114 @@ pub(crate) fn air_permission_meta(title: &str, description: Option<&str>) -> Met
     )])
 }
 
+/// Builds a `SubagentUpdate` announcing a child session spawn.
+/// The child is running; the title is the subagent's job label.
+pub(crate) fn subagent_started_update(
+    child: &rhema_session_store::SessionId,
+    title: &str,
+) -> agent_client_protocol::v1::schema::SubagentUpdate {
+    use agent_client_protocol::v1::schema::{
+        RunningStateUpdate, SessionId as AcpSessionId, StateUpdate, SubagentUpdate,
+    };
+    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned()))
+        .title(title.to_owned())
+        .state(StateUpdate::Running(RunningStateUpdate::new()))
+}
+
+/// Builds a `SubagentUpdate` marking a child session as settled.
+/// The state is `Idle` for a clean finish, with a stop reason for
+/// failures or cancellation.
+pub(crate) fn subagent_settled_update(
+    child: &rhema_session_store::SessionId,
+    outcome: &rhema_submissions::Outcome,
+) -> agent_client_protocol::v1::schema::SubagentUpdate {
+    use agent_client_protocol::v1::schema::{
+        IdleStateUpdate, IdleStopReason, SessionId as AcpSessionId, StateUpdate, SubagentUpdate,
+    };
+    let idle = match outcome {
+        rhema_submissions::Outcome::Done => IdleStateUpdate::new(),
+        rhema_submissions::Outcome::Failed { .. } => {
+            IdleStateUpdate::new().stop_reason(IdleStopReason::Refusal)
+        }
+        rhema_submissions::Outcome::Cancelled => {
+            IdleStateUpdate::new().stop_reason(IdleStopReason::Cancelled)
+        }
+    };
+    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned()))
+        .state(StateUpdate::Idle(idle))
+}
+
+/// Builds a `SessionMessage` carrying a subagent's launch prompt,
+/// sent from the parent session to the child session.
+pub(crate) fn subagent_launch_message(
+    parent: &agent_client_protocol::v1::schema::SessionId,
+    child: &rhema_session_store::SessionId,
+    prompt: &str,
+) -> agent_client_protocol::v1::schema::SessionMessage {
+    use agent_client_protocol::v1::schema::{
+        ContentBlock, MessageId, SessionId as AcpSessionId, SessionMessage, TextContent,
+    };
+    SessionMessage::new(MessageId::new(format!(
+        "subagent-launch-{}",
+        child.as_str()
+    )))
+    .sender_session_id(parent.clone())
+    .recipient_session_id(AcpSessionId::new(child.as_str().to_owned()))
+    .content(vec![ContentBlock::Text(TextContent::new(prompt.to_owned()))])
+}
+
+/// V2: Builds a `SubagentUpdate` announcing a child session spawn.
+pub(crate) fn subagent_started_update_v2(
+    child: &rhema_session_store::SessionId,
+    title: &str,
+) -> agent_client_protocol::v2::schema::SubagentUpdate {
+    use agent_client_protocol::v2::schema::{
+        RunningStateUpdate, SessionId as AcpSessionId, StateUpdate, SubagentUpdate,
+    };
+    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned()))
+        .title(title.to_owned())
+        .state(StateUpdate::Running(RunningStateUpdate::new()))
+}
+
+/// V2: Builds a `SubagentUpdate` marking a child session as settled.
+pub(crate) fn subagent_settled_update_v2(
+    child: &rhema_session_store::SessionId,
+    outcome: &rhema_submissions::Outcome,
+) -> agent_client_protocol::v2::schema::SubagentUpdate {
+    use agent_client_protocol::v2::schema::{
+        IdleStateUpdate, SessionId as AcpSessionId, StateUpdate, StopReason, SubagentUpdate,
+    };
+    let idle = match outcome {
+        rhema_submissions::Outcome::Done => IdleStateUpdate::new(),
+        rhema_submissions::Outcome::Failed { .. } => {
+            IdleStateUpdate::new().stop_reason(StopReason::Refusal)
+        }
+        rhema_submissions::Outcome::Cancelled => {
+            IdleStateUpdate::new().stop_reason(StopReason::Cancelled)
+        }
+    };
+    SubagentUpdate::new(AcpSessionId::new(child.as_str().to_owned()))
+        .state(StateUpdate::Idle(idle))
+}
+
+/// V2: Builds a `SessionMessage` carrying a subagent's launch prompt.
+pub(crate) fn subagent_launch_message_v2(
+    parent: &agent_client_protocol::v2::schema::SessionId,
+    child: &rhema_session_store::SessionId,
+    prompt: &str,
+) -> agent_client_protocol::v2::schema::SessionMessage {
+    use agent_client_protocol::v2::schema::{
+        ContentBlock, MessageId, SessionId as AcpSessionId, SessionMessage, TextContent,
+    };
+    SessionMessage::new(MessageId::new(format!(
+        "subagent-launch-{}",
+        child.as_str()
+    )))
+    .sender_session_id(parent.clone())
+    .recipient_session_id(AcpSessionId::new(child.as_str().to_owned()))
+    .content(vec![ContentBlock::Text(TextContent::new(prompt.to_owned()))])
+}
+
 /// Humanizes a token count the way the TUI's picker does: 1_048_576 →
 /// "1.0M", 131_072 → "131k", small counts stay raw.
 pub(crate) fn format_tokens(limit: u64) -> String {
