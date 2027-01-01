@@ -852,10 +852,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                                 msg,
                             ));
                         }
-                        crate::serve::app::SubagentLifecycleEvent::Settled {
-                            child,
-                            outcome,
-                        } => {
+                        crate::serve::app::SubagentLifecycleEvent::Settled { child, outcome } => {
                             let update = SessionUpdate::SubagentUpdate(
                                 crate::serve::wire::subagent_settled_update(&child, &outcome),
                             );
@@ -1050,7 +1047,12 @@ async fn run_one_turn(
     let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
     let mut sink =
         AcpSink::new(cx.clone(), session_id.clone()).measuring(meter, context_size, pricing);
-    let approval = Arc::new(AcpApproval::new(cx.clone(), session_id.clone(), memory, app.air_client()));
+    let approval = Arc::new(AcpApproval::new(
+        cx.clone(),
+        session_id.clone(),
+        memory,
+        app.air_client(),
+    ));
     // The block ends the pin's borrow of the agent before the match
     // takes it out of the guard.
     let turn_submission = {

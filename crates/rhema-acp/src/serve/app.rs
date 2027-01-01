@@ -1143,8 +1143,9 @@ impl App {
         let options: Vec<SessionConfigSelectOption> = choices
             .iter()
             .map(|(effort, description)| {
-                let mut opt = SessionConfigSelectOption::new(effort_id(*effort), effort_name(*effort))
-                    .description(*description);
+                let mut opt =
+                    SessionConfigSelectOption::new(effort_id(*effort), effort_name(*effort))
+                        .description(*description);
                 if air {
                     // AIR clients get a recommendedValue hint on the
                     // medium option, matching the AIR convention.
@@ -1186,9 +1187,7 @@ impl App {
         // plus AIR reasoningEfforts when the client is AIR.
         let current_meta = current_card.and_then(|card| {
             let mut meta = card_meta(card).unwrap_or_default();
-            if air
-                && let Some(air_meta) = air_reasoning_efforts_meta(card)
-            {
+            if air && let Some(air_meta) = air_reasoning_efforts_meta(card) {
                 merge_air_meta(&mut meta, air_meta);
             }
             if meta.is_empty() { None } else { Some(meta) }
@@ -1213,9 +1212,7 @@ impl App {
                 continue;
             }
             let mut meta = card_meta(&row.card).unwrap_or_default();
-            if air
-                && let Some(air_meta) = air_reasoning_efforts_meta(&row.card)
-            {
+            if air && let Some(air_meta) = air_reasoning_efforts_meta(&row.card) {
                 merge_air_meta(&mut meta, air_meta);
             }
             let meta = if meta.is_empty() { None } else { Some(meta) };
@@ -2353,12 +2350,7 @@ impl App {
                         payload,
                         at,
                     ) {
-                        let _ = rhema_submissions::start(
-                            agent.session_mut(),
-                            &record.id,
-                            at,
-                            None,
-                        );
+                        let _ = rhema_submissions::start(agent.session_mut(), &record.id, at, None);
                     }
                     subagent_events.push(SubagentLifecycleEvent::Started {
                         child: start.child,

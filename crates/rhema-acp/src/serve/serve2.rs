@@ -1047,10 +1047,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                                 ),
                             );
                         }
-                        crate::serve::app::SubagentLifecycleEvent::Settled {
-                            child,
-                            outcome,
-                        } => {
+                        crate::serve::app::SubagentLifecycleEvent::Settled { child, outcome } => {
                             send(
                                 &cx,
                                 &session_id,
@@ -1255,7 +1252,12 @@ async fn run_one_turn(
         return;
     };
     let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
-    let approval = Arc::new(AcpApproval2::new(cx.clone(), session_id.clone(), memory, app.air_client()));
+    let approval = Arc::new(AcpApproval2::new(
+        cx.clone(),
+        session_id.clone(),
+        memory,
+        app.air_client(),
+    ));
     let turn_submission =
         {
             let agent = restore.agent.as_mut().expect("the guard was just filled");
