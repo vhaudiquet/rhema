@@ -29,15 +29,13 @@ pub(crate) fn is_air_client(client_meta: Option<&Meta>) -> bool {
 }
 
 /// The AIR capabilities this agent advertises to an AIR client, in the
-/// initialize response `_meta.jetbrains.air`. Each entry maps to an
-/// extension rhema implements; the client declares the matching
-/// capability in its own initialize request to activate it.
+/// initialize response `_meta.jetbrains.air`. Only capabilities that
+/// are fully implemented are listed; advertising an extension without
+/// implementing its wire contract misleads clients that declare it.
 pub(crate) fn air_agent_capabilities() -> Vec<&'static str> {
     vec![
         "reasoningEfforts",
         "recommendedValue",
-        "asyncTasks",
-        "nativeSubagentSessions",
         "loadReplayEnd",
     ]
 }
@@ -315,6 +313,44 @@ pub(crate) fn merge_air_meta(meta: &mut Meta, air: serde_json::Value) {
     }
 }
 
+/// The `_meta.jetbrains.air.loadReplayEnd` marker sent in a
+/// `session_info_update` after the full history replay of a loaded
+/// session, telling an AIR client the load spinner can stop.
+pub(crate) fn air_load_replay_end_meta() -> Meta {
+    Meta::from_iter([(
+        "jetbrains".to_owned(),
+        serde_json::json!({
+            "air": {
+                "version": 1,
+                "loadReplayEnd": true,
+            }
+        }),
+    )])
+}
+
+/// The `_meta.jetbrains.air.permission` presentation hint sent on a
+/// `session/request_permission` request to an AIR client. The `title`
+/// is the heading of the approval dialog; `description` names the
+/// reason for the prompt when one exists.
+pub(crate) fn air_permission_meta(title: &str, description: Option<&str>) -> Meta {
+    let mut permission = serde_json::json!({
+        "version": 1,
+        "title": title,
+    });
+    if let Some(desc) = description {
+        permission["description"] = serde_json::json!(desc);
+    }
+    Meta::from_iter([(
+        "jetbrains".to_owned(),
+        serde_json::json!({
+            "air": {
+                "version": 1,
+                "permission": permission,
+            }
+        }),
+    )])
+}
+
 /// Humanizes a token count the way the TUI's picker does: 1_048_576 →
 /// "1.0M", 131_072 → "131k", small counts stay raw.
 pub(crate) fn format_tokens(limit: u64) -> String {
@@ -529,52 +565,17 @@ impl ReplayAutomatic {
 }
 
 /// The extension metadata a desktop uses to render a finish as a status
-/// card rather than an ordinary notice or user bubble. When `air` is
-/// true, the AIR `_meta.jetbrains.air` keys are merged alongside the
-/// `rs.rhema/*` keys.
+/// card rather than an ordinary notice or user bubble.
 pub(crate) fn automatic_meta(
     notice: &rhema_runtime_kit::monitor::AutomaticNotice,
-    air: bool,
 ) -> serde_json::Map<String, serde_json::Value> {
-    let mut meta = serde_json::Map::from_iter([
+    serde_json::Map::from_iter([
         ("rs.rhema/automatic".to_owned(), serde_json::json!(true)),
         (
             "rs.rhema/kind".to_owned(),
             serde_json::json!(notice.kind.as_str()),
         ),
-    ]);
-    if air {
-        merge_air_meta(&mut meta, serde_json::Value::Object(air_automatic_meta(notice)));
-    }
-    meta
-}
-
-/// The AIR metadata for an automatic finish notice, under
-/// `_meta.jetbrains.air`. A `Job` notice maps to the `asyncTasks`
-/// extension (background work that is not a subagent); a `Subagent`
-/// notice maps to `nativeSubagentSessions` (a native ACP child
-/// session). Sent only to AIR clients that declared the matching
-/// capability.
-pub(crate) fn air_automatic_meta(
-    notice: &rhema_runtime_kit::monitor::AutomaticNotice,
-) -> serde_json::Map<String, serde_json::Value> {
-    use rhema_runtime_kit::monitor::AutomaticKind;
-    let air_key = match notice.kind {
-        AutomaticKind::Job => "asyncTask",
-        AutomaticKind::Subagent => "subagent",
-    };
-    serde_json::Map::from_iter([(
-        "jetbrains".to_owned(),
-        serde_json::json!({
-            "air": {
-                "version": 1,
-                air_key: {
-                    "kind": notice.kind.as_str(),
-                    "text": notice.text,
-                }
-            }
-        }),
-    )])
+    ])
 }
 
 /// Replays a restored history as session updates, live order, before
@@ -585,7 +586,6 @@ pub(crate) fn replay(
     session_id: &SessionId,
     session: &Session,
     notices: bool,
-    air: bool,
 ) {
     let automatic = ReplayAutomatic::new(session);
     let send_notice = |notice: rhema_runtime_kit::monitor::AutomaticNotice| {
@@ -597,7 +597,7 @@ pub(crate) fn replay(
                 agent_client_protocol::v1::schema::NoticeSeverity::Info,
                 notice.text.clone(),
             )
-            .meta(automatic_meta(&notice, air)),
+            .meta(automatic_meta(&notice)),
         );
         let _ = cx.send_notification(SessionNotification::new(session_id.clone(), update));
     };
@@ -670,7 +670,7 @@ mod automatic_card_tests {
         let meta = automatic_meta(&AutomaticNotice {
             kind: AutomaticKind::Job,
             text: "job finished".to_owned(),
-        }, false);
+        });
         assert_eq!(
             meta,
             serde_json::Map::from_iter([
@@ -678,20 +678,6 @@ mod automatic_card_tests {
                 ("rs.rhema/kind".to_owned(), serde_json::json!("job")),
             ])
         );
-    }
-
-    #[test]
-    fn automatic_wire_metadata_merges_air_keys_for_air_clients() {
-        let meta = automatic_meta(&AutomaticNotice {
-            kind: AutomaticKind::Job,
-            text: "job finished".to_owned(),
-        }, true);
-        assert_eq!(meta["rs.rhema/automatic"], serde_json::json!(true));
-        assert_eq!(meta["rs.rhema/kind"], serde_json::json!("job"));
-        assert!(meta.contains_key("jetbrains"));
-        let air = &meta["jetbrains"]["air"];
-        assert_eq!(air["version"], serde_json::json!(1));
-        assert!(air.get("asyncTask").is_some());
     }
 
     #[test]

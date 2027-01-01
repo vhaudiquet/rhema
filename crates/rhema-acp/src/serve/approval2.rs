@@ -34,6 +34,9 @@ pub(crate) struct AcpApproval2 {
     cx: ConnectionTo<Client>,
     session_id: SessionId,
     memory: Arc<Mutex<AlwaysMemory>>,
+    /// Whether the client declared the JetBrains AIR namespace; when
+    /// true, permission requests carry `_meta.jetbrains.air.permission`.
+    air: bool,
 }
 
 impl AcpApproval2 {
@@ -43,11 +46,13 @@ impl AcpApproval2 {
         cx: ConnectionTo<Client>,
         session_id: SessionId,
         memory: Arc<Mutex<AlwaysMemory>>,
+        air: bool,
     ) -> Self {
         Self {
             cx,
             session_id,
             memory,
+            air,
         }
     }
 
@@ -90,6 +95,11 @@ impl AcpApproval2 {
                 )
                 .into(),
             ));
+        let request = if self.air {
+            request.meta(super::wire::air_permission_meta(&title(call), None))
+        } else {
+            request
+        };
         let response: RequestPermissionResponse =
             match self.cx.send_request(request).block_task().await {
                 Ok(response) => response,

@@ -266,7 +266,7 @@ fn commands_v2() -> Vec<AvailableCommand> {
 /// before the `session/resume` response: user and assistant text as
 /// message chunks, calls with their results as completed or failed
 /// tool calls. The v2 start of a call is a pending upsert.
-fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Session, air: bool) {
+fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Session) {
     use agent_client_protocol::v2::schema::{
         ContentChunk, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate,
     };
@@ -277,7 +277,7 @@ fn replay_v2(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Sessio
             session_id,
             SessionUpdate::Notice(
                 Notice::new(NoticeSeverity::Info, notice.text.clone())
-                    .meta(super::wire::automatic_meta(&notice, air)),
+                    .meta(super::wire::automatic_meta(&notice)),
             ),
         );
     };
@@ -566,7 +566,17 @@ async fn resume_session(
         agent.session(),
         &changes,
     );
-    replay_v2(cx, &request.session_id, agent.session(), app.air_client());
+    replay_v2(cx, &request.session_id, agent.session());
+    if app.air_client() {
+        send(
+            cx,
+            &request.session_id,
+            SessionUpdate::SessionInfoUpdate(
+                agent_client_protocol::v2::schema::SessionInfoUpdate::new()
+                    .meta(super::wire::air_load_replay_end_meta()),
+            ),
+        );
+    }
     let selects = app.config_selects(&backend.namespace, &backend.model, app.thinking(), &catalog);
     let (context_size, pricing) = App::card_facts(&catalog, &backend.namespace, &backend.model);
     let slot = SessionSlot {
@@ -991,7 +1001,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                     &session_id,
                     SessionUpdate::Notice(
                         Notice::new(NoticeSeverity::Info, card.text.clone())
-                            .meta(super::wire::automatic_meta(&card, app.air_client())),
+                            .meta(super::wire::automatic_meta(&card)),
                     ),
                 );
             }
@@ -1188,7 +1198,7 @@ async fn run_one_turn(
         return;
     };
     let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
-    let approval = Arc::new(AcpApproval2::new(cx.clone(), session_id.clone(), memory));
+    let approval = Arc::new(AcpApproval2::new(cx.clone(), session_id.clone(), memory, app.air_client()));
     let turn_submission =
         {
             let agent = restore.agent.as_mut().expect("the guard was just filled");

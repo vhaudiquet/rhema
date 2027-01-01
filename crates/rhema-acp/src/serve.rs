@@ -69,7 +69,7 @@ pub(crate) mod catalog;
 pub mod mcp;
 mod selects_v2;
 pub(crate) mod serve2;
-mod wire;
+pub(crate) mod wire;
 pub use serve2::{serve_v2, serve_v2_over};
 pub(crate) mod approval2;
 pub(crate) mod sink2;
@@ -420,8 +420,16 @@ async fn serve_connection(
                         &request.session_id,
                         agent.session(),
                         app.notices(),
-                        app.air_client(),
                     );
+                    if app.air_client() {
+                        let _ = cx.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::SessionInfoUpdate(
+                                agent_client_protocol::v1::schema::SessionInfoUpdate::new()
+                                    .meta(crate::serve::wire::air_load_replay_end_meta()),
+                            ),
+                        ));
+                    }
                     let id = request.session_id.0.to_string();
                     let config_options =
                         app.config_selects(&backend.namespace, &backend.model, app.thinking(), &catalog);
@@ -805,7 +813,7 @@ fn spawn_monitor(app: Arc<App>, cx: ConnectionTo<Client>, id: String) {
                             agent_client_protocol::v1::schema::NoticeSeverity::Info,
                             card.text.clone(),
                         )
-                        .meta(crate::serve::wire::automatic_meta(&card, app.air_client())),
+                        .meta(crate::serve::wire::automatic_meta(&card)),
                     );
                     let _ =
                         cx.send_notification(SessionNotification::new(session_id.clone(), update));
@@ -994,7 +1002,7 @@ async fn run_one_turn(
     let cancelled = cancelled.expect("every routed chain turn carries its cancel receiver");
     let mut sink =
         AcpSink::new(cx.clone(), session_id.clone()).measuring(meter, context_size, pricing);
-    let approval = Arc::new(AcpApproval::new(cx.clone(), session_id.clone(), memory));
+    let approval = Arc::new(AcpApproval::new(cx.clone(), session_id.clone(), memory, app.air_client()));
     // The block ends the pin's borrow of the agent before the match
     // takes it out of the guard.
     let turn_submission = {
