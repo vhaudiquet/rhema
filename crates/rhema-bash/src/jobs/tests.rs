@@ -193,11 +193,11 @@ impl Fake {
         std::fs::write(&state, listing).expect("state");
         let backend = script(
             dir.path(),
-            "gob",
+            "rjob",
             &format!(
                 "#!/bin/sh\n\
                  case \"$1\" in\n\
-                   --version) echo 'gob version 0.0.0'; exit 0;;\n\
+                   --version) echo 'rjob version 0.0.0'; exit 0;;\n\
                  esac\n\
                  echo \"$@\" >> '{}'\n\
                  case \"$1\" in\n\
@@ -289,7 +289,7 @@ fn an_absent_backend_is_not_a_fault() {
     // Nobody installing the backend gets a session without `job` and no
     // warning: the feature was never asked for.
     assert!(matches!(
-        probe(Path::new("/nonexistent/gob")),
+        probe(Path::new("/nonexistent/rjob")),
         Installed::Absent
     ));
 }
@@ -297,18 +297,17 @@ fn an_absent_backend_is_not_a_fault() {
 #[cfg(unix)]
 #[test]
 fn a_backend_without_the_flag_is_installed_but_unusable() {
-    // gob 1.2.3, which `go install ...@latest` fetches: it runs, it
+    // An old rjob without the --description flag: it runs, it
     // starts jobs, and it cannot carry the owner tag.
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = script(
         dir.path(),
-        "gob",
-        "#!/bin/sh\necho 'Usage: gob add <command> [flags]'\necho '  -f, --follow   Follow output'\n",
+        "rjob",
+        "#!/bin/sh\necho 'Usage: rjob add <command> [flags]'\necho '  -f, --follow   Follow output'\n",
     );
     match probe(&bin) {
         Installed::TooOld(reason) => {
             assert!(reason.contains("--description"), "{reason}");
-            assert!(reason.contains("Homebrew"), "{reason}");
         }
         Installed::Absent | Installed::Ready => panic!("an old backend did not read as old"),
     }
@@ -320,8 +319,8 @@ fn a_backend_with_the_flag_is_ready() {
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = script(
         dir.path(),
-        "gob",
-        "#!/bin/sh\necho 'Usage: gob add <command> [flags]'\necho '      --description string   A note'\n",
+        "rjob",
+        "#!/bin/sh\necho 'Usage: rjob add <command> [flags]'\necho '      --description string   A note'\n",
     );
     assert!(matches!(probe(&bin), Installed::Ready));
 }

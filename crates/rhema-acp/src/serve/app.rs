@@ -3497,7 +3497,7 @@ mod wiring_tests {
         let app = App::new(options);
         let id = "session-wiring-test";
         // Supply the local wiring directly so the test does not depend on
-        // the host having a compatible gob installation.
+        // the host having a compatible rjob installation.
         let mut runtime = test_runtime(None);
         runtime.jobs_wiring = Some(Arc::new(
             rhema_bash::jobs::provision_shared(dir.path().join("jobs"), id).unwrap(),

@@ -960,7 +960,7 @@ changes in one place, the coherence is in the calls, not in copies.
 
 ## 15. Background shells (`rhema-runtime-kit/src/jobs.rs`)
 
-The `job` bash function is a shim over an external backend (`gob`
+The `job` bash function is a shim over an external backend (`rjob`
 today; `BACKEND` is the only place its name may appear): a dev
 server, a watcher, a build outlives one `bash` call, and the
 foreground call that waits on it burns the tool's timeout. The shim
@@ -974,7 +974,7 @@ section at all, rather than a command that fails at first use.
 **The notification.** The prompt promises the model it will hear
 when a job finishes or dies; the frontend's subscription makes it
 true. The frontend holds one open subscription to the backend's
-event stream (`gob events --all`) and reads it line by line,
+event stream (`rjob events --all`) and reads it line by line,
 filtering on the session tag the shim writes into every job's
 description: a `job_added` or `job_started` feeds the status strip;
 a `job_stopped` or `job_removed` for a job the subscription tracked
@@ -993,7 +993,7 @@ the daemon's emit; delivery, once detected, is instant. The
 subscription is the one long-lived child the frontend owns, so it
 does not outlive the process that reads it: a watchdog shell
 watches both pids and kills the stream when either goes, because
-a crash would otherwise leave a `gob events` child subscribed to
+a crash would otherwise leave a `rjob events` child subscribed to
 a daemon no one reads.
 
 Delivery is the subagent registry's two paths with one divergence,
@@ -1031,7 +1031,7 @@ finishes second, so the driver's single `config.steering`
 coalesces both into one message in a stable order, and the idle
 prompt joins them in the same order. Scoping is the session tag: a
 subscription sees only its session's jobs, so a job another session
-started, or a hand-run `gob add`, never announces here. A subagent
+started, or a hand-run `rjob add`, never announces here. A subagent
 starting a job uses the shared shell, so the job carries the
 parent's tag and the parent hears the finish, the subagent's own
 turn steers from nothing, and that is by design: the job outlives
@@ -1059,7 +1059,7 @@ a new key, so an earlier stop cannot suppress the replacement
 run's finish. Bare-id records from older versions match only when
 the row has no run key either; otherwise they fail open rather
 than hide a finish. Record and event race now that latency is the
-daemon's emit: `gob stop` returns before the shim's append lands,
+daemon's emit: `rjob stop` returns before the shim's append lands,
 so an end of a tracked job re-reads the record once, a moment
 later, before minting. The record is keyed by the session tag: a stop aimed at
 another session's job silences nothing on that side, and a stop

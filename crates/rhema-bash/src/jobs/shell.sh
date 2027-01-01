@@ -1,6 +1,6 @@
-# The `job` macro: gob is the backend, jq reads its JSON. The session
+# The `job` macro: rjob is the backend, jq reads its JSON. The session
 # tag is the ownership record; the stop file is the notification
-# record. No helper process sits between the model and gob.
+# record. No helper process sits between the model and rjob.
 if [ -n "${RHEMA_JOBS_SOCKET:-}" ] && [ ! -S "$RHEMA_JOBS_SOCKET" ]; then
   echo "job: the sandbox job supervisor is not running" >&2
   return 1
@@ -23,7 +23,7 @@ session="${session%"${session##*[![:space:]]}"}"
 local stopped_file="${TMPDIR:-/tmp}/rhema-jobs-${session}-stopped"
 # The job id survives a restart. The run key does not, so a self-stop
 # record can be matched to the exact run that ended. The log path is the
-# current gob's run-id carrier; started_at is the fallback for older ones.
+# current rjob's run-id carrier; started_at is the fallback for older ones.
 local run_key_def='def run_key:
   (.run_id // .current_run_id) as $id
   | if $id != null then $id
@@ -38,7 +38,7 @@ case "$verb" in
       echo "job: not wired in this shell (no RHEMA_SESSION)" >&2
       return 4
     fi
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
     command -v jq >/dev/null 2>&1 || { echo "job: jq is required for the job macro" >&2; return 1; }
     # A single word is already the line the model meant, quotes and all.
     # Several words are the shell's own split, so re-quote each one
@@ -55,8 +55,8 @@ case "$verb" in
       return 2
     fi
     local listing
-    listing="$(gob list --json --all 2>/dev/null)" || { echo "job: cannot list gob jobs" >&2; return 1; }
-    # gob dedupes an identical running command by reusing it and
+    listing="$(rjob list --json --all 2>/dev/null)" || { echo "job: cannot list rjob jobs" >&2; return 1; }
+    # rjob dedupes an identical running command by reusing it and
     # rewriting its description, which would move the job to this
     # session. Refuse first and name the owner.
     local found
@@ -85,7 +85,7 @@ case "$verb" in
     fi
     local desc="[$session] $line"
     local out
-    if ! out="$(gob add --description "$desc" -- bash -c "$line" 2>&1)"; then
+    if ! out="$(rjob add --description "$desc" -- bash -c "$line" 2>&1)"; then
       echo "job: the backend refused it: $(printf '%s' "$out" | tail -n 1)" >&2
       return 1
     fi
@@ -94,7 +94,7 @@ case "$verb" in
       $1 == "Added" && $2 == "job" { print $3; exit }
       $1 == "Job" && $3 == "already" { print $2; exit }')"
     if [ -z "$id" ]; then
-      id="$(gob list --json --all 2>/dev/null | jq -r --arg d "$desc" 'first(.[] | select(.description == $d) | .id) // empty')"
+      id="$(rjob list --json --all 2>/dev/null | jq -r --arg d "$desc" 'first(.[] | select(.description == $d) | .id) // empty')"
     fi
     if [ -z "$id" ]; then
       echo "started \`$line\` (id unknown; \`job ls\`)"
@@ -105,7 +105,7 @@ case "$verb" in
     echo "  job stop $id"
     ;;
   ls|list)
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
     command -v jq >/dev/null 2>&1 || { echo "job: jq is required for the job macro" >&2; return 1; }
     local scope=session json=0 filter="$session"
     while [ $# -gt 0 ]; do
@@ -121,7 +121,7 @@ case "$verb" in
     local allflag=""
     [ "$scope" = directory ] || allflag="--all"
     local listing
-    listing="$(gob list --json $allflag 2>/dev/null)" || { echo "job: cannot list gob jobs" >&2; return 1; }
+    listing="$(rjob list --json $allflag 2>/dev/null)" || { echo "job: cannot list rjob jobs" >&2; return 1; }
     local rows
     rows="$(printf '%s' "$listing" | jq -c --arg scope "$scope" --arg tag "$filter" "$run_key_def"'
       [ .[]
@@ -151,20 +151,20 @@ case "$verb" in
       | "\(.id) \(.status)\(if (.status | startswith("running")) then "" elif .exit_code != null then " (\(.exit_code))" else "" end)\(if (.session != null and $scope != "session") then " [\(.session)]" else "" end): \(.command)"'
     ;;
   logs)
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
-    gob logs "$@"
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
+    rjob logs "$@"
     ;;
   stop)
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
     # Capture the run key before stopping. If jq or the listing is
     # unavailable, retain the old bare-id record rather than refusing
     # the stop; the frontend fails open when the row has a run key.
     local listing=""
     if [ -n "$session" ] && command -v jq >/dev/null 2>&1; then
-      listing="$(gob list --json --all 2>/dev/null || true)"
+      listing="$(rjob list --json --all 2>/dev/null || true)"
     fi
     local code=0
-    gob stop "$@" || code=$?
+    rjob stop "$@" || code=$?
     if [ "$code" = 0 ] && [ -n "$session" ]; then
       local id run_key
       for id in "$@"; do
@@ -183,17 +183,17 @@ case "$verb" in
     return "$code"
     ;;
   wait)
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
-    gob await "$@"
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
+    rjob await "$@"
     ;;
   rm|remove)
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
     local listing=""
     if [ -n "$session" ] && command -v jq >/dev/null 2>&1; then
-      listing="$(gob list --json --all 2>/dev/null || true)"
+      listing="$(rjob list --json --all 2>/dev/null || true)"
     fi
     local code=0
-    gob remove "$@" || code=$?
+    rjob remove "$@" || code=$?
     if [ "$code" = 0 ] && [ -n "$session" ]; then
       local id run_key
       for id in "$@"; do
@@ -216,17 +216,17 @@ case "$verb" in
       echo "job: not wired in this shell (no RHEMA_SESSION)" >&2
       return 4
     fi
-    command -v gob >/dev/null 2>&1 || { echo "job: cannot find gob on PATH" >&2; return 5; }
+    command -v rjob >/dev/null 2>&1 || { echo "job: cannot find rjob on PATH" >&2; return 5; }
     command -v jq >/dev/null 2>&1 || { echo "job: jq is required for the job macro" >&2; return 1; }
     local listing
-    listing="$(gob list --json --all 2>/dev/null)" || { echo "job: cannot list gob jobs" >&2; return 1; }
+    listing="$(rjob list --json --all 2>/dev/null)" || { echo "job: cannot list rjob jobs" >&2; return 1; }
     local rows
     rows="$(printf '%s' "$listing" | jq -r --arg tag "$session" "$run_key_def"'
       .[] | select((.status | startswith("running")) and ((.description // "") | startswith("[" + $tag + "]"))) | [.id, (run_key // "")] | @tsv')" || { echo "job: cannot read the listing" >&2; return 1; }
     local count=0 failed=0 id run_key
     while IFS=$'\t' read -r id run_key; do
       [ -n "$id" ] || continue
-      if gob stop "$id" >/dev/null 2>&1; then
+      if rjob stop "$id" >/dev/null 2>&1; then
         count=$((count + 1))
         if [ -n "$run_key" ]; then
           printf '%s\t%s\n' "$id" "$run_key" >> "$stopped_file"

@@ -13,7 +13,7 @@
 //! ```
 //!
 //! The macro is shell text ([`SHELL_BODY`]): it drives the backend
-//! directly, so no helper process sits between the model and `gob`.
+//! directly, so no helper process sits between the model and `rjob`.
 //! [`BACKEND`] is the only place the backend's name appears. This module
 //! owns the pieces around that text:
 //!
@@ -27,7 +27,7 @@
 //!   ([`stopped_records`]) before minting a finish: a job the model
 //!   ordered stopped must not come back as a notice telling it what it
 //!   just did. The run key keeps an old stop from suppressing a restart.
-//! - **The gate.** [`available`] probes `gob add --description` once per
+//! - **The gate.** [`available`] probes `rjob add --description` once per
 //!   process. Without the flag there is no `job` function and no prompt
 //!   section.
 //!
@@ -61,7 +61,7 @@ pub const VAR_SESSION_FILE: &str = "RHEMA_JOBS_SESSION";
 /// The backend CLI the macro and the strip drive. Swapping it means a
 /// new name and the row projection in one module; the prompt and the
 /// function name never name it.
-pub const BACKEND: &str = "gob";
+pub const BACKEND: &str = "rjob";
 
 /// The longest owner tag [`owner_of`] trusts. A session id is 19
 /// characters (`<millis:016>-<n:02>`), and the tag is that id, so the
@@ -80,7 +80,7 @@ pub const EXIT_NO_BACKEND: i32 = 5;
 /// trailing newline: the template interpolates the bytes verbatim.
 pub const PROMPT_SECTION: &str = include_str!("../SYSTEM_JOBS.md");
 
-/// The function body: it drives `gob` directly and reads its JSON with
+/// The function body: it drives `rjob` directly and reads its JSON with
 /// `jq`, with no helper process between the model and the backend.
 pub const SHELL_BODY: &str = include_str!("jobs/shell.sh");
 
@@ -127,7 +127,7 @@ static WIRED: OnceLock<Option<Arc<Wiring>>> = OnceLock::new();
 
 /// The process's wiring, built on first use and kept for the process's
 /// life. `None` when the backend is not installed: a machine without
-/// `gob` gets no `job` function and no prompt section, rather than a
+/// `rjob` gets no `job` function and no prompt section, rather than a
 /// command that fails at the model's first use.
 ///
 /// The `session` here is the first session only: the tag rides the tag
@@ -176,7 +176,7 @@ enum Installed {
 
 /// What `PATH` holds, probed once per process.
 ///
-/// The probe asks for the flag rather than the version number: `gob add
+/// The probe asks for the flag rather than the version number: `rjob add
 /// --description` is the whole attribution mechanism, and the backend
 /// reports its version as `dev` when built from source, so a number would
 /// gate nothing. A backend that lacks the flag would take the job and
@@ -201,7 +201,7 @@ fn probe(backend: &Path) -> Installed {
     }
     Installed::TooOld(Box::leak(
         format!(
-            "`{BACKEND}` is too old: `{NAME}` needs `{BACKEND} add --description` (gob 3.x). Install the release tarball or the Homebrew tap; `go install ...@latest` fetches 1.x, because the module path has no major-version suffix."
+            "`{BACKEND}` is too old: `{NAME}` needs `{BACKEND} add --description`. Install it from https://get.rhema.rs/jobs/install.sh"
         )
         .into_boxed_str(),
     ))
@@ -469,7 +469,7 @@ pub fn forget_stopped(session: &str) {
 }
 
 /// The rows one listing prints. A job started outside the macro has no tag
-/// and is never "ours", which keeps a hand-started `gob add` out of a
+/// and is never "ours", which keeps a hand-started `rjob add` out of a
 /// session's strip.
 fn owned_rows(backend: &Path, cwd: &Path, session: &str) -> Result<Vec<JobRow>, i32> {
     let jobs = list_backend(backend, cwd)?;

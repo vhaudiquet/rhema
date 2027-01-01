@@ -1740,11 +1740,11 @@ pub(crate) fn session_agent_config(
 
     let jobs = if sandboxed.is_some() {
         if jobs_ephemeral {
-            // A job's gob daemon dies with the boot; every command is
+            // A job's rjob daemon dies with the boot; every command is
             // a fresh machine, so `job run` would always fail.
             None
         } else if let Some(remote) = remote {
-            remote.gob.then(|| {
+            remote.rjob.then(|| {
                 let mut env = std::collections::BTreeMap::new();
                 env.insert(
                     rhema_bash::jobs::VAR_SESSION.to_owned(),
@@ -1937,7 +1937,7 @@ pub(crate) fn kit_for_shell(
         .with_shell(shell)
 }
 
-/// The `job` macro: `gob` and `jq`, no helper process.
+/// The `job` macro: `rjob` and `jq`, no helper process.
 pub(crate) fn jobs_shell() -> Shell {
     rhema_bash::jobs::shell()
 }

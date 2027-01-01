@@ -17,7 +17,7 @@ pub enum DaemonHost {
     /// No process space outlives one exec: the jobs kit stays off.
     None,
     /// The backend itself outlives the exec: a container, VM, or remote
-    /// host. `gob` starts inside it and stays there.
+    /// host. `rjob` starts inside it and stays there.
     Backend,
     /// The backend needs a keeper process the frontend starts, the
     /// way bubblewrap needs one for its per-command PID namespace.
@@ -438,7 +438,7 @@ pub fn place_shared(shared: &SharedRoot, session: &str, kits: &[Kit]) -> std::io
         .join("rhema")
         .to_string_lossy()
         .into_owned();
-    // `gob` lands beside the helper; the shell's PATH names that
+    // `rjob` lands beside the helper; the shell's PATH names that
     // directory so the jobs backend resolves.
     let helper_dir = Path::new(&helper)
         .parent()
@@ -507,14 +507,14 @@ pub fn place_shared(shared: &SharedRoot, session: &str, kits: &[Kit]) -> std::io
 pub struct SandboxKit {
     /// The installed helper, sandbox path.
     pub helper: String,
-    /// The helper's directory, which `PATH` names so `gob` resolves.
+    /// The helper's directory, which `PATH` names so `rjob` resolves.
     pub helper_dir: String,
     /// The static init file, sandbox path.
     pub init: String,
     /// The runtime root, sandbox path: `$HOME/.cache/rhema/runtime`.
     pub root: String,
-    /// Whether `gob` landed beside the helper.
-    pub gob: bool,
+    /// Whether `rjob` landed beside the helper.
+    pub rjob: bool,
 }
 
 impl SandboxKit {
@@ -583,11 +583,11 @@ pub async fn place_sandbox(
             wanted: KIT_VERSION,
         });
     }
-    let gob = run_command_in(
+    let rjob = run_command_in(
         sandbox,
         workspace,
-        format!("test -x {}", shquote(&format!("{helper_dir}/gob"))),
-        "the gob probe",
+        format!("test -x {}", shquote(&format!("{helper_dir}/rjob"))),
+        "the rjob probe",
     )
     .await
     .is_ok();
@@ -629,7 +629,7 @@ pub async fn place_sandbox(
         helper_dir,
         init,
         root,
-        gob,
+        rjob,
     })
 }
 
@@ -688,7 +688,7 @@ fn sweep_jobs(dir: &Path) {
         if !file_type.is_dir() {
             continue;
         }
-        let socket = entry.path().join("run/gob/daemon.sock");
+        let socket = entry.path().join("run/rjob/daemon.sock");
         if socket_alive(&socket) {
             continue;
         }
@@ -868,7 +868,7 @@ mod tests {
                 "export PATH='{}':",
                 dir.path().join(format!("bin/{KIT_VERSION}")).display()
             )),
-            "the helper's dir rides PATH for gob: {text}"
+            "the helper's dir rides PATH for rjob: {text}"
         );
         assert_eq!(
             env.get("RHEMA_JOBS_BIN").map(String::as_str),
@@ -985,7 +985,7 @@ mod tests {
             placed.helper,
             format!("/home/sandbox/.cache/rhema/kit/{KIT_VERSION}/rhema")
         );
-        assert!(placed.gob);
+        assert!(placed.rjob);
         assert_eq!(placed.root, "/home/sandbox/.cache/rhema/runtime");
         assert_eq!(
             placed.jobs_session("s1"),
@@ -1010,7 +1010,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sandbox_without_gob_still_places_vision() {
+    async fn a_sandbox_without_rjob_still_places_vision() {
         use crate::mock::ScriptedSandbox;
         let sandbox = ScriptedSandbox::new();
         let version = format!("{KIT_VERSION}\n");
@@ -1031,8 +1031,8 @@ mod tests {
             .with_shell(Shell::new("see", "printf '%s\\n' staged").expect("a shell macro"));
         let placed = place_sandbox(&sandbox, "/workspace", std::slice::from_ref(&kit))
             .await
-            .expect("vision places without gob");
-        assert!(!placed.gob);
+            .expect("vision places without rjob");
+        assert!(!placed.rjob);
         assert!(placed.init.ends_with("/init.sh"));
     }
 

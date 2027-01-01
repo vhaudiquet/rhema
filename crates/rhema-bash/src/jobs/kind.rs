@@ -38,7 +38,7 @@ pub struct Payload {
 pub struct JobKind {
     /// The tag this session's `job run` carries.
     tag: String,
-    /// The backend the listing asks; `gob` on `PATH` in production.
+    /// The backend the listing asks; `rjob` on `PATH` in production.
     backend: PathBuf,
     /// The directory the listing runs in. The session scope lists every
     /// directory, so this only names a working directory for the child.
